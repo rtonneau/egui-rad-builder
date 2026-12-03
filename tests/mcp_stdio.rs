@@ -411,3 +411,214 @@ fn saved_projects_round_trip_and_validate() {
 
     c.shutdown();
 }
+
+/// Ids of one node of an `add_widgets` result, children first-level only.
+fn child_ids(node: &Value) -> Vec<u64> {
+    node["children"]
+        .as_array()
+        .expect("children array")
+        .iter()
+        .map(|c| c["id"].as_u64().expect("child id"))
+        .collect()
+}
+
+#[test]
+fn builds_nested_layouts_and_reads_them_back_over_stdio() {
+    let mut c = Client::start();
+    c.handshake();
+    c.call("new_project", json!({"project": "ui"})).json();
+
+    // One call adds a Window holding a striped Grid with three children.
+    let added = c
+        .call(
+            "add_widgets",
+            json!({"project": "ui", "widgets": [{
+                "kind": "Window", "x": 10, "y": 10, "width": 300, "height": 200,
+                "children": [{
+                    "kind": "Grid", "props": {"columns": 2, "striped": true},
+                    "children": [
+                        {"kind": "Label", "props": {"text": "Name"}},
+                        {"kind": "TextEdit", "props": {"hint": "your name"}},
+                        {"kind": "Button", "props": {"text": "Send"}}
+                    ]
+                }]
+            }]}),
+        )
+        .json();
+    let window = &added["widgets"][0];
+    assert_eq!(window["kind"], "Window");
+    let grid_ids = child_ids(window);
+    assert_eq!(grid_ids.len(), 1);
+    let grid = &window["children"][0];
+    assert_eq!(grid["kind"], "Grid");
+    assert_eq!(child_ids(grid).len(), 3);
+    assert_eq!(
+        c.call("list_projects", json!({})).json()["projects"][0]["widgets"],
+        5
+    );
+
+    // The whole tree is one undo step; redo brings it back.
+    c.call("undo", json!({"project": "ui"})).json();
+    assert_eq!(
+        c.call("list_projects", json!({})).json()["projects"][0]["widgets"],
+        0
+    );
+    c.call("redo", json!({"project": "ui"})).json();
+
+    // A batch with a bad entry fails as a whole and changes nothing.
+    let bad = c.call(
+        "add_widgets",
+        json!({"project": "ui", "widgets": [{"kind": "Button"}, {"kind": "Label", "children": [{"kind": "Button"}]}]}),
+    );
+    assert!(
+        bad.is_error && bad.text.contains("not a container"),
+        "{}",
+        bad.text
+    );
+    assert_eq!(
+        c.call("list_projects", json!({})).json()["projects"][0]["widgets"],
+        5
+    );
+
+    // Compact output is shorter, still holds the parent links and loads back
+    // to the same project through import_project.
+    let full = c
+        .call("get_project", json!({"project": "ui"}))
+        .ok()
+        .to_owned();
+    let compact = c
+        .call("get_project", json!({"project": "ui", "compact": true}))
+        .ok()
+        .to_owned();
+    assert!(compact.len() < full.len(), "compact is not shorter");
+    let compact_json: Value = serde_json::from_str(&compact).expect("compact JSON");
+    assert_eq!(compact_json["format_version"], 2);
+    let parents = compact_json["widgets"]
+        .as_array()
+        .expect("widgets")
+        .iter()
+        .filter(|w| w.get("parent").is_some_and(|p| !p.is_null()))
+        .count();
+    assert_eq!(parents, 4);
+    let imported = c
+        .call(
+            "import_project",
+            json!({"project": "copy", "json": compact}),
+        )
+        .json();
+    assert_eq!(imported["widgets"], 5);
+    assert_eq!(
+        serde_json::from_str::<Value>(c.call("get_project", json!({"project": "copy"})).ok())
+            .expect("JSON"),
+        serde_json::from_str::<Value>(&full).expect("JSON")
+    );
+    let bad_import = c.call("import_project", json!({"project": "x", "json": "{bad"}));
+    assert!(bad_import.is_error, "{}", bad_import.text);
+
+    // Nesting a widget with update_widget moves it into the container.
+    let loose = c
+        .call(
+            "add_widget",
+            json!({"project": "ui", "kind": "Checkbox", "x": 400, "y": 300}),
+        )
+        .json();
+    let moved = c
+        .call(
+            "update_widget",
+            json!({"project": "ui", "id": loose["id"], "parent": grid_ids[0], "index": 0}),
+        )
+        .json();
+    assert_eq!(moved["parent"], json!(grid_ids[0]));
+
+    // The renderer draws the tree, with ids and cropped to the Window.
+    let rendered = c.request(
+        "tools/call",
+        json!({"name": "render_png", "arguments": {
+            "project": "ui", "show_ids": true, "widget": window["id"]
+        }}),
+    );
+    let content = rendered["result"]["content"].as_array().expect("content");
+    assert_eq!(content[0]["type"], "image");
+    assert!(
+        content[0]["data"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("iVBOR"))
+    );
+    assert!(
+        content[1]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("pixels"))
+    );
+
+    c.shutdown();
+}
+
+#[test]
+fn validate_project_reports_layout_warnings_over_stdio() {
+    let mut c = Client::start();
+    c.handshake();
+    c.call("new_project", json!({"project": "w"})).json();
+    c.call(
+        "add_widget",
+        json!({"project": "w", "kind": "Group", "x": 0, "y": 0}),
+    )
+    .json();
+    c.call(
+        "update_widget",
+        json!({"project": "w", "id": 1, "width": 400, "height": 300}),
+    )
+    .json();
+    // Lies inside the Group's rect but is not its child.
+    c.call(
+        "add_widget",
+        json!({"project": "w", "kind": "Label", "x": 20, "y": 20}),
+    )
+    .json();
+    let text = c
+        .call("get_project", json!({"project": "w"}))
+        .ok()
+        .to_owned();
+    let report = c.call("validate_project", json!({"json": text})).json();
+    assert_eq!(report["valid"], true, "report: {report}");
+    let warnings: Vec<&str> = report["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        warnings
+            .iter()
+            .any(|m| m.contains("lies inside container 1") && m.contains("not its child")),
+        "{warnings:?}"
+    );
+
+    // Nesting the label removes the warning.
+    c.call(
+        "update_widget",
+        json!({"project": "w", "id": 2, "parent": 1}),
+    )
+    .json();
+    let text = c
+        .call("get_project", json!({"project": "w"}))
+        .ok()
+        .to_owned();
+    let report = c.call("validate_project", json!({"json": text})).json();
+    assert!(
+        !report["warnings"]
+            .to_string()
+            .contains("lies inside container"),
+        "report: {report}"
+    );
+
+    // A file from a newer format is refused.
+    let newer = c
+        .call(
+            "validate_project",
+            json!({"json": "{\"format_version\": 99, \"widgets\": []}"}),
+        )
+        .json();
+    assert_eq!(newer["valid"], false);
+
+    c.shutdown();
+}

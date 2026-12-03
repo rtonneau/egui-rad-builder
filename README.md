@@ -2,9 +2,9 @@
 
 `egui-rad-builder` is an early-stage RAD GUI builder for Rust [`egui`](https://github.com/emilk/egui) applications. It provides a visual drag-and-drop canvas, widget inspector, JSON project save/load, and Rust code generation for `eframe`/`egui` apps.
 
-Current crate version: `0.2.1`
+Current crate version: `0.2.2`
 
-The generated UIs are intended to compile and run, but the project is still under active development. Expect rough edges in layout fidelity, widget nesting, and generated-code ergonomics.
+The generated UIs are intended to compile and run, but the project is still under active development. Expect rough edges in generated-code ergonomics.
 
 <img src="doc/egui-rad-builder-screenshot.png" width=45% alt="egui RAD builder screenshot"/> <img src="doc/ui-screenshot.png" width=45% alt="Generated UI"/>
 
@@ -15,6 +15,7 @@ Implemented:
 - Drag-and-drop widget palette with categorized widgets.
 - Central canvas plus optional top, bottom, left, and right panel areas.
 - Inspector for widget text, sizing, position, values, colors, item lists, URLs, tooltips, enabled state, and widget-specific options.
+- Widgets nest. Drag a widget by its strips onto a container to nest it (or out of one to un-nest it), and the inspector has a parent picker and Move up / Move down for the order among siblings.
 - Multi-select, copy/paste, duplicate, delete, select all, alignment, distribution, and match-size actions.
 - Configurable grid display and grid snapping.
 - Edit and preview modes. Preview mode hides selection handles and lets widgets behave more like the generated app.
@@ -29,7 +30,8 @@ Supported widget types include:
 - Basic: Label, Button, Image + Text Button, Checkbox, Link, Hyperlink, Selectable Label, Separator
 - Text/display: Heading, Small, Monospace, Progress Bar, Spinner, Image, Placeholder
 - Input: TextEdit, Text Area, Password, Slider, Drag Value, Combo Box, Radio Group, Date Picker, Angle Selector, Color Picker
-- Containers/layout: Group, Scroll Box, Columns, Tab Bar, Window, Collapsing Header
+- Containers: Group, Scroll Box, Columns, Tab Bar, Window, Collapsing Header
+- Layout (invisible containers that only place their children): Horizontal, Vertical, Horizontal Wrapped, Right to Left, Grid
 - Advanced: Menu Button, Tree, Code Editor
 
 ## Build
@@ -56,8 +58,6 @@ cargo run
 cargo test
 ```
 
-Current local result: `20 passed; 0 failed`.
-
 ## Basic Workflow
 
 1. Run the builder with `cargo run`.
@@ -79,6 +79,49 @@ egui_extras = { version = "0.33.0", features = ["chrono"] }
 ```
 
 The builder itself also depends on `rfd`, `serde`, `serde_json`, and `syntect` for file dialogs, project serialization, and highlighted code preview.
+
+## Project Format (version 2)
+
+A project is a JSON file (`.json` or `.rad`). The GUI saves it, the MCP server reads and writes it, and you can write one by hand. `describe_format` (MCP) returns the schema and an example.
+
+- `format_version`: write `2`. A file without it is version 1 and is migrated when opened; a version above 2 is refused.
+- Top level: `widgets`, `canvas_size` (`x`, `y`), and the four booleans `panel_top_enabled`, `panel_bottom_enabled`, `panel_left_enabled`, `panel_right_enabled`.
+- A widget needs only `kind` (written `{"t": "Button"}`). Every other field is optional and is filled from the kind's defaults when the file is opened: `id` (the next free one), `pos` (0, 0), `size` (the kind's default size), `z` (the id), `area` (`Free`) and `props`. A partial `props` object is merged over the kind's default props. `list_kinds` shows the defaults.
+- `parent`: the id of the container the widget is nested in, or `null` for a root. A child lies in the dock area of its container. The children of a container are generated inside it in the order of the `widgets` list. Duplicate ids are renumbered when the file is opened.
+- Containers are Group, Collapsing Header, Window, Scroll Box, Columns, Tab Bar and the five Layout kinds.
+
+Layout kinds (`Horizontal`, `Vertical`, `HorizontalWrapped`, `RightToLeft`, `Grid`) draw nothing of their own; they place their children one after another in the matching egui layout. `Grid` ends a row after `columns` children (1 to 32) and `striped` shades every other row.
+
+`flow` (a prop of Group, Collapsing Header, Window and Scroll Box; true for new widgets) chooses how those containers place their children. With `flow` true the children follow one another in list order and their `pos` is not used. With `flow` false each child is placed at its own `pos`. A Layout kind always flows. `horizontal` picks the direction of a flowing Group.
+
+Props added in format 2, all optional. Each one applies only to the kinds named; other kinds ignore it:
+
+| Prop | Used by |
+| --- | --- |
+| `hint` | Text Edit, Text Area, Password: placeholder shown while empty (`text` stays the initial value) |
+| `prefix`, `suffix`, `decimals` | Drag Value, Slider (`decimals` null means automatic) |
+| `step`, `logarithmic` | Slider |
+| `speed` | Drag Value |
+| `disabled_tooltip` | any widget: tooltip shown while `enabled` is false |
+| `text_color`, `weak`, `strong`, `italics`, `text_size` | text widgets: Label, Heading, Small, Monospace, Button, Image + Text Button, Checkbox, Selectable Label, Link, Collapsing Header, and the title of a Group |
+| `flow` | containers, see above |
+| `striped`, `columns` | `striped`: Grid. `columns`: Columns and Grid |
+
+Example, with defaults left out:
+
+```json
+{
+  "format_version": 2,
+  "canvas_size": {"x": 400, "y": 300},
+  "panel_top_enabled": false, "panel_bottom_enabled": false,
+  "panel_left_enabled": false, "panel_right_enabled": false,
+  "widgets": [
+    {"id": 1, "kind": {"t": "Grid"}, "props": {"columns": 2, "striped": true}},
+    {"id": 2, "kind": {"t": "Label"}, "parent": 1, "props": {"text": "Name"}},
+    {"id": 3, "kind": {"t": "TextEdit"}, "parent": 1, "props": {"hint": "your name"}}
+  ]
+}
+```
 
 ## MCP Server
 
@@ -130,26 +173,29 @@ A project is created (or loaded) under a name of your choice, and that name is t
 | `new_project` | Create an empty project under a name. |
 | `open_project` | Load a project JSON file (saved by the GUI or `save_project`) under a name. |
 | `save_project` | Write a project to a JSON file; without `path`, overwrite the file it was opened from or last saved to. |
-| `get_project` | Return the whole project as JSON (the format the GUI saves). |
+| `get_project` | Return the whole project as JSON (the format the GUI saves). With `compact: true`, leave out every field and prop equal to the default; the result loads back to the same project. |
+| `import_project` | Create a project under a name from project JSON text, through the same loader as `open_project`: older formats are migrated, left-out fields take the kind's defaults, duplicate ids are renumbered. |
 | `list_projects` | List open projects with widget count, file path and undo/redo availability. |
 | `close_project` | Close a project and discard unsaved changes and its history. |
 | `list_kinds` | List the widget kinds with category, default size and default properties. |
 | `add_widget` | Add a widget of a kind at `x`, `y` in a dock area (`Free`, `Top`, `Bottom`, `Left`, `Right`, `Center`). Returns the widget with its id. |
-| `update_widget` | Change a widget's position, size, z-order, dock area and/or properties in one undo step. |
+| `add_widgets` | Add a tree of widgets in one undo step, all or nothing. Each entry has a `kind` and optionally `x`, `y`, `width`, `height`, `area`, `props` and, for a container, `children`. Optional `parent` and `index` nest the entries in an existing container at a position. Returns the new ids in the same tree shape. |
+| `update_widget` | Change a widget's position, size, z-order, dock area, container (`parent`, `index`) and/or properties in one undo step. `parent` nests the widget in a container (an id) or makes it a root (`null`); `index` is its place among the new siblings. Moving a container moves everything in it. |
 | `delete_widgets` | Delete widgets by id; all ids must exist. |
 | `duplicate_widgets` | Duplicate widgets by id; copies are offset by 20 pixels and get new ids. |
 | `align_widgets` | Align widgets to `left`, `right`, `top`, `bottom`, or center them (`center_horizontal`, `center_vertical`). Needs 2 or more widgets. |
 | `distribute_widgets` | Spread widgets evenly along `horizontal` or `vertical` between the outermost two. Needs 3 or more widgets. |
 | `match_widget_size` | Give widgets the `width` or `height` of the first id. Needs 2 or more widgets. |
 | `generate_code` | Generate Rust source as text: `single_file` (default), `separate_files` or `ui_only`; `comments` defaults to true. Does not change the project. |
+| `render_png` | Render the project as a PNG image, the way the generated app draws it (preview mode, with the enabled dock panels). Returns the image and a line with its size. `scale` sets pixels per point, `show_ids` outlines each widget and labels it with its id, `widget` crops to that widget, `path` also writes the PNG to a file. |
 | `undo` | Undo the last change of a project; an error when there is nothing to undo. |
 | `redo` | Redo the last undone change; an error when there is nothing to redo. |
 | `describe_format` | Describe the project format: widget catalog, dock areas, a JSON schema and an example project. Use it to write project JSON by hand. |
-| `validate_project` | Check project JSON text without opening it: parse errors, duplicate ids, bad sizes, out-of-range properties, ignored unknown fields. |
+| `validate_project` | Check project JSON text without opening it. `problems` lists parse errors, duplicate ids, bad sizes, bad parent links and out-of-range properties; `valid` is true when there are none. `warnings` lists ignored unknown fields, a Layout kind that has a tooltip (it has no widget of its own to show it), a widget that lies inside a container's rect without being its child, widgets that overlap, a widget outside the canvas or outside its parent's rect. |
 
-A typical session: `new_project`, a few `add_widget` calls, `update_widget` to set text, `align_widgets` or `distribute_widgets` to tidy the layout, `generate_code`, and `save_project` to keep the design.
+A typical session: `new_project`, `add_widgets` with a tree (or a few `add_widget` calls), `update_widget` to set text or to nest a widget, `align_widgets` or `distribute_widgets` to tidy the layout, `render_png` to look at the result, `generate_code`, and `save_project` to keep the design.
 
-The code returned by `generate_code` is identical to what the GUI's `Generate Code` produces for the same project and options. The integration test `tests/mcp_stdio.rs` spawns the server and checks this, along with the create, add, align, generate and undo/redo flow:
+The code returned by `generate_code` is identical to what the GUI's `Generate Code` produces for the same project and options. The integration test `tests/mcp_stdio.rs` spawns the server and checks this, along with the create, add, align, generate and undo/redo flow, and it drives `add_widgets` with a nested tree, `import_project`, compact `get_project`, `validate_project` warnings and `render_png`:
 
 ```shell
 cargo test --test mcp_stdio
@@ -172,14 +218,13 @@ cargo test --test mcp_stdio
 ## Known Limitations
 
 - This is still a builder app, not a complete visual programming environment.
-- Widget nesting is limited. Container widgets generate representative layout code, but arbitrary child composition is not yet fully modeled.
+- Widgets nest, but Columns and Tab Bar do not hold children yet; use a Grid or the other containers for nested content.
 - Generated code is useful boilerplate, but complex apps will still need hand editing for state, events, data binding, and business logic.
 - Some generated widgets are placeholders or simple approximations of richer egui behavior.
 - The main application implementation is still concentrated in `src/app.rs` and will likely be split as the project matures.
 
 ## Near-Term Ideas
 
-- Improve nested layouts and child widget ownership.
 - Add richer event/action modeling for generated apps.
 - Expand image, table, plot, modal, tooltip, and context-menu support.
 - Refine generated project export and dependency handling.

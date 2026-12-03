@@ -4,7 +4,7 @@
 
 **egui-rad-builder** is a Rapid Application Development (RAD) GUI builder tool for the egui immediate-mode GUI framework. It allows developers to visually design user interfaces through drag-and-drop, then generates production-ready Rust code for egui-based applications.
 
-**Current Version:** 0.1.10
+**Current Version:** 0.2.2
 **License:** MIT
 **Status:** Active early development
 
@@ -79,7 +79,17 @@ The official egui demo showcases best practices for widget organization and UX p
 
 ---
 
-## Recent Changes (2025-12-27)
+## Recent Changes (2026-12-03): layout fidelity and MCP
+
+- **Format v2** (`format_version` 2): a widget needs only `kind`; `id`, `pos`, `size`, `z`, `area` and `props` are filled from the kind's defaults (a partial `props` is merged over them). Files without `format_version` are version 1 and are migrated on open; a newer version is refused. `parent` links a widget to its container.
+- **Nesting**: containers hold children (`parent`), generated inside the container in list order. The GUI nests by dragging a widget onto a container, and the inspector has a parent picker and Move up / Move down.
+- **Layout kinds**: Horizontal, Vertical, HorizontalWrapped, RightToLeft and Grid, invisible containers that place their children in a flow. The `flow` prop gives Group, CollapsingHeader, Window and ScrollBox the same placement; `striped` and `columns` configure Grid.
+- **New props**: `hint`, `prefix`, `suffix`, `decimals`, `step`, `speed`, `logarithmic`, `disabled_tooltip`, `text_color`, `weak`, `strong`, `italics`, `text_size`.
+- **MCP tools added**: `add_widgets` (tree, one undo step), `import_project`, `render_png` (headless CPU rasterizer); `update_widget` takes `parent` and `index`; `get_project` takes `compact`; `validate_project` reports parent problems and layout warnings. The README documents all of them.
+- **Tests**: `tests/mcp_stdio.rs` drives the server over stdio, including nested `add_widgets`, `import_project`, compact `get_project`, `validate_project` warnings and `render_png`.
+- **Open**: Columns and TabBar hold no children yet.
+
+## Changes (2025-12-27)
 
 ### Phase 5: Panel Tabs and UX Improvements
 Implemented tabbed panel interface for better workspace organization:
