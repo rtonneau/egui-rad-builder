@@ -537,6 +537,7 @@ fn check_project(project: &Project) -> ProjectReport {
             c.x, c.y
         ));
     }
+    problems.extend(project.parent_problems().iter().map(|p| p.to_string()));
     let mut first_use: HashMap<WidgetId, usize> = HashMap::new();
     for (i, w) in project.widgets.iter().enumerate() {
         let at = format!("widgets[{i}] (id {}, {:?})", w.id, w.kind);
@@ -593,6 +594,7 @@ fn check_project(project: &Project) -> ProjectReport {
             }
         }
     }
+    warnings.extend(project.layout_warnings());
     ProjectReport { problems, warnings }
 }
 
@@ -2373,7 +2375,8 @@ mod tests {
     fn validate_accepts_sparse_projects_and_refuses_newer_versions() {
         let sparse = json!({
             "format_version": 2,
-            "widgets": [{ "kind": {"t": "Button"} }, { "kind": {"t": "Slider"} }],
+            "widgets": [{ "kind": {"t": "Button"} },
+                        { "kind": {"t": "Slider"}, "pos": {"x": 300.0, "y": 300.0} }],
             "canvas_size": { "x": 700.0, "y": 600.0 },
             "panel_top_enabled": false, "panel_bottom_enabled": false,
             "panel_left_enabled": false, "panel_right_enabled": false,
@@ -2610,7 +2613,7 @@ mod tests {
         );
         // A partial file without the new props opens with the kind defaults.
         let report = Workspace::validate_project(
-            r#"{"widgets":[{"kind":{"t":"Group"}},{"kind":{"t":"Grid"}}],
+            r#"{"widgets":[{"kind":{"t":"Group"}},{"kind":{"t":"Grid"},"pos":{"x":300,"y":300}}],
                 "canvas_size":{"x":700,"y":600},"panel_top_enabled":false,
                 "panel_bottom_enabled":false,"panel_left_enabled":false,
                 "panel_right_enabled":false}"#,
@@ -2706,7 +2709,7 @@ mod tests {
     fn validate_warns_that_a_layout_kind_has_no_tooltip() {
         let mut ws = ws_with("p");
         ws.add_widget("p", "Horizontal", 0.0, 0.0, None).unwrap();
-        ws.add_widget("p", "Button", 0.0, 0.0, None).unwrap();
+        ws.add_widget("p", "Button", 400.0, 400.0, None).unwrap();
         let changes = |text: &str| WidgetChanges {
             props: props(json!({ "tooltip": text })),
             ..Default::default()
@@ -3206,7 +3209,7 @@ mod tests {
     fn sample_json() -> Value {
         let mut ws = ws_with("p");
         ws.add_widget("p", "Button", 1.0, 2.0, None).unwrap();
-        ws.add_widget("p", "Slider", 3.0, 4.0, None).unwrap();
+        ws.add_widget("p", "Slider", 300.0, 300.0, None).unwrap();
         serde_json::from_str(&ws.get_project("p", false).unwrap()).unwrap()
     }
 
@@ -3410,5 +3413,115 @@ mod tests {
         );
         assert!(!ws.projects.contains_key("r"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn validate_reports_parent_problems() {
+        let mut p = sample_json();
+        let widgets = p["widgets"].as_array_mut().unwrap();
+        // 1 Button -> unknown 99; 2 Slider -> 1 (a Button, not a container).
+        widgets[0]["parent"] = json!(99);
+        widgets[1]["parent"] = json!(1);
+        let r = validate(&p.to_string());
+        assert_eq!(r["valid"], false, "{r}");
+        let msgs = problems(&r);
+        assert!(
+            msgs.iter().any(|m| m.contains("parent 99 does not exist")),
+            "{msgs:?}"
+        );
+        assert!(
+            msgs.iter().any(|m| m.contains("not a container")),
+            "{msgs:?}"
+        );
+
+        // A cycle, and a child in another dock area than its parent.
+        let mut p = sample_json();
+        let widgets = p["widgets"].as_array_mut().unwrap();
+        widgets[0]["kind"] = json!({"t": "Group"});
+        widgets[1]["kind"] = json!({"t": "Group"});
+        widgets[0]["parent"] = json!(2);
+        widgets[1]["parent"] = json!(1);
+        let msgs = problems(&validate(&p.to_string()));
+        assert!(
+            msgs.iter().any(|m| m.contains("its own ancestor")),
+            "{msgs:?}"
+        );
+        let widgets = p["widgets"].as_array_mut().unwrap();
+        widgets[0].as_object_mut().unwrap().remove("parent");
+        widgets[1]["area"] = json!("Top");
+        let msgs = problems(&validate(&p.to_string()));
+        assert!(
+            msgs.iter().any(|m| m.contains("differs from the area")),
+            "{msgs:?}"
+        );
+    }
+
+    #[test]
+    fn validate_reports_layout_warnings() {
+        let mut p = sample_json();
+        let widgets = p["widgets"].as_array_mut().unwrap();
+        widgets[0]["kind"] = json!({"t": "Group"});
+        widgets[0]["pos"] = json!({"x": 0.0, "y": 0.0});
+        widgets[0]["size"] = json!({"x": 400.0, "y": 300.0});
+        widgets[1]["pos"] = json!({"x": 20.0, "y": 20.0});
+        let r = validate(&p.to_string());
+        assert_eq!(r["valid"], true, "{r}");
+        let w = r["warnings"].as_array().unwrap();
+        assert!(
+            w.iter().any(|m| m
+                .as_str()
+                .unwrap()
+                .contains("lies inside container 1 (Group) but is not its child")),
+            "{w:?}"
+        );
+    }
+
+    #[test]
+    fn grognon_fixtures_validate_with_inside_container_warnings() {
+        let fixtures = [
+            (
+                "beam-panel",
+                include_str!("../../tests/fixtures/grognon/beam-panel.json"),
+            ),
+            (
+                "camera",
+                include_str!("../../tests/fixtures/grognon/camera.json"),
+            ),
+            (
+                "connection",
+                include_str!("../../tests/fixtures/grognon/connection.json"),
+            ),
+            ("log", include_str!("../../tests/fixtures/grognon/log.json")),
+            (
+                "main-window",
+                include_str!("../../tests/fixtures/grognon/main-window.json"),
+            ),
+            ("map", include_str!("../../tests/fixtures/grognon/map.json")),
+            (
+                "spectrum",
+                include_str!("../../tests/fixtures/grognon/spectrum.json"),
+            ),
+            (
+                "stage",
+                include_str!("../../tests/fixtures/grognon/stage.json"),
+            ),
+            (
+                "workspace-window",
+                include_str!("../../tests/fixtures/grognon/workspace-window.json"),
+            ),
+        ];
+        let mut inside = 0;
+        for (name, text) in fixtures {
+            let r = validate(text);
+            assert_eq!(r["valid"], true, "{name}: {r}");
+            let w = r["warnings"].as_array().unwrap();
+            let example = w
+                .iter()
+                .filter_map(|m| m.as_str())
+                .find(|m| m.contains("lies inside container"));
+            inside += usize::from(example.is_some());
+            println!("FIXTURE {name}: {} warnings; example: {example:?}", w.len());
+        }
+        assert!(inside > 0);
     }
 }

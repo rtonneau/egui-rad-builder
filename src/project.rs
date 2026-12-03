@@ -497,6 +497,115 @@ impl Project {
         problems
     }
 
+    /// Layout warnings about widgets placed by x/y, one message per finding: two siblings whose
+    /// rects overlap, a widget that lies inside a container's rect without being its child (it is
+    /// drawn over the container's frame), a `Free` or `Center` widget that sticks out of the
+    /// canvas and a child that sticks out of its parent. Children of a container that places them
+    /// in flow ([`Widget::places_children_in_flow`]) are skipped, since their x/y mean nothing.
+    pub fn layout_warnings(&self) -> Vec<String> {
+        // Rects closer than this to touching do not overlap, and a widget this far out still fits.
+        const TOLERANCE: f32 = 2.0;
+        let parents = self.parent_indices();
+        let widgets = &self.widgets;
+        let at = |i: usize| format!("widgets[{i}] (id {}, {:?})", widgets[i].id, widgets[i].kind);
+        let rect = |i: usize| egui::Rect::from_min_size(widgets[i].pos, widgets[i].size);
+        let finite = |i: usize| rect(i).min.is_finite() && rect(i).max.is_finite();
+        let in_flow = |i: usize| parents[i].is_some_and(|p| widgets[p].places_children_in_flow());
+        let placed: Vec<usize> = (0..widgets.len())
+            .filter(|&i| finite(i) && !in_flow(i))
+            .collect();
+        let is_ancestor = |anc: usize, mut i: usize| {
+            for _ in 0..widgets.len() {
+                match parents[i] {
+                    Some(p) if p == anc => return true,
+                    Some(p) => i = p,
+                    None => return false,
+                }
+            }
+            false
+        };
+        let contains = |outer: egui::Rect, inner: egui::Rect| {
+            inner.min.x >= outer.min.x - TOLERANCE
+                && inner.min.y >= outer.min.y - TOLERANCE
+                && inner.max.x <= outer.max.x + TOLERANCE
+                && inner.max.y <= outer.max.y + TOLERANCE
+        };
+        let mut warnings = Vec::new();
+        let mut covered: HashSet<(usize, usize)> = HashSet::new();
+        for &i in &placed {
+            let r = rect(i);
+            // The smallest container whose rect holds the widget, that it is not nested in.
+            let host = placed
+                .iter()
+                .copied()
+                .filter(|&c| {
+                    c != i
+                        && widgets[c].kind.is_container()
+                        && widgets[c].area == widgets[i].area
+                        && parents[i] != Some(c)
+                        && !is_ancestor(c, i)
+                        && !is_ancestor(i, c)
+                        && contains(rect(c), r)
+                })
+                .min_by(|&a, &b| {
+                    let (a, b) = (rect(a).area(), rect(b).area());
+                    a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal)
+                });
+            if let Some(c) = host {
+                covered.insert((i.min(c), i.max(c)));
+                warnings.push(format!(
+                    "{}: lies inside container {} ({}) but is not its child",
+                    at(i),
+                    widgets[c].id,
+                    widgets[c].kind.display_name()
+                ));
+            }
+            if matches!(widgets[i].area, DockArea::Free | DockArea::Center) {
+                let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, self.canvas_size);
+                if canvas.is_positive() && !contains(canvas, r) {
+                    warnings.push(format!(
+                        "{}: extends outside the canvas ({} x {})",
+                        at(i),
+                        self.canvas_size.x,
+                        self.canvas_size.y
+                    ));
+                }
+            }
+            if let Some(p) = parents[i]
+                && finite(p)
+                && !contains(rect(p), r)
+            {
+                warnings.push(format!(
+                    "{}: lies outside the rect of its parent {} ({})",
+                    at(i),
+                    widgets[p].id,
+                    widgets[p].kind.display_name()
+                ));
+            }
+        }
+        for (n, &i) in placed.iter().enumerate() {
+            for &j in &placed[n + 1..] {
+                if parents[i] != parents[j]
+                    || widgets[i].area != widgets[j].area
+                    || covered.contains(&(i, j))
+                {
+                    continue;
+                }
+                let o = rect(i).intersect(rect(j));
+                if o.width() > TOLERANCE && o.height() > TOLERANCE {
+                    warnings.push(format!(
+                        "{} overlaps {} ({} x {} px)",
+                        at(i),
+                        at(j),
+                        o.width().round(),
+                        o.height().round()
+                    ));
+                }
+            }
+        }
+        warnings
+    }
+
     /// Whether following the parent links up from `w` leads back to `w`.
     fn is_own_ancestor(&self, w: &Widget) -> bool {
         let mut current = w;
@@ -1085,5 +1194,128 @@ mod tests {
         let p = tree();
         let again = Project::from_json(&p.to_json().unwrap()).unwrap();
         assert_eq!(again, p);
+    }
+
+    /// A `kind` widget at (`x`, `y`) of size (`w`, `h`) in the Free area, nested in `parent`.
+    fn placed(
+        id: u64,
+        kind: WidgetKind,
+        rect: (f32, f32, f32, f32),
+        parent: Option<u64>,
+    ) -> Widget {
+        let mut widget = node(id, kind, DockArea::Free, parent);
+        widget.pos = pos2(rect.0, rect.1);
+        widget.size = vec2(rect.2, rect.3);
+        widget
+    }
+
+    fn warned(widgets: Vec<Widget>) -> Vec<String> {
+        project_of(widgets).layout_warnings()
+    }
+
+    #[test]
+    fn overlapping_siblings_warn_but_touching_ones_do_not() {
+        let w = warned(vec![
+            placed(1, WidgetKind::Button, (0.0, 0.0, 100.0, 30.0), None),
+            placed(2, WidgetKind::Button, (50.0, 10.0, 100.0, 30.0), None),
+            placed(3, WidgetKind::Button, (100.0, 100.0, 50.0, 30.0), None),
+            placed(4, WidgetKind::Button, (150.0, 100.0, 50.0, 30.0), None),
+            placed(5, WidgetKind::Button, (198.5, 100.0, 50.0, 30.0), None),
+        ]);
+        assert!(
+            w.iter()
+                .any(|m| m.contains("id 1,") && m.contains("overlaps") && m.contains("id 2,")),
+            "{w:?}"
+        );
+        // Touching (3 and 4) or within the tolerance (4 and 5 overlap 1.5 px) do not warn.
+        assert_eq!(
+            w.iter().filter(|m| m.contains("overlaps")).count(),
+            1,
+            "{w:?}"
+        );
+    }
+
+    #[test]
+    fn a_widget_over_a_container_frame_names_the_container() {
+        let w = warned(vec![
+            placed(1, WidgetKind::Group, (10.0, 10.0, 200.0, 150.0), None),
+            placed(2, WidgetKind::Button, (20.0, 40.0, 80.0, 30.0), None),
+        ]);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("id 2, Button")
+                && w[0].contains("lies inside container 1 (Group) but is not its child"),
+            "{w:?}"
+        );
+        // Once it is the child, the warning goes away.
+        let w = warned(vec![
+            placed(1, WidgetKind::Group, (10.0, 10.0, 200.0, 150.0), None).with_flow(false),
+            placed(2, WidgetKind::Button, (20.0, 40.0, 80.0, 30.0), Some(1)),
+        ]);
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn widgets_outside_the_canvas_warn_in_free_and_center_only() {
+        let mut top = placed(2, WidgetKind::Label, (-20.0, 0.0, 50.0, 20.0), None);
+        top.area = DockArea::Top;
+        let mut center = placed(3, WidgetKind::Label, (0.0, 590.0, 50.0, 20.0), None);
+        center.area = DockArea::Center;
+        let w = warned(vec![
+            placed(1, WidgetKind::Label, (680.0, 0.0, 50.0, 20.0), None),
+            top,
+            center,
+            placed(4, WidgetKind::Label, (0.0, 0.0, 50.0, 20.0), None),
+        ]);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w.iter().all(|m| m.contains("outside the canvas")));
+        assert!(w[0].contains("id 1,") && w[1].contains("id 3,"), "{w:?}");
+    }
+
+    #[test]
+    fn an_absolute_child_outside_its_parent_warns() {
+        let w = warned(vec![
+            placed(1, WidgetKind::Group, (100.0, 100.0, 100.0, 100.0), None).with_flow(false),
+            placed(2, WidgetKind::Label, (150.0, 150.0, 80.0, 20.0), Some(1)),
+            placed(3, WidgetKind::Label, (110.0, 110.0, 50.0, 20.0), Some(1)),
+        ]);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("id 2,") && w[0].contains("outside the rect of its parent 1 (Group)"),
+            "{w:?}"
+        );
+    }
+
+    #[test]
+    fn flow_children_are_skipped() {
+        // A Group flows by default, and so does a Horizontal: x/y of the children mean nothing.
+        let w = warned(vec![
+            placed(1, WidgetKind::Group, (0.0, 0.0, 100.0, 100.0), None),
+            placed(2, WidgetKind::Label, (0.0, 0.0, 50.0, 20.0), Some(1)),
+            placed(3, WidgetKind::Label, (0.0, 0.0, 50.0, 20.0), Some(1)),
+            placed(4, WidgetKind::Label, (900.0, 900.0, 50.0, 20.0), Some(1)),
+            placed(5, WidgetKind::Horizontal, (300.0, 0.0, 100.0, 40.0), None),
+            placed(6, WidgetKind::Label, (0.0, 0.0, 50.0, 20.0), Some(5)),
+            placed(7, WidgetKind::Label, (0.0, 0.0, 50.0, 20.0), Some(5)),
+        ]);
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn layout_warnings_survive_bad_links() {
+        // A cycle and an unknown parent: the widgets are roots, nothing panics.
+        let w = warned(vec![
+            placed(1, WidgetKind::Group, (0.0, 0.0, 100.0, 100.0), Some(2)),
+            placed(2, WidgetKind::Group, (300.0, 0.0, 100.0, 100.0), Some(1)),
+            placed(3, WidgetKind::Label, (500.0, 0.0, 50.0, 20.0), Some(99)),
+        ]);
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    impl Widget {
+        fn with_flow(mut self, flow: bool) -> Self {
+            self.props.flow = flow;
+            self
+        }
     }
 }
