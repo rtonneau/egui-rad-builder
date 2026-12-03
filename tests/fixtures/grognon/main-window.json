@@ -1,0 +1,1237 @@
+{
+ "canvas_size": {
+  "x": 1280.0,
+  "y": 800.0
+ },
+ "panel_top_enabled": false,
+ "panel_bottom_enabled": false,
+ "panel_left_enabled": false,
+ "panel_right_enabled": false,
+ "widgets": [
+  {
+   "id": 1,
+   "kind": {
+    "t": "MenuButton"
+   },
+   "pos": {
+    "x": 4,
+    "y": 2
+   },
+   "size": {
+    "x": 60,
+    "y": 22
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [
+     "Save workspace…",
+     "Open workspace…",
+     "—",
+     "Quit"
+    ],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "File",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 2,
+   "kind": {
+    "t": "MenuButton"
+   },
+   "pos": {
+    "x": 68,
+    "y": 2
+   },
+   "size": {
+    "x": 60,
+    "y": 22
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [
+     "☐ Spectrum: PIXE",
+     "☐ Spectrum: RBS",
+     "☐ Stage control",
+     "☐ Camera",
+     "☐ Hardware connection test",
+     "☐ Log",
+     "(open maps, ticked)",
+     "—",
+     "Reset layout"
+    ],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "View",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 3,
+   "kind": {
+    "t": "MenuButton"
+   },
+   "pos": {
+    "x": 132,
+    "y": 2
+   },
+   "size": {
+    "x": 90,
+    "y": 22
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [
+     "Hardware profile (weak)",
+     "Microsonde (simulated)",
+     "Microsonde (lab)"
+    ],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Hardware",
+    "tooltip": "Entries disabled while a test runs or the stage is connected: Wait for the running test to finish and disconnect the stage before changing the profile",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 4,
+   "kind": {
+    "t": "Separator"
+   },
+   "pos": {
+    "x": 0,
+    "y": 26
+   },
+   "size": {
+    "x": 1280,
+    "y": 4
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 5,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 6,
+    "y": 32
+   },
+   "size": {
+    "x": 56,
+    "y": 24
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Start",
+    "tooltip": "Start or stop collecting data (reads Stop while running)",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 6,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 68,
+    "y": 32
+   },
+   "size": {
+    "x": 80,
+    "y": 24
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "New Run",
+    "tooltip": "Stop, clear the data and go to the next run number",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 7,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 154,
+    "y": 32
+   },
+   "size": {
+    "x": 70,
+    "y": 24
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "All live",
+    "tooltip": "Zero all live spectra and maps, in the same run",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 8,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 236,
+    "y": 34
+   },
+   "size": {
+    "x": 10,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "|",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 9,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 250,
+    "y": 34
+   },
+   "size": {
+    "x": 110,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Simulated rate",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 10,
+   "kind": {
+    "t": "DragValue"
+   },
+   "pos": {
+    "x": 362,
+    "y": 34
+   },
+   "size": {
+    "x": 110,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1000000.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": " /s",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 1000.0,
+    "year": 2024
+   }
+  },
+  {
+   "id": 11,
+   "kind": {
+    "t": "Separator"
+   },
+   "pos": {
+    "x": 0,
+    "y": 60
+   },
+   "size": {
+    "x": 1280,
+    "y": 4
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 12,
+   "kind": {
+    "t": "TabBar"
+   },
+   "pos": {
+    "x": 0,
+    "y": 66
+   },
+   "size": {
+    "x": 866,
+    "y": 26
+   },
+   "z": 2,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [
+     "Spectrum: PIXE"
+    ],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "egui_dock leaf: close buttons, drag to split or float, context menu Float/Dock",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 13,
+   "kind": {
+    "t": "Placeholder"
+   },
+   "pos": {
+    "x": 0,
+    "y": 94
+   },
+   "size": {
+    "x": 866,
+    "y": 318
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     128,
+     128,
+     128,
+     64
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Spectrum view → design/rad/spectrum.json",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 14,
+   "kind": {
+    "t": "TabBar"
+   },
+   "pos": {
+    "x": 0,
+    "y": 422
+   },
+   "size": {
+    "x": 866,
+    "y": 26
+   },
+   "z": 2,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [
+     "Spectrum: RBS"
+    ],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "egui_dock leaf: close buttons, drag to split or float, context menu Float/Dock",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 15,
+   "kind": {
+    "t": "Placeholder"
+   },
+   "pos": {
+    "x": 0,
+    "y": 450
+   },
+   "size": {
+    "x": 866,
+    "y": 318
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     128,
+     128,
+     128,
+     64
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Spectrum view → design/rad/spectrum.json",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 16,
+   "kind": {
+    "t": "TabBar"
+   },
+   "pos": {
+    "x": 874,
+    "y": 66
+   },
+   "size": {
+    "x": 406,
+    "y": 26
+   },
+   "z": 2,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [
+     "Stage control"
+    ],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "egui_dock leaf: close buttons, drag to split or float, context menu Float/Dock",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 17,
+   "kind": {
+    "t": "Placeholder"
+   },
+   "pos": {
+    "x": 874,
+    "y": 94
+   },
+   "size": {
+    "x": 406,
+    "y": 674
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     128,
+     128,
+     128,
+     64
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Stage control view → design/rad/stage.json",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 18,
+   "kind": {
+    "t": "Separator"
+   },
+   "pos": {
+    "x": 0,
+    "y": 772
+   },
+   "size": {
+    "x": 1280,
+    "y": 4
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 19,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 6,
+    "y": 778
+   },
+   "size": {
+    "x": 60,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Run 1",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 20,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 68,
+    "y": 778
+   },
+   "size": {
+    "x": 10,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "|",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 21,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 82,
+    "y": 778
+   },
+   "size": {
+    "x": 64,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Stopped",
+    "tooltip": "Green 'Running' while running",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 22,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 148,
+    "y": 778
+   },
+   "size": {
+    "x": 10,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "|",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 23,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 162,
+    "y": 778
+   },
+   "size": {
+    "x": 100,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "0 counts/s",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 24,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 264,
+    "y": 778
+   },
+   "size": {
+    "x": 10,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "|",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 25,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 278,
+    "y": 778
+   },
+   "size": {
+    "x": 80,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "0 events",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 26,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 360,
+    "y": 778
+   },
+   "size": {
+    "x": 10,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "|",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 27,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 374,
+    "y": 778
+   },
+   "size": {
+    "x": 140,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Live time 0:00:00",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 28,
+   "kind": {
+    "t": "Small"
+   },
+   "pos": {
+    "x": 1150,
+    "y": 778
+   },
+   "size": {
+    "x": 124,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Simulated devices",
+    "tooltip": "Lab profile: 'Lab profile: spectra and maps are simulated; the stage is real (moves need Enable moves)'",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 29,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 1136,
+    "y": 778
+   },
+   "size": {
+    "x": 10,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "|",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "id": 30,
+   "kind": {
+    "t": "Link"
+   },
+   "pos": {
+    "x": 960,
+    "y": 778
+   },
+   "size": {
+    "x": 170,
+    "y": 20
+   },
+   "z": 1,
+   "area": "Free",
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Devices: 7 not tested",
+    "tooltip": "Show the hardware connection test (frameless button; red if any failed, green if any connected)",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  }
+ ]
+}

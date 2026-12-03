@@ -1019,6 +1019,13 @@ mod tests {
         let mut project = Project::default();
         for (i, k) in kinds.iter().enumerate() {
             let id = WidgetId::new(i as u64 + 1);
+            let mut props = k.default_props();
+            // Codegen does not use `hint` yet: keep the v0.2.2 values so the snapshots hold.
+            match k {
+                WidgetKind::TextEdit => props.text = "Type here".into(),
+                WidgetKind::Password => props.text = "password".into(),
+                _ => {}
+            }
             project.widgets.push(Widget {
                 id,
                 kind: *k,
@@ -1026,12 +1033,18 @@ mod tests {
                 size: k.default_size(),
                 z: id.as_z(),
                 area: areas[i % 6],
-                props: k.default_props(),
+                props,
+                parent: None,
             });
         }
         project.panel_top_enabled = true;
         project.panel_left_enabled = true;
         project
+    }
+
+    /// Snapshots may be checked out with CRLF line endings (Windows `core.autocrlf`).
+    fn snapshot(text: &str) -> String {
+        text.replace("\r\n", "\n")
     }
 
     fn gen_with(format: CodeGenFormat, comments: bool) -> String {
@@ -1042,7 +1055,7 @@ mod tests {
     fn single_file_matches_snapshot() {
         assert_eq!(
             gen_with(CodeGenFormat::SingleFile, true),
-            include_str!("codegen_snapshots/single_file.txt")
+            snapshot(include_str!("codegen_snapshots/single_file.txt"))
         );
     }
 
@@ -1050,7 +1063,9 @@ mod tests {
     fn single_file_without_comments_matches_snapshot() {
         assert_eq!(
             gen_with(CodeGenFormat::SingleFile, false),
-            include_str!("codegen_snapshots/single_file_no_comments.txt")
+            snapshot(include_str!(
+                "codegen_snapshots/single_file_no_comments.txt"
+            ))
         );
     }
 
@@ -1058,7 +1073,7 @@ mod tests {
     fn separate_files_matches_snapshot() {
         assert_eq!(
             gen_with(CodeGenFormat::SeparateFiles, true),
-            include_str!("codegen_snapshots/separate_files.txt")
+            snapshot(include_str!("codegen_snapshots/separate_files.txt"))
         );
     }
 
@@ -1066,7 +1081,7 @@ mod tests {
     fn ui_only_matches_snapshot() {
         assert_eq!(
             gen_with(CodeGenFormat::UiOnly, true),
-            include_str!("codegen_snapshots/ui_only.txt")
+            snapshot(include_str!("codegen_snapshots/ui_only.txt"))
         );
     }
 }

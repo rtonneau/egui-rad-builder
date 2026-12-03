@@ -299,7 +299,7 @@ impl RadBuilderApp {
                 self.set_status(format!("Saved to {}", path.display()));
             }
             Err(ProjectError::Io(e)) => self.set_status(format!("Save failed: {}", e)),
-            Err(ProjectError::Json(e)) => self.set_status(format!("Serialization failed: {}", e)),
+            Err(e) => self.set_status(format!("Serialization failed: {}", e)),
         }
     }
 
@@ -314,8 +314,8 @@ impl RadBuilderApp {
                 self.current_file = Some(path.clone());
                 self.set_status(format!("Loaded {}", path.display()));
             }
-            Err(ProjectError::Json(e)) => self.set_status(format!("Parse failed: {}", e)),
             Err(ProjectError::Io(e)) => self.set_status(format!("Load failed: {}", e)),
+            Err(e) => self.set_status(format!("Parse failed: {}", e)),
         }
     }
 
@@ -1516,11 +1516,14 @@ impl RadBuilderApp {
                     .on_hover_text("Import project from the editor below")
                     .clicked()
                 {
-                    if let Ok(p) = Project::from_json(&self.generated) {
-                        self.project = p;
-                        self.normalize_project_widget_ids();
-                        self.selected.clear();
-                        self.history.clear();
+                    match Project::from_json(&self.generated) {
+                        Ok(p) => {
+                            self.project = p;
+                            self.normalize_project_widget_ids();
+                            self.selected.clear();
+                            self.history.clear();
+                        }
+                        Err(e) => self.set_status(format!("Import failed: {}", e)),
                     }
                     ui.close_kind(egui::UiKind::Menu);
                 }

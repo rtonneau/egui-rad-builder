@@ -1,0 +1,1812 @@
+{
+  "widgets": [
+    {
+      "id": 1,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 10.0
+      },
+      "size": {
+        "x": 110.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Start camera",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Opens the camera, sets the bin, the exposure and the gain, and takes images until Stop camera (closing this view stops it too).",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 2,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 130.0,
+        "y": 10.0
+      },
+      "size": {
+        "x": 110.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Stop camera",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Stops the capture and closes the camera; the last image stays shown.",
+        "horizontal": false,
+        "enabled": false,
+        "columns": 2
+      }
+    },
+    {
+      "id": 3,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 250.0,
+        "y": 10.0
+      },
+      "size": {
+        "x": 90.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Snapshot",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Saves the image shown as a PNG (camera-<computer>-<date>-<time>.png) in the reports folder.",
+        "horizontal": false,
+        "enabled": false,
+        "columns": 2
+      }
+    },
+    {
+      "id": 4,
+      "kind": {
+        "t": "Slider"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 48.0
+      },
+      "size": {
+        "x": 260.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Exposure (ms, logarithmic, 1 decimal)",
+        "checked": false,
+        "value": 10.0,
+        "min": 0.1,
+        "max": 2000.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 5,
+      "kind": {
+        "t": "Slider"
+      },
+      "pos": {
+        "x": 280.0,
+        "y": 48.0
+      },
+      "size": {
+        "x": 220.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Gain",
+        "checked": false,
+        "value": 100.0,
+        "min": 0.0,
+        "max": 500.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 6,
+      "kind": {
+        "t": "SelectableLabel"
+      },
+      "pos": {
+        "x": 510.0,
+        "y": 48.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Bin 1",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 7,
+      "kind": {
+        "t": "SelectableLabel"
+      },
+      "pos": {
+        "x": 575.0,
+        "y": 48.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Bin 2",
+        "checked": true,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 8,
+      "kind": {
+        "t": "SelectableLabel"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 82.0
+      },
+      "size": {
+        "x": 45.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Fit",
+        "checked": true,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Shows the whole image in the space left (and keeps it so when the view is resized).",
+        "horizontal": false,
+        "enabled": false,
+        "columns": 2
+      }
+    },
+    {
+      "id": 9,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 62.0,
+        "y": 82.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "1:1",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "One image pixel per screen pixel, around the centre of the view. The wheel zooms around the cursor; a drag moves the image.",
+        "horizontal": false,
+        "enabled": false,
+        "columns": 2
+      }
+    },
+    {
+      "id": 10,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 120.0,
+        "y": 82.0
+      },
+      "size": {
+        "x": 6.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 11,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 132.0,
+        "y": 82.0
+      },
+      "size": {
+        "x": 150.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Crop sensor to view",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Asks the camera to read only the part of the sensor visible now (a hardware ROI, aligned as the camera needs): fewer pixels, more frames a second. The view stays where it is.",
+        "horizontal": false,
+        "enabled": false,
+        "columns": 2
+      }
+    },
+    {
+      "id": 12,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 290.0,
+        "y": 82.0
+      },
+      "size": {
+        "x": 100.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Full frame",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Asks the camera to read the whole sensor again.",
+        "horizontal": false,
+        "enabled": false,
+        "columns": 2
+      }
+    },
+    {
+      "id": 13,
+      "kind": {
+        "t": "Placeholder"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 118.0
+      },
+      "size": {
+        "x": 640.0,
+        "y": 56.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Click-to-beam controls (beam_panel::show), drawn here between the status and the image",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 14,
+      "kind": {
+        "t": "Placeholder"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 184.0
+      },
+      "size": {
+        "x": 640.0,
+        "y": 500.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Camera image: debayered texture, wheel zoom, drag pan, click gives a sensor pixel; overlays (circle, cross, label) drawn on top. Shown only once a frame arrived; fills the space left.",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 15,
+      "kind": {
+        "t": "Heading"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 10.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 32.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Capture-only controls",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 16,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 44.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Shown from the first Start (status present); one state label shows, next to Snapshot:",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 17,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 68.0
+      },
+      "size": {
+        "x": 300.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Starting…",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 18,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 92.0
+      },
+      "size": {
+        "x": 300.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Capturing (light green)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 19,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 116.0
+      },
+      "size": {
+        "x": 300.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Stopped; the camera is closed",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 20,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 140.0
+      },
+      "size": {
+        "x": 300.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Error: <why> (error colour)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 21,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 170.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Status lines (one wrapped row; the optional items need data):",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 22,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 194.0
+      },
+      "size": {
+        "x": 70.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Frames: 0",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 23,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 746.0,
+        "y": 194.0
+      },
+      "size": {
+        "x": 6.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 24,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 758.0,
+        "y": 194.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "fps: 0.0",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 25,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 824.0,
+        "y": 194.0
+      },
+      "size": {
+        "x": 6.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 26,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 836.0,
+        "y": 194.0
+      },
+      "size": {
+        "x": 85.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Timeouts: 0",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 27,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 220.0
+      },
+      "size": {
+        "x": 120.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Exposure set: 10 ms",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 28,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 796.0,
+        "y": 220.0
+      },
+      "size": {
+        "x": 6.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 29,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 808.0,
+        "y": 220.0
+      },
+      "size": {
+        "x": 90.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Gain set: 100",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 30,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 246.0
+      },
+      "size": {
+        "x": 160.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Bin 2: 1544 × 1040 RAW8",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 31,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 836.0,
+        "y": 246.0
+      },
+      "size": {
+        "x": 6.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 32,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 848.0,
+        "y": 246.0
+      },
+      "size": {
+        "x": 230.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Sensor window: 3088 × 2080 at (0, 0)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 33,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 274.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Source: <source>",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 34,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 298.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Camera opened: <camera>",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 35,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 322.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "No camera opened yet   (shown instead when no camera is open)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 36,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 346.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Last error: <error>   (error colour, only when set)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 37,
+      "kind": {
+        "t": "CollapsingHeader"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 376.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 90.0
+      },
+      "z": 1,
+      "area": "Free",
+      "props": {
+        "text": "Vendor calls (<n>)   (only when n > 0)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 38,
+      "kind": {
+        "t": "Monospace"
+      },
+      "pos": {
+        "x": 686.0,
+        "y": 408.0
+      },
+      "size": {
+        "x": 390.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "<call_line per vendor call, error colour if status != 0>",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 39,
+      "kind": {
+        "t": "Heading"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 480.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 32.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Once an image is shown",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 40,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 514.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "After the Full frame button, in the view row:",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 41,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 538.0
+      },
+      "size": {
+        "x": 6.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 42,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 682.0,
+        "y": 538.0
+      },
+      "size": {
+        "x": 200.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Zoom: 100 %",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 43,
+      "kind": {
+        "t": "Heading"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 576.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 32.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "After Snapshot",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 44,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 610.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Snapshot saved: <paths, comma-separated>",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 45,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 670.0,
+        "y": 634.0
+      },
+      "size": {
+        "x": 420.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Snapshot failed: <error>   (error colour)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    }
+  ],
+  "canvas_size": {
+    "x": 1100.0,
+    "y": 700.0
+  },
+  "panel_top_enabled": false,
+  "panel_bottom_enabled": false,
+  "panel_left_enabled": false,
+  "panel_right_enabled": false
+}

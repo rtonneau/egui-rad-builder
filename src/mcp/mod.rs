@@ -17,7 +17,7 @@
 use crate::app::CodeGenFormat;
 use crate::codegen::{CodegenOptions, generate};
 use crate::ops::{Align, Axis, Editor, MatchSize};
-use crate::project::Project;
+use crate::project::{FORMAT_VERSION, Project, ProjectError};
 use crate::widget::{DockArea, Widget, WidgetCategory, WidgetId, WidgetKind, WidgetProps};
 use egui::{Pos2, pos2};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -40,6 +40,9 @@ const INSTRUCTIONS: &str = "Design egui user interfaces. Work on named in-memory
 
 /// Largest column count of the columns widget.
 const MAX_COLUMNS: usize = 10;
+
+/// Largest number of fixed decimals of a drag value or slider.
+const MAX_DECIMALS: usize = 15;
 
 /// Result of a [`Workspace`] operation: JSON for the caller, or an error message.
 pub type ToolResult = Result<Value, String>;
@@ -199,6 +202,14 @@ fn positive(label: &str, v: f32) -> Result<f32, String> {
     }
 }
 
+fn positive_f64(label: &str, v: f64) -> Result<f64, String> {
+    if v.is_finite() && v > 0.0 {
+        Ok(v)
+    } else {
+        Err(format!("{label} must be a finite number greater than 0"))
+    }
+}
+
 fn to_value<T: serde::Serialize>(v: &T) -> ToolResult {
     serde_json::to_value(v).map_err(|e| format!("cannot serialize result: {e}"))
 }
@@ -230,6 +241,20 @@ fn check_props(p: &WidgetProps) -> Result<(), String> {
     finite("value", p.value)?;
     finite("min", p.min)?;
     finite("max", p.max)?;
+    if !p.speed.is_finite() {
+        return Err("speed must be a finite number".to_owned());
+    }
+    if let Some(step) = p.step {
+        positive_f64("step", step)?;
+    }
+    if let Some(decimals) = p.decimals
+        && decimals > MAX_DECIMALS
+    {
+        return Err(format!("decimals must be at most {MAX_DECIMALS}"));
+    }
+    if let Some(size) = p.text_size {
+        positive("text_size", size)?;
+    }
     if !(1..=12).contains(&p.month) {
         return Err("month must be between 1 and 12".to_owned());
     }
@@ -267,6 +292,55 @@ fn kind_entries() -> Result<Vec<Value>, String> {
         .collect()
 }
 
+/// JSON Schema of the `WidgetProps` definition (its own function: `json!` recursion limit).
+fn props_schema() -> Value {
+    json!({
+        "description": "Kind-specific properties; a kind ignores the fields it does not use. Every property is optional: a missing one takes the kind's default.",
+        "type": "object",
+        "required": [],
+        "properties": {
+            "text": { "type": "string", "description": "Label, button or text-input text." },
+            "checked": { "type": "boolean", "description": "Checked state (checkbox, selectable label, collapsing header open)." },
+            "value": { "type": "number", "description": "Current value (slider, progress bar, drag value, angle)." },
+            "min": { "type": "number", "description": "Minimum value (slider, drag value, angle)." },
+            "max": { "type": "number", "description": "Maximum value (slider, drag value, angle)." },
+            "items": { "type": "array", "items": { "type": "string" }, "description": "Entries of list-based widgets (radio group, combo box, menu button, tree, tab bar). A tree entry is indented by two spaces per level." },
+            "selected": { "type": "integer", "minimum": 0, "description": "Index of the selected entry; must be below the number of items when there are items." },
+            "url": { "type": "string", "description": "Target URL (hyperlink, image)." },
+            "year": { "type": "integer", "description": "Year of the stored date (date picker)." },
+            "month": { "type": "integer", "minimum": 1, "maximum": 12, "description": "Month of the stored date." },
+            "day": { "type": "integer", "minimum": 1, "maximum": 31, "description": "Day of the stored date." },
+            "icon": { "type": "string", "description": "Icon text (image + text button)." },
+            "color": {
+                "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+                "minItems": 4, "maxItems": 4,
+                "description": "RGBA color, 0-255 per channel (color picker, placeholder)."
+            },
+            "tooltip": { "type": "string", "description": "Tooltip text; empty for none." },
+            "horizontal": { "type": "boolean", "description": "Lay out children horizontally (group)." },
+            "enabled": { "type": "boolean", "description": "Whether the widget is enabled." },
+            "columns": { "type": "integer", "minimum": 1, "maximum": MAX_COLUMNS, "description": "Column count (columns widget)." },
+            "hint": { "type": "string", "description": "Placeholder shown while a text input is empty (text edit, text area, password)." },
+            "prefix": { "type": "string", "description": "Text shown before the number (drag value, slider)." },
+            "suffix": { "type": "string", "description": "Text shown after the number, for example a unit (drag value, slider)." },
+            "decimals": { "type": ["integer", "null"], "minimum": 0, "maximum": MAX_DECIMALS, "description": "Fixed number of decimals shown (drag value, slider); null for automatic." },
+            "step": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "Step the value snaps to (slider); null for continuous." },
+            "speed": { "type": "number", "description": "Drag speed in value units per pixel (drag value)." },
+            "logarithmic": { "type": "boolean", "description": "Logarithmic scale (slider)." },
+            "disabled_tooltip": { "type": "string", "description": "Tooltip shown while the widget is disabled; empty for none." },
+            "text_color": {
+                "type": ["array", "null"], "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+                "minItems": 4, "maxItems": 4,
+                "description": "RGBA text color, 0-255 per channel; null keeps the theme color."
+            },
+            "weak": { "type": "boolean", "description": "Weak (dimmed) text." },
+            "strong": { "type": "boolean", "description": "Strong (emphasized) text." },
+            "italics": { "type": "boolean", "description": "Italic text." },
+            "text_size": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "Text size in points; null keeps the style's size." }
+        }
+    })
+}
+
 /// JSON Schema (draft 2020-12) of the project file the GUI saves.
 ///
 /// Written by hand because egui's geometry types do not implement
@@ -278,13 +352,23 @@ fn project_schema() -> Value {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "egui-rad-builder project",
         "description": "A complete UI design: the widgets on the canvas, the canvas size and \\
-                        which dock panels are enabled. Every field is required.",
+                        which dock panels are enabled. Write format_version 2. In a widget only \
+                        `kind` is required: every other field that is left out is filled from the \
+                        kind's defaults when the project is opened (see kinds[].default_size and \
+                        kinds[].default_props), and a partial `props` object is merged over the \
+                        kind's default props. A file without format_version is version 1 \
+                        (egui-rad-builder 0.2.2) and is migrated on open; a version above 2 is \
+                        refused.",
         "type": "object",
         "required": [
             "widgets", "canvas_size", "panel_top_enabled", "panel_bottom_enabled",
             "panel_left_enabled", "panel_right_enabled"
         ],
         "properties": {
+            "format_version": {
+                "description": "Format version of the file; write 2. Missing means 1.",
+                "type": "integer", "minimum": 1, "maximum": FORMAT_VERSION
+            },
             "widgets": {
                 "description": "Widgets in insertion order. Ids must be unique.",
                 "type": "array",
@@ -307,27 +391,31 @@ fn project_schema() -> Value {
             },
             "Widget": {
                 "type": "object",
-                "required": ["id", "kind", "pos", "size", "z", "area", "props"],
+                "required": ["kind"],
                 "properties": {
                     "id": {
-                        "description": "Unique identifier within the project.",
+                        "description": "Unique identifier within the project; a missing id is the next free one.",
                         "type": "integer", "minimum": 0
                     },
                     "kind": { "$ref": "#/$defs/WidgetKind" },
                     "pos": {
-                        "description": "Top-left corner relative to the canvas (or dock area).",
+                        "description": "Top-left corner relative to the canvas (or dock area). Defaults to (0, 0).",
                         "$ref": "#/$defs/Vec2"
                     },
                     "size": {
-                        "description": "Size in pixels; both values must be greater than 0.",
+                        "description": "Size in pixels; both values must be greater than 0. Defaults to the kind's default size.",
                         "$ref": "#/$defs/Vec2"
                     },
                     "z": {
-                        "description": "Draw order; higher values are drawn on top.",
+                        "description": "Draw order; higher values are drawn on top. Defaults to the id.",
                         "type": "integer"
                     },
-                    "area": { "type": "string", "enum": areas, "description": "Dock area the widget belongs to." },
-                    "props": { "$ref": "#/$defs/WidgetProps" }
+                    "area": { "type": "string", "enum": areas, "description": "Dock area the widget belongs to. Defaults to Free." },
+                    "props": { "$ref": "#/$defs/WidgetProps" },
+                    "parent": {
+                        "description": "Id of the container this widget is nested in, or null. Stored and kept; not used yet.",
+                        "type": ["integer", "null"], "minimum": 0
+                    }
                 }
             },
             "WidgetKind": {
@@ -336,37 +424,7 @@ fn project_schema() -> Value {
                 "required": ["t"],
                 "properties": { "t": { "type": "string", "enum": kinds } }
             },
-            "WidgetProps": {
-                "description": "Kind-specific properties; a kind ignores the fields it does not use.",
-                "type": "object",
-                "required": [
-                    "text", "checked", "value", "min", "max", "items", "selected", "url", "year",
-                    "month", "day", "icon", "color", "tooltip", "horizontal", "enabled", "columns"
-                ],
-                "properties": {
-                    "text": { "type": "string", "description": "Label, button or text-input text." },
-                    "checked": { "type": "boolean", "description": "Checked state (checkbox, selectable label, collapsing header open)." },
-                    "value": { "type": "number", "description": "Current value (slider, progress bar, drag value, angle)." },
-                    "min": { "type": "number", "description": "Minimum value (slider, drag value, angle)." },
-                    "max": { "type": "number", "description": "Maximum value (slider, drag value, angle)." },
-                    "items": { "type": "array", "items": { "type": "string" }, "description": "Entries of list-based widgets (radio group, combo box, menu button, tree, tab bar). A tree entry is indented by two spaces per level." },
-                    "selected": { "type": "integer", "minimum": 0, "description": "Index of the selected entry; must be below the number of items when there are items." },
-                    "url": { "type": "string", "description": "Target URL (hyperlink, image)." },
-                    "year": { "type": "integer", "description": "Year of the stored date (date picker)." },
-                    "month": { "type": "integer", "minimum": 1, "maximum": 12, "description": "Month of the stored date." },
-                    "day": { "type": "integer", "minimum": 1, "maximum": 31, "description": "Day of the stored date." },
-                    "icon": { "type": "string", "description": "Icon text (image + text button)." },
-                    "color": {
-                        "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 },
-                        "minItems": 4, "maxItems": 4,
-                        "description": "RGBA color, 0-255 per channel (color picker, placeholder)."
-                    },
-                    "tooltip": { "type": "string", "description": "Tooltip text; empty for none." },
-                    "horizontal": { "type": "boolean", "description": "Lay out children horizontally (group)." },
-                    "enabled": { "type": "boolean", "description": "Whether the widget is enabled." },
-                    "columns": { "type": "integer", "minimum": 1, "maximum": MAX_COLUMNS, "description": "Column count (columns widget)." }
-                }
-            }
+            "WidgetProps": props_schema()
         }
     })
 }
@@ -403,21 +461,6 @@ fn unknown_fields(value: &Value) -> Vec<String> {
         }
     }
     out
-}
-
-/// Per-widget parse errors, so that a message says which widget is malformed.
-fn widget_format_errors(value: &Value) -> Vec<String> {
-    let Some(list) = value.get("widgets").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    list.iter()
-        .enumerate()
-        .filter_map(|(i, w)| {
-            serde_json::from_value::<Widget>(w.clone())
-                .err()
-                .map(|e| format!("widgets[{i}]: {e}"))
-        })
-        .collect()
 }
 
 /// Outcome of [`check_project`].
@@ -677,18 +720,22 @@ impl Workspace {
             Err(e) => problems.push(format!("not valid JSON: {e}")),
             Ok(value) => {
                 warnings = unknown_fields(&value);
-                match serde_json::from_value::<Project>(value.clone()) {
+                match Project::from_value(value) {
                     Ok(project) => {
                         widgets = Some(project.widgets.len());
                         let report = check_project(&project);
                         problems = report.problems;
                         warnings.extend(report.warnings);
                     }
+                    Err(ProjectError::Invalid(list)) => {
+                        problems = list;
+                        hint = Some("call describe_format for the expected schema");
+                    }
+                    Err(e @ ProjectError::UnsupportedVersion { .. }) => {
+                        problems.push(e.to_string())
+                    }
                     Err(e) => {
-                        problems = widget_format_errors(&value);
-                        if problems.is_empty() {
-                            problems.push(format!("does not match the project format: {e}"));
-                        }
+                        problems.push(format!("does not match the project format: {e}"));
                         hint = Some("call describe_format for the expected schema");
                     }
                 }
@@ -1403,6 +1450,89 @@ mod tests {
     }
 
     #[test]
+    fn update_accepts_and_checks_the_format_2_props() {
+        let mut ws = ws_with("p");
+        ws.add_widget("p", "DragValue", 0.0, 0.0, None).unwrap();
+        let set = |ws: &mut Workspace, patch: Value| {
+            let changes = WidgetChanges {
+                props: props(patch),
+                ..Default::default()
+            };
+            ws.update_widget("p", 1, &changes)
+        };
+        let w = set(
+            &mut ws,
+            json!({
+                "hint": "h", "prefix": "~", "suffix": " mm", "decimals": 3, "step": 0.5,
+                "speed": 0.1, "logarithmic": true, "disabled_tooltip": "off",
+                "text_color": [1, 2, 3, 4], "weak": true, "strong": true, "italics": true,
+                "text_size": 18.0
+            }),
+        )
+        .unwrap();
+        assert_eq!(w["props"]["suffix"], " mm");
+        assert_eq!(w["props"]["decimals"], 3);
+        assert_eq!(w["props"]["text_color"], json!([1, 2, 3, 4]));
+        assert_eq!(w["parent"], Value::Null);
+        // null clears an optional prop.
+        let w = set(
+            &mut ws,
+            json!({"decimals": null, "step": null, "text_color": null}),
+        );
+        assert_eq!(w.unwrap()["props"]["step"], Value::Null);
+
+        for (patch, needle) in [
+            (json!({"decimals": 16}), "decimals"),
+            (json!({"step": 0.0}), "step"),
+            (json!({"step": -1.0}), "step"),
+            (json!({"text_size": 0.0}), "text_size"),
+            (json!({"text_size": -3.0}), "text_size"),
+            (json!({"text_color": [1, 2, 3]}), "invalid property"),
+            (json!({"speed": "fast"}), "invalid property"),
+        ] {
+            let err = set(&mut ws, patch.clone()).unwrap_err();
+            assert!(err.contains(needle), "{patch}: {err}");
+        }
+        let mut p = WidgetKind::DragValue.default_props();
+        p.speed = f64::NAN;
+        assert!(check_props(&p).unwrap_err().contains("speed"));
+        p.speed = 1.0;
+        p.step = Some(f64::INFINITY);
+        assert!(check_props(&p).unwrap_err().contains("step"));
+        p.step = None;
+        p.text_size = Some(f32::NAN);
+        assert!(check_props(&p).unwrap_err().contains("text_size"));
+        p.text_size = None;
+        p.decimals = Some(MAX_DECIMALS);
+        assert!(check_props(&p).is_ok());
+    }
+
+    #[test]
+    fn validate_accepts_sparse_projects_and_refuses_newer_versions() {
+        let sparse = json!({
+            "format_version": 2,
+            "widgets": [{ "kind": {"t": "Button"} }, { "kind": {"t": "Slider"} }],
+            "canvas_size": { "x": 700.0, "y": 600.0 },
+            "panel_top_enabled": false, "panel_bottom_enabled": false,
+            "panel_left_enabled": false, "panel_right_enabled": false,
+        });
+        let r = validate(&sparse.to_string());
+        assert_eq!(r["valid"], true, "{r}");
+        assert_eq!(r["widgets"], 2);
+        assert!(r["warnings"].as_array().unwrap().is_empty());
+
+        let mut v1 = sparse.clone();
+        v1.as_object_mut().unwrap().remove("format_version");
+        assert_eq!(validate(&v1.to_string())["valid"], true);
+
+        let mut newer = sparse;
+        newer["format_version"] = json!(9);
+        let r = validate(&newer.to_string());
+        assert_eq!(r["valid"], false);
+        assert!(problems(&r)[0].contains('9') && problems(&r)[0].contains('2'));
+    }
+
+    #[test]
     fn update_changes_geometry_and_props_in_one_undo_step() {
         let mut ws = ws_with("p");
         ws.add_widget("p", "Button", 0.0, 0.0, None).unwrap();
@@ -1831,20 +1961,24 @@ mod tests {
             keys(&example["widgets"][0]["props"]),
             sorted(schema_keys(&schema["$defs"]["WidgetProps"]))
         );
-        for def in ["Widget", "WidgetProps"] {
-            let mut required: Vec<String> = schema["$defs"][def]["required"]
+        // Only `kind` is required in a widget; every prop is optional.
+        let required = |node: &Value| -> Vec<String> {
+            let mut r: Vec<String> = node["required"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|v| v.as_str().unwrap().to_owned())
                 .collect();
-            required.sort();
-            assert_eq!(
-                required,
-                sorted(schema_keys(&schema["$defs"][def])),
-                "{def}"
-            );
-        }
+            r.sort();
+            r
+        };
+        assert_eq!(required(&schema["$defs"]["Widget"]), ["kind"]);
+        assert!(required(&schema["$defs"]["WidgetProps"]).is_empty());
+        // Every project field but format_version is required.
+        let mut project_required = sorted(schema_keys(schema));
+        project_required.retain(|k| k != "format_version");
+        assert_eq!(required(schema), project_required);
+        assert_eq!(example["format_version"], 2);
         assert_eq!(
             schema["$defs"]["Widget"]["properties"]["area"]["enum"][0],
             "Free"
@@ -1911,16 +2045,29 @@ mod tests {
 
         // The message names the malformed widget.
         let mut p = sample_json();
-        p["widgets"][1]["props"]
-            .as_object_mut()
-            .unwrap()
-            .remove("text");
+        p["widgets"][1].as_object_mut().unwrap().remove("kind");
         p["widgets"][0]["kind"] = json!({"t": "Dial"});
         let r = validate(&p.to_string());
         let msgs = problems(&r);
         assert_eq!(msgs.len(), 2, "{r}");
         assert!(msgs[0].starts_with("widgets[0]") && msgs[0].contains("Dial"));
-        assert!(msgs[1].starts_with("widgets[1]") && msgs[1].contains("text"));
+        assert!(msgs[1].starts_with("widgets[1]") && msgs[1].contains("kind"));
+
+        // A mistyped prop is named too.
+        let mut p = sample_json();
+        p["widgets"][1]["props"]["text"] = json!(7);
+        let r = validate(&p.to_string());
+        let msgs = problems(&r);
+        assert_eq!(msgs.len(), 1, "{r}");
+        assert!(msgs[0].starts_with("widgets[1]"), "{msgs:?}");
+
+        // A newer format version is refused, naming both versions.
+        let mut p = sample_json();
+        p["format_version"] = json!(3);
+        let r = validate(&p.to_string());
+        assert_eq!(r["valid"], false);
+        let msgs = problems(&r);
+        assert!(msgs[0].contains('3') && msgs[0].contains('2'), "{msgs:?}");
     }
 
     #[test]

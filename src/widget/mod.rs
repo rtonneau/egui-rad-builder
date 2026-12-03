@@ -156,6 +156,9 @@ pub struct Widget {
     pub area: DockArea,
     /// Kind-specific properties.
     pub props: WidgetProps,
+    /// Container this widget is nested in, if any (stored and round-tripped; not used yet).
+    #[serde(default)]
+    pub parent: Option<WidgetId>,
 }
 
 /// The egui control a [`Widget`] represents.
@@ -487,7 +490,8 @@ impl WidgetKind {
                 ..Default::default()
             },
             WidgetKind::TextEdit => WidgetProps {
-                text: "Type here".into(),
+                text: "".into(),
+                hint: "Type here".into(),
                 ..Default::default()
             },
             WidgetKind::Slider => WidgetProps {
@@ -559,7 +563,8 @@ impl WidgetKind {
                 ..Default::default()
             },
             WidgetKind::Password => WidgetProps {
-                text: "password".into(),
+                text: "".into(),
+                hint: "password".into(),
                 ..Default::default()
             },
             WidgetKind::Tree => {
@@ -591,7 +596,10 @@ impl WidgetKind {
                 max: 100.0,
                 ..Default::default()
             },
-            WidgetKind::Spinner => WidgetProps::default(),
+            WidgetKind::Spinner => WidgetProps {
+                text: "".into(),
+                ..Default::default()
+            },
             WidgetKind::ColorPicker => WidgetProps {
                 text: "Color".into(),
                 color: [100, 149, 237, 255],
@@ -686,6 +694,32 @@ pub struct WidgetProps {
     pub enabled: bool,
     /// Column count (columns widget).
     pub columns: usize,
+    /// Placeholder shown while a text input is empty.
+    pub hint: String,
+    /// Text shown before the number (drag value, slider).
+    pub prefix: String,
+    /// Text shown after the number (drag value, slider).
+    pub suffix: String,
+    /// Fixed number of decimals shown (drag value, slider); `None` for automatic.
+    pub decimals: Option<usize>,
+    /// Step the value snaps to (slider); `None` for continuous.
+    pub step: Option<f64>,
+    /// Drag speed in value units per pixel (drag value).
+    pub speed: f64,
+    /// Logarithmic scale (slider).
+    pub logarithmic: bool,
+    /// Tooltip shown while the widget is disabled (empty for none).
+    pub disabled_tooltip: String,
+    /// RGBA text color; `None` keeps the theme color.
+    pub text_color: Option<[u8; 4]>,
+    /// Weak (dimmed) text.
+    pub weak: bool,
+    /// Strong (emphasized) text.
+    pub strong: bool,
+    /// Italic text.
+    pub italics: bool,
+    /// Text size in points; `None` keeps the style's size.
+    pub text_size: Option<f32>,
 }
 
 impl Default for WidgetProps {
@@ -708,6 +742,19 @@ impl Default for WidgetProps {
             horizontal: false,
             enabled: true,
             columns: 2,
+            hint: String::new(),
+            prefix: String::new(),
+            suffix: String::new(),
+            decimals: None,
+            step: None,
+            speed: 1.0,
+            logarithmic: false,
+            disabled_tooltip: String::new(),
+            text_color: None,
+            weak: false,
+            strong: false,
+            italics: false,
+            text_size: None,
         }
     }
 }

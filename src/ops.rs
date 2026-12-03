@@ -129,6 +129,7 @@ pub fn spawn_widget(
         z: id.as_z(),
         area,
         props: kind.default_props(),
+        parent: None,
     });
     id
 }
@@ -458,6 +459,7 @@ mod tests {
             z: id as i32,
             area: DockArea::Free,
             props: WidgetKind::Button.default_props(),
+            parent: None,
         }
     }
 

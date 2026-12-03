@@ -1,0 +1,492 @@
+{
+ "widgets": [
+  {
+   "area": "Free",
+   "id": 1,
+   "kind": {
+    "t": "Window"
+   },
+   "pos": {
+    "x": 10,
+    "y": 10
+   },
+   "size": {
+    "x": 400,
+    "y": 170
+   },
+   "z": 0,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Save workspace",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 2,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 24,
+    "y": 50
+   },
+   "size": {
+    "x": 50,
+    "y": 24
+   },
+   "z": 2,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Name",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 3,
+   "kind": {
+    "t": "TextEdit"
+   },
+   "pos": {
+    "x": 80,
+    "y": 48
+   },
+   "size": {
+    "x": 260,
+    "y": 28
+   },
+   "z": 2,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "for example: Microprobe daily",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 4,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 24,
+    "y": 90
+   },
+   "size": {
+    "x": 70,
+    "y": 28
+   },
+   "z": 2,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Save",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 5,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 104,
+    "y": 90
+   },
+   "size": {
+    "x": 80,
+    "y": 28
+   },
+   "z": 2,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Cancel",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 6,
+   "kind": {
+    "t": "Window"
+   },
+   "pos": {
+    "x": 430,
+    "y": 10
+   },
+   "size": {
+    "x": 400,
+    "y": 280
+   },
+   "z": 0,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Open workspace",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 7,
+   "kind": {
+    "t": "Small"
+   },
+   "pos": {
+    "x": 444,
+    "y": 50
+   },
+   "size": {
+    "x": 372,
+    "y": 40
+   },
+   "z": 2,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Opening sets the layout, the hardware profile and the settings. It does not connect to or test any device.",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 8,
+   "kind": {
+    "t": "ScrollBox"
+   },
+   "pos": {
+    "x": 444,
+    "y": 96
+   },
+   "size": {
+    "x": 372,
+    "y": 120
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 9,
+   "kind": {
+    "t": "SelectableLabel"
+   },
+   "pos": {
+    "x": 450,
+    "y": 100
+   },
+   "size": {
+    "x": 360,
+    "y": 24
+   },
+   "z": 2,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Microprobe daily",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 10,
+   "kind": {
+    "t": "SelectableLabel"
+   },
+   "pos": {
+    "x": 450,
+    "y": 126
+   },
+   "size": {
+    "x": 360,
+    "y": 24
+   },
+   "z": 2,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Beam test",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 11,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 444,
+    "y": 226
+   },
+   "size": {
+    "x": 70,
+    "y": 28
+   },
+   "z": 2,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": false,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Open",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 12,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 524,
+    "y": 226
+   },
+   "size": {
+    "x": 80,
+    "y": 28
+   },
+   "z": 2,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Cancel",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  }
+ ],
+ "canvas_size": {
+  "x": 840,
+  "y": 300
+ },
+ "panel_top_enabled": false,
+ "panel_bottom_enabled": false,
+ "panel_left_enabled": false,
+ "panel_right_enabled": false
+}

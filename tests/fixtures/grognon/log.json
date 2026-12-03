@@ -1,0 +1,544 @@
+{
+ "widgets": [
+  {
+   "area": "Free",
+   "id": 1,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 8,
+    "y": 8
+   },
+   "size": {
+    "x": 40,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Show",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 2,
+   "kind": {
+    "t": "ComboBox"
+   },
+   "pos": {
+    "x": 52,
+    "y": 6
+   },
+   "size": {
+    "x": 80,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [
+     "TRACE",
+     "DEBUG",
+     "INFO",
+     "WARN",
+     "ERROR"
+    ],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 2,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 3,
+   "kind": {
+    "t": "ComboBox"
+   },
+   "pos": {
+    "x": 140,
+    "y": 6
+   },
+   "size": {
+    "x": 130,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [
+     "All devices",
+     "No device",
+     "caen",
+     "stage",
+     "camera"
+    ],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 4,
+   "kind": {
+    "t": "TextEdit"
+   },
+   "pos": {
+    "x": 280,
+    "y": 6
+   },
+   "size": {
+    "x": 160,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Filter text",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 5,
+   "kind": {
+    "t": "Checkbox"
+   },
+   "pos": {
+    "x": 450,
+    "y": 6
+   },
+   "size": {
+    "x": 120,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": true,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Auto-scroll",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 6,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 580,
+    "y": 6
+   },
+   "size": {
+    "x": 130,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": false,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Open log folder",
+    "tooltip": "Log files are not being written.",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 7,
+   "kind": {
+    "t": "CollapsingHeader"
+   },
+   "pos": {
+    "x": 8,
+    "y": 42
+   },
+   "size": {
+    "x": 880,
+    "y": 26
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Levels",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 8,
+   "kind": {
+    "t": "Separator"
+   },
+   "pos": {
+    "x": 8,
+    "y": 76
+   },
+   "size": {
+    "x": 880,
+    "y": 8
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 9,
+   "kind": {
+    "t": "ScrollBox"
+   },
+   "pos": {
+    "x": 8,
+    "y": 88
+   },
+   "size": {
+    "x": 880,
+    "y": 380
+   },
+   "z": 0,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 10,
+   "kind": {
+    "t": "Monospace"
+   },
+   "pos": {
+    "x": 16,
+    "y": 92
+   },
+   "size": {
+    "x": 860,
+    "y": 20
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "12:03:41.120 INFO  caen     opened digitiser link 0, node 0",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 11,
+   "kind": {
+    "t": "Monospace"
+   },
+   "pos": {
+    "x": 16,
+    "y": 112
+   },
+   "size": {
+    "x": 860,
+    "y": 20
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "12:03:41.342 WARN  stage    channel 2 reports a following error",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 12,
+   "kind": {
+    "t": "Monospace"
+   },
+   "pos": {
+    "x": 16,
+    "y": 132
+   },
+   "size": {
+    "x": 860,
+    "y": 20
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "12:03:42.007 ERROR camera   CAEN_DGTZ_GetInfo: CommError",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 13,
+   "kind": {
+    "t": "Monospace"
+   },
+   "pos": {
+    "x": 16,
+    "y": 152
+   },
+   "size": {
+    "x": 860,
+    "y": 20
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "12:03:44.511 DEBUG          workspace saved",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  }
+ ],
+ "canvas_size": {
+  "x": 900,
+  "y": 480
+ },
+ "panel_top_enabled": false,
+ "panel_bottom_enabled": false,
+ "panel_left_enabled": false,
+ "panel_right_enabled": false
+}
