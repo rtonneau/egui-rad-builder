@@ -5,15 +5,16 @@
 //! the [`eframe::App`] implementation used by the binary.
 
 use crate::{
+    codegen::{self, CodegenOptions},
     highlight::Highlighter,
     history::{History, HistorySnapshot},
-    project::Project,
-    widget::{self, DockArea, Widget, WidgetId, WidgetKind, escape, snap_pos_with_grid},
+    ops::{self, Align, Axis, MatchSize},
+    project::{Project, ProjectError},
+    widget::{DockArea, Widget, WidgetId, WidgetKind, snap_pos_with_grid},
 };
 use chrono::{Datelike, NaiveDate};
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, UiBuilder, pos2, vec2};
 use egui_extras::DatePickerButton;
-use std::collections::HashSet;
 use std::path::PathBuf;
 
 /// Output shape used when generating Rust source from the current project.
@@ -36,26 +37,6 @@ impl CodeGenFormat {
             CodeGenFormat::SeparateFiles => "Separate Files",
             CodeGenFormat::UiOnly => "UI Function Only",
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::CodeGenFormat;
-
-    #[test]
-    fn test_codegen_format_display_names() {
-        assert_eq!(CodeGenFormat::SingleFile.display_name(), "Single File");
-        assert_eq!(
-            CodeGenFormat::SeparateFiles.display_name(),
-            "Separate Files"
-        );
-        assert_eq!(CodeGenFormat::UiOnly.display_name(), "UI Function Only");
-    }
-
-    #[test]
-    fn test_codegen_format_default_is_single_file() {
-        assert_eq!(CodeGenFormat::default(), CodeGenFormat::SingleFile);
     }
 }
 
@@ -178,8 +159,7 @@ impl RadBuilderApp {
     fn delete_selected(&mut self) {
         if !self.selected.is_empty() {
             self.push_undo();
-            let to_delete: Vec<_> = self.selected.clone();
-            self.project.widgets.retain(|w| !to_delete.contains(&w.id));
+            ops::delete_widgets(&mut self.project, &self.selected);
             self.selected.clear();
         }
     }
@@ -189,79 +169,27 @@ impl RadBuilderApp {
             return;
         }
         self.push_undo();
-        let selected_ids: Vec<_> = self.selected.clone();
-        let mut new_ids = Vec::new();
-        for sel_id in selected_ids {
-            if let Some(w) = self
-                .project
-                .widgets
-                .iter()
-                .find(|w| w.id == sel_id)
-                .cloned()
-            {
-                let new_id = WidgetId::new(self.next_id);
-                self.next_id += 1;
-                let mut dup = w;
-                dup.id = new_id;
-                dup.z = new_id.as_z();
-                dup.pos.x += 20.0;
-                dup.pos.y += 20.0;
-                self.project.widgets.push(dup);
-                new_ids.push(new_id);
-            }
-        }
-        self.selected = new_ids;
+        self.selected =
+            ops::duplicate_widgets(&mut self.project, &mut self.next_id, &self.selected);
     }
 
     fn paste(&mut self) {
         if let Some(w) = self.clipboard.clone() {
             self.push_undo();
-            let new_id = WidgetId::new(self.next_id);
-            self.next_id += 1;
-            let mut pasted = w;
-            pasted.id = new_id;
-            pasted.z = new_id.as_z();
-            pasted.pos.x += 20.0;
-            pasted.pos.y += 20.0;
-            self.project.widgets.push(pasted);
+            let new_id = ops::insert_copy(&mut self.project, &mut self.next_id, &w);
             self.selected = vec![new_id];
         }
     }
 
     fn normalize_project_widget_ids(&mut self) {
-        let mut seen = HashSet::new();
-        let mut next_id = self
-            .project
-            .widgets
-            .iter()
-            .map(|w| w.id.as_z() as u64 + 1)
-            .max()
-            .unwrap_or(1);
-        let mut had_duplicates = false;
-
-        for w in &mut self.project.widgets {
-            if seen.insert(w.id) {
-                continue;
-            }
-
-            had_duplicates = true;
-            while seen.contains(&WidgetId::new(next_id)) {
-                next_id += 1;
-            }
-
-            w.id = WidgetId::new(next_id);
-            w.z = w.id.as_z();
-            seen.insert(w.id);
-            next_id += 1;
-        }
-
-        self.next_id = next_id;
+        let normalization = self.project.normalize_widget_ids();
+        self.next_id = normalization.next_id;
         self.selected
             .retain(|id| self.project.widgets.iter().any(|w| w.id == *id));
         self.selected.sort();
         self.selected.dedup();
 
-        if had_duplicates {
+        if normalization.had_duplicates {
             self.set_status("Duplicate widget IDs were normalized".into());
         }
     }
@@ -314,25 +242,10 @@ impl RadBuilderApp {
         area_origin: Pos2,
     ) {
         self.push_undo();
-        let id = WidgetId::new(self.next_id);
-        self.next_id += 1;
-
-        // Use centralized default_size and default_props from WidgetKind
         let size = kind.default_size();
-        let props = kind.default_props();
-
         let vecpos = at_global - area_origin - size * 0.5; // local to area
         let pos = self.snap_pos(pos2(vecpos.x, vecpos.y));
-        let w = Widget {
-            id,
-            kind,
-            pos,
-            size,
-            z: id.as_z(),
-            area,
-            props,
-        };
-        self.project.widgets.push(w);
+        let id = ops::spawn_widget(&mut self.project, &mut self.next_id, kind, pos, area);
         self.selected = vec![id];
     }
 
@@ -380,33 +293,29 @@ impl RadBuilderApp {
 
     /// Save project to file
     fn save_project(&mut self, path: PathBuf) {
-        match serde_json::to_string_pretty(&self.project) {
-            Ok(json) => match std::fs::write(&path, &json) {
-                Ok(_) => {
-                    self.current_file = Some(path.clone());
-                    self.set_status(format!("Saved to {}", path.display()));
-                }
-                Err(e) => self.set_status(format!("Save failed: {}", e)),
-            },
-            Err(e) => self.set_status(format!("Serialization failed: {}", e)),
+        match self.project.save(&path) {
+            Ok(()) => {
+                self.current_file = Some(path.clone());
+                self.set_status(format!("Saved to {}", path.display()));
+            }
+            Err(ProjectError::Io(e)) => self.set_status(format!("Save failed: {}", e)),
+            Err(ProjectError::Json(e)) => self.set_status(format!("Serialization failed: {}", e)),
         }
     }
 
     /// Load project from file
     fn load_project(&mut self, path: PathBuf) {
-        match std::fs::read_to_string(&path) {
-            Ok(json) => match serde_json::from_str::<Project>(&json) {
-                Ok(project) => {
-                    self.project = project;
-                    self.normalize_project_widget_ids();
-                    self.selected.clear();
-                    self.history.clear();
-                    self.current_file = Some(path.clone());
-                    self.set_status(format!("Loaded {}", path.display()));
-                }
-                Err(e) => self.set_status(format!("Parse failed: {}", e)),
-            },
-            Err(e) => self.set_status(format!("Load failed: {}", e)),
+        match Project::load(&path) {
+            Ok(project) => {
+                self.project = project;
+                self.normalize_project_widget_ids();
+                self.selected.clear();
+                self.history.clear();
+                self.current_file = Some(path.clone());
+                self.set_status(format!("Loaded {}", path.display()));
+            }
+            Err(ProjectError::Json(e)) => self.set_status(format!("Parse failed: {}", e)),
+            Err(ProjectError::Io(e)) => self.set_status(format!("Load failed: {}", e)),
         }
     }
 
@@ -564,7 +473,7 @@ impl RadBuilderApp {
                     painter.rect_stroke(
                         ghost,
                         CornerRadius::same(4),
-                        Stroke::new(1.0, Color32::LIGHT_BLUE),
+                        Stroke::new(1.0_f32, Color32::LIGHT_BLUE),
                         egui::StrokeKind::Outside,
                     );
 
@@ -580,7 +489,7 @@ impl RadBuilderApp {
                         painter.rect_stroke(
                             hilite,
                             CornerRadius::same(6),
-                            Stroke::new(2.0, Color32::LIGHT_BLUE),
+                            Stroke::new(2.0_f32, Color32::LIGHT_BLUE),
                             egui::StrokeKind::Outside,
                         );
                     }
@@ -612,14 +521,14 @@ impl RadBuilderApp {
             let x = rect.left() + c as f32 * g;
             painter.line_segment(
                 [pos2(x, rect.top()), pos2(x, rect.bottom())],
-                Stroke::new(1.0, Color32::from_gray(40)),
+                Stroke::new(1.0_f32, Color32::from_gray(40)),
             );
         }
         for r in 0..=rows {
             let y = rect.top() + r as f32 * g;
             painter.line_segment(
                 [pos2(rect.left(), y), pos2(rect.right(), y)],
-                Stroke::new(1.0, Color32::from_gray(40)),
+                Stroke::new(1.0_f32, Color32::from_gray(40)),
             );
         }
     }
@@ -929,7 +838,7 @@ impl RadBuilderApp {
                         let color = Color32::from_rgba_unmultiplied(80, 80, 80, 200);
                         egui::Frame::NONE
                             .fill(color)
-                            .stroke(Stroke::new(1.0, Color32::GRAY))
+                            .stroke(Stroke::new(1.0_f32, Color32::GRAY))
                             .show(ui, |ui| {
                                 ui.set_min_size(w.size);
                                 ui.centered_and_justified(|ui| {
@@ -949,7 +858,7 @@ impl RadBuilderApp {
                         );
                         egui::Frame::NONE
                             .fill(color)
-                            .stroke(Stroke::new(1.0, Color32::GRAY))
+                            .stroke(Stroke::new(1.0_f32, Color32::GRAY))
                             .corner_radius(4.0)
                             .show(ui, |ui| {
                                 ui.set_min_size(w.size);
@@ -977,7 +886,7 @@ impl RadBuilderApp {
                     }
                     WidgetKind::ScrollBox => {
                         egui::Frame::NONE
-                            .stroke(Stroke::new(1.0, Color32::GRAY))
+                            .stroke(Stroke::new(1.0_f32, Color32::GRAY))
                             .corner_radius(4.0)
                             .show(ui, |ui| {
                                 egui::ScrollArea::both()
@@ -1003,7 +912,7 @@ impl RadBuilderApp {
                     WidgetKind::Columns => {
                         let cols = w.props.columns.max(1);
                         egui::Frame::NONE
-                            .stroke(Stroke::new(1.0, Color32::GRAY))
+                            .stroke(Stroke::new(1.0_f32, Color32::GRAY))
                             .corner_radius(4.0)
                             .show(ui, |ui| {
                                 ui.columns(cols, |columns| {
@@ -1042,9 +951,9 @@ impl RadBuilderApp {
         let painter = ui.painter();
         let is_selected = selected.contains(&w.id);
         let stroke = if is_selected {
-            Stroke::new(2.0, Color32::LIGHT_BLUE)
+            Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
         } else {
-            Stroke::new(1.0, Color32::from_gray(90))
+            Stroke::new(1.0_f32, Color32::from_gray(90))
         };
         painter.rect_stroke(
             rect,
@@ -1597,7 +1506,7 @@ impl RadBuilderApp {
                     .on_hover_text("Export project as JSON to the editor")
                     .clicked()
                 {
-                    if let Ok(s) = serde_json::to_string_pretty(&self.project) {
+                    if let Ok(s) = self.project.to_json() {
                         self.generated = s;
                     }
                     ui.close_kind(egui::UiKind::Menu);
@@ -1607,7 +1516,7 @@ impl RadBuilderApp {
                     .on_hover_text("Import project from the editor below")
                     .clicked()
                 {
-                    if let Ok(p) = serde_json::from_str::<Project>(&self.generated) {
+                    if let Ok(p) = Project::from_json(&self.generated) {
                         self.project = p;
                         self.normalize_project_widget_ids();
                         self.selected.clear();
@@ -1892,206 +1801,69 @@ impl RadBuilderApp {
     }
 
     // Alignment functions
-    fn align_left(&mut self) {
+    fn align(&mut self, how: Align) {
         if self.selected.len() < 2 {
             return;
         }
         self.push_undo();
-        let min_x = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.pos.x)
-            .fold(f32::INFINITY, f32::min);
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.x = min_x;
-            }
-        }
+        ops::align_widgets(&mut self.project, &self.selected, how);
+    }
+
+    fn align_left(&mut self) {
+        self.align(Align::Left);
     }
 
     fn align_right(&mut self) {
-        if self.selected.len() < 2 {
-            return;
-        }
-        self.push_undo();
-        let max_right = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.pos.x + w.size.x)
-            .fold(f32::NEG_INFINITY, f32::max);
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.x = max_right - w.size.x;
-            }
-        }
+        self.align(Align::Right);
     }
 
     fn align_center_h(&mut self) {
-        if self.selected.len() < 2 {
-            return;
-        }
-        self.push_undo();
-        let centers: Vec<f32> = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.pos.x + w.size.x / 2.0)
-            .collect();
-        let avg_center = centers.iter().sum::<f32>() / centers.len() as f32;
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.x = avg_center - w.size.x / 2.0;
-            }
-        }
+        self.align(Align::CenterHorizontal);
     }
 
     fn align_top(&mut self) {
-        if self.selected.len() < 2 {
-            return;
-        }
-        self.push_undo();
-        let min_y = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.pos.y)
-            .fold(f32::INFINITY, f32::min);
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.y = min_y;
-            }
-        }
+        self.align(Align::Top);
     }
 
     fn align_bottom(&mut self) {
-        if self.selected.len() < 2 {
-            return;
-        }
-        self.push_undo();
-        let max_bottom = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.pos.y + w.size.y)
-            .fold(f32::NEG_INFINITY, f32::max);
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.y = max_bottom - w.size.y;
-            }
-        }
+        self.align(Align::Bottom);
     }
 
     fn align_center_v(&mut self) {
-        if self.selected.len() < 2 {
+        self.align(Align::CenterVertical);
+    }
+
+    fn distribute(&mut self, axis: Axis) {
+        if self.selected.len() < 3 {
             return;
         }
         self.push_undo();
-        let centers: Vec<f32> = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.pos.y + w.size.y / 2.0)
-            .collect();
-        let avg_center = centers.iter().sum::<f32>() / centers.len() as f32;
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.y = avg_center - w.size.y / 2.0;
-            }
-        }
+        ops::distribute_widgets(&mut self.project, &self.selected, axis);
     }
 
     fn distribute_horizontal(&mut self) {
-        if self.selected.len() < 3 {
-            return;
-        }
-        self.push_undo();
-        let mut widgets: Vec<_> = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| (w.id, w.pos.x, w.size.x))
-            .collect();
-        widgets.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
-
-        let first_left = widgets.first().map(|w| w.1).unwrap_or(0.0);
-        let last_right = widgets.last().map(|w| w.1 + w.2).unwrap_or(0.0);
-        let total_width: f32 = widgets.iter().map(|w| w.2).sum();
-        let spacing = (last_right - first_left - total_width) / (widgets.len() - 1) as f32;
-
-        let mut x = first_left;
-        for (id, _, width) in &widgets {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.x = x;
-            }
-            x += width + spacing;
-        }
+        self.distribute(Axis::Horizontal);
     }
 
     fn distribute_vertical(&mut self) {
-        if self.selected.len() < 3 {
+        self.distribute(Axis::Vertical);
+    }
+
+    fn match_size(&mut self, what: MatchSize) {
+        if self.selected.len() < 2 {
             return;
         }
         self.push_undo();
-        let mut widgets: Vec<_> = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| (w.id, w.pos.y, w.size.y))
-            .collect();
-        widgets.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
-
-        let first_top = widgets.first().map(|w| w.1).unwrap_or(0.0);
-        let last_bottom = widgets.last().map(|w| w.1 + w.2).unwrap_or(0.0);
-        let total_height: f32 = widgets.iter().map(|w| w.2).sum();
-        let spacing = (last_bottom - first_top - total_height) / (widgets.len() - 1) as f32;
-
-        let mut y = first_top;
-        for (id, _, height) in &widgets {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.y = y;
-            }
-            y += height + spacing;
-        }
+        // Uses the size of the first selected widget
+        ops::match_widget_size(&mut self.project, &self.selected, what);
     }
 
     fn match_width(&mut self) {
-        if self.selected.len() < 2 {
-            return;
-        }
-        self.push_undo();
-        // Use width of first selected widget
-        let target_width = self
-            .selected
-            .first()
-            .and_then(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.size.x)
-            .unwrap_or(100.0);
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.size.x = target_width;
-            }
-        }
+        self.match_size(MatchSize::Width);
     }
 
     fn match_height(&mut self) {
-        if self.selected.len() < 2 {
-            return;
-        }
-        self.push_undo();
-        // Use height of first selected widget
-        let target_height = self
-            .selected
-            .first()
-            .and_then(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.size.y)
-            .unwrap_or(30.0);
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.size.y = target_height;
-            }
-        }
+        self.match_size(MatchSize::Height);
     }
 
     fn generated_panel(&mut self, ui: &mut egui::Ui) {
@@ -2132,971 +1904,13 @@ impl RadBuilderApp {
     }
 
     fn generate_code(&self) -> String {
-        match self.codegen_format {
-            CodeGenFormat::SingleFile => self.generate_single_file(),
-            CodeGenFormat::SeparateFiles => self.generate_separate_files(),
-            CodeGenFormat::UiOnly => self.generate_ui_only(),
-        }
-    }
-
-    /// Generate all code in a single file
-    fn generate_single_file(&self) -> String {
-        use DockArea::*;
-        let mut out = String::new();
-
-        // Header comment
-        if self.codegen_comments {
-            out.push_str("// =============================================================================\n");
-            out.push_str("// Generated by egui RAD GUI Builder\n");
-            out.push_str("// https://github.com/timschmidt/egui-rad-builder\n");
-            out.push_str("// =============================================================================\n\n");
-        } else {
-            out.push_str("// --- generated by egui RAD GUI Builder ---\n");
-        }
-
-        out.push_str("use eframe::egui;\n");
-        out.push_str("use egui_extras::DatePickerButton;\n");
-        out.push_str("use chrono::NaiveDate;\n\n");
-
-        let has_tree = self
-            .project
-            .widgets
-            .iter()
-            .any(|w| matches!(w.kind, WidgetKind::Tree));
-        if has_tree {
-            out.push_str(
-                "#[derive(Clone)]\n\
-				 struct GenTreeNode { label: String, children: Vec<GenTreeNode> }\n\
-				 \n\
-				 fn gen_show_tree(ui: &mut egui::Ui, nodes: &[GenTreeNode], path: &mut Vec<usize>) {\n\
-				 \tfor (idx, n) in nodes.iter().enumerate() {\n\
-				 \t\tif n.children.is_empty() { ui.label(&n.label); }\n\
-				 \t\telse {\n\
-				 \t\t\tpath.push(idx);\n\
-				 \t\t\tegui::CollapsingHeader::new(&n.label).id_salt((\"tree_node\", path.clone())).show(ui, |ui| gen_show_tree(ui, &n.children, path));\n\
-				 \t\t\tpath.pop();\n\
-				 \t\t}\n\
-				 \t}\n\
-				 }\n\n",
-            );
-        }
-
-        out.push_str("struct GeneratedState {\n");
-        out.push_str(
-            "    enable_top: bool, enable_bottom: bool, enable_left: bool, enable_right: bool,\n",
-        );
-        for w in &self.project.widgets {
-            match w.kind {
-                WidgetKind::TextEdit => out.push_str(&format!("    text_{}: String,\n", w.id)),
-                WidgetKind::Checkbox => out.push_str(&format!("    checked_{}: bool,\n", w.id)),
-                WidgetKind::Slider => out.push_str(&format!("    value_{}: f32,\n", w.id)),
-                WidgetKind::ProgressBar => out.push_str(&format!("    progress_{}: f32,\n", w.id)),
-                WidgetKind::SelectableLabel => out.push_str(&format!("    sel_{}: bool,\n", w.id)),
-                WidgetKind::RadioGroup | WidgetKind::ComboBox | WidgetKind::MenuButton => {
-                    out.push_str(&format!("    sel_{}: usize,\n", w.id))
-                }
-                WidgetKind::CollapsingHeader => {
-                    out.push_str(&format!("    open_{}: bool,\n", w.id))
-                }
-                WidgetKind::DatePicker => out.push_str(&format!("    date_{}: NaiveDate,\n", w.id)),
-                WidgetKind::Password => out.push_str(&format!("    pass_{}: String,\n", w.id)),
-                WidgetKind::AngleSelector => out.push_str(&format!("    angle_{}: f32,\n", w.id)),
-                WidgetKind::TextArea => out.push_str(&format!("    textarea_{}: String,\n", w.id)),
-                WidgetKind::DragValue => out.push_str(&format!("    drag_{}: f32,\n", w.id)),
-                WidgetKind::ColorPicker => {
-                    out.push_str(&format!("    color_{}: egui::Color32,\n", w.id))
-                }
-                WidgetKind::Code => out.push_str(&format!("    code_{}: String,\n", w.id)),
-                _ => {}
-            }
-        }
-        out.push_str("}\n\n");
-
-        out.push_str("impl Default for GeneratedState {\n");
-        out.push_str("    fn default() -> Self {\n");
-        out.push_str("        Self {\n");
-        out.push_str(&format!(
-            "            enable_top: {}, enable_bottom: {}, enable_left: {}, enable_right: {},\n",
-            if self.project.panel_top_enabled {
-                "true"
-            } else {
-                "false"
+        codegen::generate(
+            &self.project,
+            &CodegenOptions {
+                format: self.codegen_format,
+                comments: self.codegen_comments,
             },
-            if self.project.panel_bottom_enabled {
-                "true"
-            } else {
-                "false"
-            },
-            if self.project.panel_left_enabled {
-                "true"
-            } else {
-                "false"
-            },
-            if self.project.panel_right_enabled {
-                "true"
-            } else {
-                "false"
-            },
-        ));
-
-        for w in &self.project.widgets {
-            match w.kind {
-                WidgetKind::TextEdit => {
-                    out.push_str(&format!(
-                        "            text_{}: \"{}\".to_owned(),\n",
-                        w.id,
-                        widget::escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::Checkbox => {
-                    out.push_str(&format!(
-                        "            checked_{}: {},\n",
-                        w.id,
-                        if w.props.checked { "true" } else { "false" }
-                    ));
-                }
-                WidgetKind::Slider => {
-                    out.push_str(&format!(
-                        "            value_{}: {:.3},\n",
-                        w.id, w.props.value
-                    ));
-                }
-                WidgetKind::ProgressBar => {
-                    let p = w.props.value.clamp(0.0, 1.0);
-                    out.push_str(&format!("            progress_{}: {:.3},\n", w.id, p));
-                }
-                WidgetKind::SelectableLabel => {
-                    out.push_str(&format!(
-                        "            sel_{}: {},\n",
-                        w.id,
-                        if w.props.checked { "true" } else { "false" }
-                    ));
-                }
-                WidgetKind::RadioGroup | WidgetKind::ComboBox | WidgetKind::MenuButton => {
-                    let sel = if w.props.items.is_empty() {
-                        0
-                    } else {
-                        w.props.selected.min(w.props.items.len() - 1)
-                    };
-                    out.push_str(&format!("            sel_{}: {},\n", w.id, sel));
-                }
-                WidgetKind::CollapsingHeader => {
-                    out.push_str(&format!(
-                        "            open_{}: {},\n",
-                        w.id,
-                        if w.props.checked { "true" } else { "false" }
-                    ));
-                }
-                WidgetKind::DatePicker => {
-                    let y = w.props.year;
-                    let m = w.props.month.clamp(1, 12);
-                    let d = w.props.day.clamp(1, 28);
-                    out.push_str(&format!(
-                        "            date_{}: NaiveDate::from_ymd_opt({}, {}, {}).unwrap(),\n",
-                        w.id, y, m, d
-                    ));
-                }
-                WidgetKind::Password => {
-                    out.push_str(&format!(
-                        "            pass_{}: \"{}\".to_owned(),\n",
-                        w.id,
-                        widget::escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::AngleSelector => {
-                    out.push_str(&format!(
-                        "            angle_{}: {:.3},\n",
-                        w.id, w.props.value
-                    ));
-                }
-                WidgetKind::TextArea => {
-                    out.push_str(&format!(
-                        "            textarea_{}: \"{}\".to_owned(),\n",
-                        w.id,
-                        widget::escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::DragValue => {
-                    out.push_str(&format!(
-                        "            drag_{}: {:.3},\n",
-                        w.id, w.props.value
-                    ));
-                }
-                WidgetKind::ColorPicker => {
-                    out.push_str(&format!(
-                        "            color_{}: egui::Color32::from_rgba_unmultiplied({}, {}, {}, {}),\n",
-                        w.id, w.props.color[0], w.props.color[1], w.props.color[2], w.props.color[3]
-                    ));
-                }
-                WidgetKind::Code => {
-                    out.push_str(&format!(
-                        "            code_{}: \"{}\".to_owned(),\n",
-                        w.id,
-                        widget::escape(&w.props.text)
-                    ));
-                }
-                _ => {}
-            }
-        }
-        out.push_str("        }\n");
-        out.push_str("    }\n");
-        out.push_str("}\n\n");
-
-        // helper macro to emit a widget block at rect (origin + local pos)
-        let emit_widget = |w: &Widget, out: &mut String, origin: &str| {
-            let pos = w.pos;
-            let size = w.size;
-            out.push_str(&format!("    ui.push_id((\"widget\", {}), |ui| {{\n", w.id));
-            match w.kind {
-				WidgetKind::MenuButton=>{
-					let items_code = if w.props.items.is_empty() {
-						"\"Item\".to_string()".to_owned()
-					} else {
-						w.props.items.iter().map(|s| format!("\"{}\".to_string()", escape(s))).collect::<Vec<_>>().join(", ")
-					};
-					out.push_str(&format!(
-						"    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{\n",
-						x=w.pos.x, y=w.pos.y, w=w.size.x, h=w.size.y
-					));
-					out.push_str(&format!("        let items = vec![{items}];\n", items=items_code));
-					out.push_str(&format!("        ui.push_id((\"menu_button\", {}), |ui| {{\n", w.id));
-					out.push_str(&format!(
-						"            ui.menu_button(\"{}\", |ui| {{\n", escape(&w.props.text)
-					));
-					out.push_str(&format!(
-						"                for (i, it) in items.iter().enumerate() {{ if ui.button(it).clicked() {{ state.sel_{id} = i; ui.close_kind(egui::UiKind::Menu); }} }}\n",
-						id = w.id
-					));
-					out.push_str("            });\n");
-					out.push_str("        });\n");
-					out.push_str("    });\n");
-				}
-                WidgetKind::Label => out.push_str(&format!(
-                    "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.label(\"{}\"); }});\n",
-                    pos.x,pos.y,size.x,size.y,escape(&w.props.text)
-                )),
-                WidgetKind::Small => out.push_str(&format!(
-                    "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.small(\"{}\"); }});\n",
-                    pos.x,pos.y,size.x,size.y,escape(&w.props.text)
-                )),
-                WidgetKind::Monospace => out.push_str(&format!(
-                    "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.monospace(\"{}\"); }});\n",
-                    pos.x,pos.y,size.x,size.y,escape(&w.props.text)
-                )),
-                WidgetKind::Button => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.add_sized(egui::vec2({:.1},{:.1}), egui::Button::new(\"{}\")); }});\n",
-                        pos.x, pos.y, size.x, size.y, size.x, size.y, escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::ImageTextButton => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-							{origin} + egui::vec2({x:.1},{y:.1}), \
-							egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-							ui.add_sized(egui::vec2({w:.1},{h:.1}), \
-								egui::Button::new(format!(\"{{}}  {{}}\", \"{icon}\", \"{text}\")) \
-							); \
-						}});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        icon = escape(&w.props.icon),
-                        text = escape(&w.props.text),
-                    ));
-                }
-                WidgetKind::Checkbox => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.checkbox(&mut state.checked_{}, \"{}\"); }});\n",
-                        pos.x, pos.y, size.x, size.y, w.id, escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::TextEdit => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.add_sized(egui::vec2({:.1},{:.1}), egui::TextEdit::singleline(&mut state.text_{}).hint_text(\"{}\")); }});\n",
-                        pos.x, pos.y, size.x, size.y, size.x, size.y, w.id, escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::Slider => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.add_sized(egui::vec2({:.1},{:.1}), egui::Slider::new(&mut state.value_{}, {:.3}..={:.3}).text(\"{}\")); }});\n",
-                        pos.x, pos.y, size.x, size.y, size.x, size.y, w.id, w.props.min, w.props.max, escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::ProgressBar => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.add_sized(egui::vec2({:.1},{:.1}), egui::ProgressBar::new(state.progress_{}).show_percentage()); }});\n",
-                        pos.x, pos.y, size.x, size.y, size.x, size.y, w.id
-                    ));
-                }
-                WidgetKind::RadioGroup => {
-                    let items_code = if w.props.items.is_empty() {
-                        "\"Item\".to_string()".to_owned()
-                    } else {
-                        w.props
-                            .items
-                            .iter()
-                            .map(|s| format!("\"{}\".to_string()", escape(s)))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    };
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{\n",
-                        pos.x, pos.y, size.x, size.y
-                    ));
-                    out.push_str(&format!("        let items = vec![{}];\n", items_code));
-                    out.push_str(&format!(
-                        "        for (i, it) in items.iter().enumerate() {{ if ui.add(egui::RadioButton::new(state.sel_{} == i, it)).clicked() {{ state.sel_{} = i; }} }}\n",
-                        w.id, w.id
-                    ));
-                    out.push_str("    });\n");
-                }
-                WidgetKind::Link => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.link(\"{}\"); }});\n",
-                        pos.x, pos.y, size.x, size.y, escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::Hyperlink => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.hyperlink_to(\"{}\", \"{}\"); }});\n",
-                        pos.x, pos.y, size.x, size.y, escape(&w.props.text), escape(&w.props.url)
-                    ));
-                }
-                WidgetKind::SelectableLabel => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ if ui.add(egui::Button::selectable(state.sel_{}, \"{}\")).clicked() {{ state.sel_{} = !state.sel_{}; }} }});\n",
-                        pos.x, pos.y, size.x, size.y, w.id, escape(&w.props.text), w.id, w.id
-                    ));
-                }
-                WidgetKind::ComboBox => {
-                    let items_code = if w.props.items.is_empty() {
-                        "\"Item\".to_string()".to_owned()
-                    } else {
-                        w.props
-                            .items
-                            .iter()
-                            .map(|s| format!("\"{}\".to_string()", escape(s)))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    };
-
-                    out.push_str(&format!(
-						"    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{\n",
-						x = pos.x, y = pos.y, w = size.x, h = size.y
-					));
-                    out.push_str(&format!(
-                        "        let items = vec![{items}];\n",
-                        items = items_code
-                    ));
-                    out.push_str(&format!(
-                        "        egui::ComboBox::from_id_source({id})\n",
-                        id = w.id
-                    ));
-                    out.push_str(&format!("            .width({:.1})\n", size.x));
-                    out.push_str(&format!(
-						"            .selected_text(items.get(state.sel_{id}).cloned().unwrap_or_else(|| \"\".to_string()))\n",
-						id = w.id
-					));
-                    out.push_str("            .show_ui(ui, |ui| {\n");
-                    out.push_str(&format!(
-						"                for (i, it) in items.iter().enumerate() {{ ui.selectable_value(&mut state.sel_{id}, i, it.clone()); }}\n",
-						id = w.id
-					));
-                    out.push_str("            });\n");
-                    out.push_str("    });\n");
-                }
-                WidgetKind::Separator => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.separator(); }});\n",
-                        pos.x, pos.y, size.x, size.y
-                    ));
-                }
-                WidgetKind::CollapsingHeader => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ egui::CollapsingHeader::new(\"{}\").id_salt((\"collapsing_header\", {})).default_open(state.open_{}).show(ui, |ui| {{ ui.label(\"… place your inner content here …\"); }}); }});\n",
-                        pos.x, pos.y, size.x, size.y, escape(&w.props.text), w.id, w.id
-                    ));
-                }
-                WidgetKind::DatePicker => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.horizontal(|ui| {{ ui.label(\"{}\"); let date_picker_id = format!(\"date_picker_{}\", {}); ui.add(DatePickerButton::new(&mut state.date_{}).id_salt(&date_picker_id)); }}); }});\n",
-                        pos.x, pos.y, size.x, size.y, escape(&w.props.text), w.id, w.id, w.id
-                    ));
-                }
-                WidgetKind::Password => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-							{origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-							ui.add_sized(egui::vec2({w:.1},{h:.1}), \
-								egui::TextEdit::singleline(&mut state.pass_{id}).password(true).hint_text(\"password\") \
-							); \
-						}});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                    ));
-                }
-                WidgetKind::AngleSelector => {
-                    out.push_str(&format!(
-						"    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-							{origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-							ui.add_sized(egui::vec2({w:.1},{h:.1}), \
-								egui::Slider::new(&mut state.angle_{id}, {min:.3}..={max:.3}).suffix(\"°\").text(\"{label}\") \
-							); \
-						}});\n",
-						x=pos.x,y=pos.y,w=size.x,h=size.y,id=w.id,
-						min=w.props.min, max=w.props.max, label=escape(&w.props.text)
-					));
-                }
-                WidgetKind::Tree => {
-                    // Helpers live only in the generator (not emitted), so we can use any Rust we want here:
-                    #[derive(Clone)]
-                    struct Node {
-                        label: String,
-                        children: Vec<Node>,
-                    }
-
-                    fn parse_nodes(lines: &[String]) -> Vec<Node> {
-                        let items: Vec<(usize, String)> = lines
-                            .iter()
-                            .map(|s| {
-                                let indent = s.chars().take_while(|c| *c == ' ').count() / 2;
-                                (indent, s.trim().to_string())
-                            })
-                            .filter(|(_, s)| !s.is_empty())
-                            .collect();
-
-                        fn build<I: Iterator<Item = (usize, String)>>(
-                            it: &mut std::iter::Peekable<I>,
-                            level: usize,
-                        ) -> Vec<Node> {
-                            let mut out = Vec::new();
-                            while let Some((ind, _)) = it.peek().cloned() {
-                                if ind < level {
-                                    break;
-                                }
-                                if ind > level {
-                                    break;
-                                }
-                                let (_, label) = it.next().unwrap();
-                                let children = build(it, level + 1);
-                                out.push(Node { label, children });
-                            }
-                            out
-                        }
-
-                        let mut it = items.into_iter().peekable();
-                        build(&mut it, 0)
-                    }
-
-                    fn nodes_to_literal(nodes: &[Node]) -> String {
-                        fn one(n: &Node) -> String {
-                            let kids = if n.children.is_empty() {
-                                "vec![]".to_string()
-                            } else {
-                                format!(
-                                    "vec![{}]",
-                                    n.children.iter().map(one).collect::<Vec<_>>().join(", ")
-                                )
-                            };
-                            format!(
-                                "GenTreeNode {{ label: \"{}\".to_string(), children: {} }}",
-                                crate::widget::escape(&n.label),
-                                kids
-                            )
-                        }
-                        format!(
-                            "vec![{}]",
-                            nodes.iter().map(one).collect::<Vec<_>>().join(", ")
-                        )
-                    }
-
-                    let items = if w.props.items.is_empty() {
-                        vec!["Root".into(), "  Child".into()]
-                    } else {
-                        w.props.items.clone()
-                    };
-
-                    let nodes_literal = {
-                        let nodes = parse_nodes(&items);
-                        nodes_to_literal(&nodes)
-                    };
-
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-							{origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-							let nodes: Vec<GenTreeNode> = {nodes}; \
-							egui::ScrollArea::vertical().id_salt((\"tree_scroll\", {id})).auto_shrink([false,false]).show(ui, |ui| {{ \
-								let mut path = Vec::new(); \
-								gen_show_tree(ui, &nodes, &mut path); \
-							}}); \
-						}});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                        nodes = nodes_literal,
-                    ));
-                }
-                WidgetKind::TextArea => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.add_sized(egui::vec2({w:.1},{h:.1}), \
-                                egui::TextEdit::multiline(&mut state.textarea_{id}).desired_rows(5) \
-                            ); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                    ));
-                }
-                WidgetKind::DragValue => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.horizontal(|ui| {{ \
-                                ui.label(\"{label}\"); \
-                                ui.add(egui::DragValue::new(&mut state.drag_{id}).range({min:.3}..={max:.3})); \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                        label = escape(&w.props.text),
-                        min = w.props.min,
-                        max = w.props.max,
-                    ));
-                }
-                WidgetKind::Spinner => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.add(egui::Spinner::new()); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                    ));
-                }
-                WidgetKind::ColorPicker => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.horizontal(|ui| {{ \
-                                ui.label(\"{label}\"); \
-                                egui::color_picker::color_edit_button_srgba(ui, &mut state.color_{id}, egui::color_picker::Alpha::OnlyBlend); \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                        label = escape(&w.props.text),
-                    ));
-                }
-                WidgetKind::Code => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            egui::ScrollArea::vertical().id_salt((\"code_scroll\", {id})).auto_shrink([false,false]).show(ui, |ui| {{ \
-                                ui.add(egui::TextEdit::multiline(&mut state.code_{id}).code_editor().desired_width({w:.1}).desired_rows(8)); \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                    ));
-                }
-                WidgetKind::Heading => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.heading(\"{text}\"); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        text = escape(&w.props.text),
-                    ));
-                }
-                WidgetKind::Image => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.add(egui::Image::new(\"{uri}\").fit_to_exact_size(egui::vec2({w:.1},{h:.1}))); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        uri = escape(&w.props.url),
-                    ));
-                }
-                WidgetKind::Placeholder => {
-                    let c = w.props.color;
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            egui::Frame::NONE.fill(egui::Color32::from_rgba_unmultiplied({r},{g},{b},{a})).corner_radius(4.0).show(ui, |ui| {{ \
-                                ui.set_min_size(egui::vec2({w:.1},{h:.1})); \
-                                ui.centered_and_justified(|ui| ui.label(\"{text}\")); \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        r = c[0], g = c[1], b = c[2], a = c[3],
-                        text = escape(&w.props.text),
-                    ));
-                }
-                WidgetKind::Group => {
-                    let title_code = if w.props.text.is_empty() {
-                        String::new()
-                    } else {
-                        format!("ui.strong(\"{}\"); ui.separator(); ", escape(&w.props.text))
-                    };
-                    let layout_fn = if w.props.horizontal { "horizontal" } else { "vertical" };
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            egui::Frame::group(ui.style()).show(ui, |ui| {{ \
-                                ui.set_min_size(egui::vec2({iw:.1},{ih:.1})); \
-                                ui.{layout_fn}(|ui| {{ {title}/* group contents */ }}); \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        iw = size.x - 12.0,
-                        ih = size.y - 12.0,
-                        title = title_code,
-                        layout_fn = layout_fn,
-                    ));
-                }
-                WidgetKind::ScrollBox => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            egui::ScrollArea::both().id_salt((\"scroll_box\", {id})).max_width({sw:.1}).max_height({sh:.1}).auto_shrink([false,false]).show(ui, |ui| {{ \
-                                ui.label(\"{text}\"); \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                        sw = size.x - 4.0,
-                        sh = size.y - 4.0,
-                        text = escape(&w.props.text),
-                    ));
-                }
-                WidgetKind::TabBar => {
-                    let tabs_code: String = w.props.items.iter().enumerate().map(|(i, tab)| {
-                        format!("ui.selectable_value(&mut state.tab_{id}, {i}, \"{tab}\"); ",
-                            id = w.id, i = i, tab = escape(tab))
-                    }).collect();
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.horizontal(|ui| {{ {tabs} }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        tabs = tabs_code,
-                    ));
-                }
-                WidgetKind::Columns => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.columns({cols}, |columns| {{ \
-                                for col in columns.iter_mut() {{ col.label(\"{text}\"); }} \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        cols = w.props.columns.max(1),
-                        text = escape(&w.props.text),
-                    ));
-                }
-                WidgetKind::Window => {
-                    let title = escape(&w.props.text);
-                    out.push_str(&format!(
-                        "    egui::Window::new(\"{title}\").default_pos({origin} + egui::vec2({x:.1},{y:.1})).default_size(egui::vec2({w:.1},{h:.1})).open(&mut state.window_{id}_open).show(ctx, |ui| {{ \
-                            /* window contents */ \
-                        }});\n",
-                        title = title,
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                    ));
-                }
-            }
-            out.push_str("    });\n");
-        };
-
-        let mut top = Vec::new();
-        let mut bottom = Vec::new();
-        let mut left = Vec::new();
-        let mut right = Vec::new();
-        let mut center = Vec::new();
-        let mut free = Vec::new();
-        for w in &self.project.widgets {
-            match w.area {
-                Top => top.push(w),
-                Bottom => bottom.push(w),
-                Left => left.push(w),
-                Right => right.push(w),
-                Center => center.push(w),
-                Free => free.push(w),
-            }
-        }
-
-        out.push_str("fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {\n");
-
-        // TOP
-        out.push_str("    if state.enable_top {\n");
-        out.push_str("        egui::TopBottomPanel::top(\"gen_top\")\n");
-        out.push_str("            .resizable(true)\n");
-        out.push_str("            .show(ctx, |ui| {\n");
-        for w in top {
-            emit_widget(w, &mut out, "ui.min_rect().min");
-        }
-        out.push_str("            });\n");
-        out.push_str("    }\n");
-
-        // BOTTOM
-        out.push_str("    if state.enable_bottom {\n");
-        out.push_str("        egui::TopBottomPanel::bottom(\"gen_bottom\")\n");
-        out.push_str("            .resizable(true)\n");
-        out.push_str("            .show(ctx, |ui| {\n");
-        for w in bottom {
-            emit_widget(w, &mut out, "ui.min_rect().min");
-        }
-        out.push_str("            });\n");
-        out.push_str("    }\n");
-
-        // LEFT
-        out.push_str("    if state.enable_left {\n");
-        out.push_str("        egui::SidePanel::left(\"gen_left\")\n");
-        out.push_str("            .resizable(true)\n");
-        out.push_str("            .show(ctx, |ui| {\n");
-        for w in left {
-            emit_widget(w, &mut out, "ui.min_rect().min");
-        }
-        out.push_str("            });\n");
-        out.push_str("    }\n");
-
-        // RIGHT
-        out.push_str("    if state.enable_right {\n");
-        out.push_str("        egui::SidePanel::right(\"gen_right\")\n");
-        out.push_str("            .resizable(true)\n");
-        out.push_str("            .show(ctx, |ui| {\n");
-        for w in right {
-            emit_widget(w, &mut out, "ui.min_rect().min");
-        }
-        out.push_str("            });\n");
-        out.push_str("    }\n");
-
-        // CENTER (+ FREE): use CentralPanel; widgets are placed absolutely within it.
-        out.push_str("    egui::CentralPanel::default().show(ctx, |ui| {\n");
-        // fixed logical canvas (keeps your designed size)
-        out.push_str(&format!(
-			"        let canvas = egui::Rect::from_min_size(ui.min_rect().min, egui::vec2({:.1}, {:.1}));\n",
-			self.project.canvas_size.x, self.project.canvas_size.y
-		));
-        out.push_str("        let _ = ui.allocate_painter(canvas.size(), egui::Sense::hover());\n");
-        for w in center {
-            emit_widget(w, &mut out, "canvas.min");
-        }
-        for w in free {
-            emit_widget(w, &mut out, "canvas.min");
-        }
-        out.push_str("    });\n");
-
-        out.push_str("}\n\n");
-
-        // ---------- Example eframe app (updated to call generated_ui with ctx) ----------
-        if self.codegen_comments {
-            out.push_str("// =============================================================================\n");
-            out.push_str("// Application entry point\n");
-            out.push_str("// =============================================================================\n\n");
-        }
-
-        out.push_str(
-            "pub struct GeneratedApp {\n\
-			     state: GeneratedState,\n\
-			 }\n\n\
-			 impl Default for GeneratedApp {\n\
-			     fn default() -> Self {\n\
-			         Self { state: Default::default() }\n\
-			     }\n\
-			 }\n\n\
-			 impl eframe::App for GeneratedApp {\n\
-			     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {\n\
-			         generated_ui(ctx, &mut self.state);\n\
-			     }\n\
-			 }\n\n\
-			 fn main() -> eframe::Result<()> {\n\
-			     let native_options = eframe::NativeOptions::default();\n\
-			     eframe::run_native(\n\
-			         \"Generated UI\",\n\
-			         native_options,\n\
-			         Box::new(|_cc| Ok(Box::new(GeneratedApp::default()))),\n\
-			     )\n\
-			 }\n",
-        );
-
-        out
-    }
-
-    /// Generate code split into separate conceptual files (shown with file headers)
-    fn generate_separate_files(&self) -> String {
-        let single = self.generate_single_file();
-
-        // For now, show the code with clear section headers
-        // A future enhancement could actually save separate files
-        let mut out = String::new();
-
-        out.push_str(
-            "// =============================================================================\n",
-        );
-        out.push_str("// FILE: Cargo.toml\n");
-        out.push_str(
-            "// =============================================================================\n",
-        );
-        out.push_str("[package]\n");
-        out.push_str("name = \"generated-ui\"\n");
-        out.push_str("version = \"0.1.0\"\n");
-        out.push_str("edition = \"2021\"\n\n");
-        out.push_str("[dependencies]\n");
-        out.push_str("eframe = \"0.33\"\n");
-        out.push_str("egui = \"0.33\"\n");
-        out.push_str("egui_extras = { version = \"0.33\", features = [\"chrono\"] }\n");
-        out.push_str("chrono = \"0.4\"\n\n");
-
-        out.push_str(
-            "// =============================================================================\n",
-        );
-        out.push_str("// FILE: src/main.rs\n");
-        out.push_str(
-            "// =============================================================================\n",
-        );
-        out.push_str(&single);
-
-        out
-    }
-
-    /// Generate only the UI function (for embedding in existing code)
-    fn generate_ui_only(&self) -> String {
-        let mut out = String::new();
-
-        if self.codegen_comments {
-            out.push_str("// UI function generated by egui RAD GUI Builder\n");
-            out.push_str("// Embed this in your existing application\n\n");
-        }
-
-        // We need to include the state struct since UI references it
-        out.push_str("// Required state struct for the UI\n");
-
-        // Generate just the state struct and the UI function
-        // We'll extract parts from generate_single_file
-        let has_tree = self
-            .project
-            .widgets
-            .iter()
-            .any(|w| matches!(w.kind, WidgetKind::Tree));
-        if has_tree {
-            out.push_str(
-                "#[derive(Clone)]\n\
-                 struct GenTreeNode { label: String, children: Vec<GenTreeNode> }\n\
-                 \n\
-                 fn gen_show_tree(ui: &mut egui::Ui, nodes: &[GenTreeNode], path: &mut Vec<usize>) {\n\
-                     for (idx, n) in nodes.iter().enumerate() {\n\
-                         if n.children.is_empty() { ui.label(&n.label); }\n\
-                         else {\n\
-                             path.push(idx);\n\
-                             egui::CollapsingHeader::new(&n.label).id_salt((\"tree_node\", path.clone())).show(ui, |ui| gen_show_tree(ui, &n.children, path));\n\
-                             path.pop();\n\
-                         }\n\
-                     }\n\
-                 }\n\n",
-            );
-        }
-
-        out.push_str("struct GeneratedState {\n");
-        out.push_str(
-            "    enable_top: bool, enable_bottom: bool, enable_left: bool, enable_right: bool,\n",
-        );
-        for w in &self.project.widgets {
-            match w.kind {
-                WidgetKind::TextEdit => out.push_str(&format!("    text_{}: String,\n", w.id)),
-                WidgetKind::Checkbox => out.push_str(&format!("    checked_{}: bool,\n", w.id)),
-                WidgetKind::Slider => out.push_str(&format!("    value_{}: f32,\n", w.id)),
-                WidgetKind::ProgressBar => out.push_str(&format!("    progress_{}: f32,\n", w.id)),
-                WidgetKind::SelectableLabel => out.push_str(&format!("    sel_{}: bool,\n", w.id)),
-                WidgetKind::RadioGroup | WidgetKind::ComboBox | WidgetKind::MenuButton => {
-                    out.push_str(&format!("    sel_{}: usize,\n", w.id))
-                }
-                WidgetKind::CollapsingHeader => {
-                    out.push_str(&format!("    open_{}: bool,\n", w.id))
-                }
-                WidgetKind::DatePicker => {
-                    out.push_str(&format!("    date_{}: chrono::NaiveDate,\n", w.id))
-                }
-                WidgetKind::Password => out.push_str(&format!("    pass_{}: String,\n", w.id)),
-                WidgetKind::AngleSelector => out.push_str(&format!("    angle_{}: f32,\n", w.id)),
-                WidgetKind::TextArea => out.push_str(&format!("    textarea_{}: String,\n", w.id)),
-                WidgetKind::DragValue => out.push_str(&format!("    drag_{}: f32,\n", w.id)),
-                WidgetKind::ColorPicker => {
-                    out.push_str(&format!("    color_{}: egui::Color32,\n", w.id))
-                }
-                WidgetKind::Code => out.push_str(&format!("    code_{}: String,\n", w.id)),
-                _ => {}
-            }
-        }
-        out.push_str("}\n\n");
-
-        out.push_str("// Call this function from your eframe::App::update method:\n");
-        out.push_str("// generated_ui(ctx, &mut self.state);\n\n");
-
-        // Extract just the generated_ui function from single file output
-        let single = self.generate_single_file();
-        if let Some(start) = single.find("fn generated_ui(") {
-            // Find the end of the function (look for the closing brace followed by app struct)
-            if let Some(end) = single[start..].find("\npub struct GeneratedApp") {
-                out.push_str(&single[start..start + end]);
-            } else {
-                // Fallback: include from generated_ui to end
-                out.push_str(&single[start..]);
-            }
-        }
-
-        out
+        )
     }
 }
 
@@ -3299,5 +2113,25 @@ impl eframe::App for RadBuilderApp {
         } else {
             self.history.commit_pending_if_changed(&self.project);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CodeGenFormat;
+
+    #[test]
+    fn test_codegen_format_display_names() {
+        assert_eq!(CodeGenFormat::SingleFile.display_name(), "Single File");
+        assert_eq!(
+            CodeGenFormat::SeparateFiles.display_name(),
+            "Separate Files"
+        );
+        assert_eq!(CodeGenFormat::UiOnly.display_name(), "UI Function Only");
+    }
+
+    #[test]
+    fn test_codegen_format_default_is_single_file() {
+        assert_eq!(CodeGenFormat::default(), CodeGenFormat::SingleFile);
     }
 }

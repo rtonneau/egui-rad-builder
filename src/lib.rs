@@ -2,18 +2,28 @@
 //!
 //! The crate is primarily a desktop RAD builder for designing [`egui`] user
 //! interfaces and generating Rust boilerplate for [`eframe`] applications.
-//! This library target exposes the small reusable surface that is useful in
-//! generated-code previews, palette metadata, and documentation builds.
+//! This library target exposes the reusable, GUI-free surface: the
+//! [`project::Project`] model with JSON load and save, the [`ops`] module
+//! (layout operations and an undo-capable [`ops::Editor`]), code generation in
+//! [`codegen`], and palette metadata in [`widget`].
 
 #![warn(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links)]
 
 /// Builder application state and code-generation settings.
 pub mod app;
+/// GUI-free code generation from a project.
+pub mod codegen;
 /// Syntax highlighting helpers used by generated-code previews.
 pub mod highlight;
 mod history;
-mod project;
+/// Model Context Protocol server: named projects and widget tools for AI agents.
+#[cfg(feature = "mcp")]
+pub mod mcp;
+/// GUI-free project operations (layout, duplicate, delete, spawn) and undo/redo.
+pub mod ops;
+/// The serializable project model with JSON load and save.
+pub mod project;
 /// Widget metadata, defaults, and palette categorization.
 pub mod widget;
 

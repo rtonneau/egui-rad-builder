@@ -2,21 +2,30 @@
 //!
 //! The builder stores each dropped control as a `Widget` with a stable
 //! `WidgetId`, a `WidgetKind`, layout metadata, and serializable
-//! `WidgetProps`. Only palette categories are public for now; the concrete
-//! project model remains crate-internal while the generator is still evolving.
+//! `WidgetProps`. These types are public so GUI-free callers (the project
+//! operations in [`crate::ops`] and any external tooling) can build and edit
+//! projects.
 
 use egui::{Pos2, Vec2, pos2};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// Stable identifier of a widget inside a [`crate::project::Project`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub(crate) struct WidgetId(u64);
+pub struct WidgetId(u64);
 
 impl WidgetId {
-    pub(crate) const fn new(id: u64) -> Self {
+    /// Creates an identifier from its raw numeric value.
+    pub const fn new(id: u64) -> Self {
         Self(id)
     }
 
+    /// Returns the raw numeric value of the identifier.
+    pub const fn get(&self) -> u64 {
+        self.0
+    }
+
+    /// Returns the identifier as a z-order value (the default draw order of a new widget).
     pub const fn as_z(&self) -> i32 {
         self.0 as i32
     }
@@ -28,15 +37,60 @@ impl fmt::Display for WidgetId {
     }
 }
 
+/// Region of the preview window a widget is placed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub(crate) enum DockArea {
+pub enum DockArea {
+    /// Freely positioned inside the central canvas.
     #[default]
     Free,
+    /// Top panel.
     Top,
+    /// Bottom panel.
     Bottom,
+    /// Left side panel.
     Left,
+    /// Right side panel.
     Right,
+    /// Central panel.
     Center,
+}
+
+impl DockArea {
+    /// Returns every dock area.
+    pub const fn all() -> &'static [DockArea] {
+        &[
+            DockArea::Free,
+            DockArea::Top,
+            DockArea::Bottom,
+            DockArea::Left,
+            DockArea::Right,
+            DockArea::Center,
+        ]
+    }
+
+    /// Returns the name used in project JSON.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            DockArea::Free => "Free",
+            DockArea::Top => "Top",
+            DockArea::Bottom => "Bottom",
+            DockArea::Left => "Left",
+            DockArea::Right => "Right",
+            DockArea::Center => "Center",
+        }
+    }
+
+    /// Returns what the area is.
+    pub const fn description(&self) -> &'static str {
+        match self {
+            DockArea::Free => "Freely positioned inside the central canvas.",
+            DockArea::Top => "Top panel.",
+            DockArea::Bottom => "Bottom panel.",
+            DockArea::Left => "Left side panel.",
+            DockArea::Right => "Right side panel.",
+            DockArea::Center => "Central panel.",
+        }
+    }
 }
 
 /// High-level palette groups used to organize available widget kinds.
@@ -85,53 +139,96 @@ impl WidgetCategory {
     }
 }
 
+/// One control placed on the design canvas.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Widget {
-    pub(crate) id: WidgetId,
-    pub(crate) kind: WidgetKind,
-    pub(crate) pos: Pos2,  // Top-left relative to canvas
-    pub(crate) size: Vec2, // Desired size on canvas
-    pub(crate) z: i32,     // draw order
-    pub(crate) area: DockArea,
-    pub(crate) props: WidgetProps,
+pub struct Widget {
+    /// Unique identifier within the project.
+    pub id: WidgetId,
+    /// Which egui control this widget is.
+    pub kind: WidgetKind,
+    /// Top-left corner relative to the canvas (or dock area).
+    pub pos: Pos2,
+    /// Desired size on the canvas.
+    pub size: Vec2,
+    /// Draw order; higher values are drawn on top.
+    pub z: i32,
+    /// Dock area the widget belongs to.
+    pub area: DockArea,
+    /// Kind-specific properties.
+    pub props: WidgetProps,
 }
 
+/// The egui control a [`Widget`] represents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "t", content = "c")]
-pub(crate) enum WidgetKind {
+pub enum WidgetKind {
+    /// Drop-down menu button.
     MenuButton,
+    /// Plain text label.
     Label,
+    /// Large heading text.
     Heading,
+    /// Small secondary text.
     Small,
+    /// Monospace text.
     Monospace,
+    /// Clickable button.
     Button,
+    /// Button with an icon and text.
     ImageTextButton,
+    /// Checkbox with a label.
     Checkbox,
+    /// Single-line text input.
     TextEdit,
+    /// Multi-line text input.
     TextArea,
+    /// Numeric slider.
     Slider,
+    /// Progress bar.
     ProgressBar,
+    /// Group of radio buttons.
     RadioGroup,
+    /// Clickable link-style label.
     Link,
+    /// Hyperlink to a URL.
     Hyperlink,
+    /// Label that can be toggled selected.
     SelectableLabel,
+    /// Drop-down selection box.
     ComboBox,
+    /// Horizontal separator line.
     Separator,
+    /// Collapsible section header.
     CollapsingHeader,
+    /// Date picker button.
     DatePicker,
+    /// Angle selection control.
     AngleSelector,
+    /// Password text input.
     Password,
+    /// Tree of nested labels.
     Tree,
+    /// Compact draggable numeric input.
     DragValue,
+    /// Loading spinner.
     Spinner,
+    /// RGBA color picker.
     ColorPicker,
+    /// Monospace code editor.
     Code,
+    /// Image placeholder with a URI.
     Image,
+    /// Colored rectangle for layout mockups.
     Placeholder,
+    /// Bordered container with a title.
     Group,
+    /// Scrollable content area.
     ScrollBox,
+    /// Tab selection bar.
     TabBar,
+    /// Multi-column layout container.
     Columns,
+    /// Floating window with a title bar.
     Window,
 }
 
@@ -224,6 +321,46 @@ impl WidgetKind {
             WidgetKind::TabBar => "Tab Bar",
             WidgetKind::Columns => "Columns",
             WidgetKind::Window => "Window",
+        }
+    }
+
+    /// Returns a one-line description of the egui control this kind generates.
+    pub const fn description(&self) -> &'static str {
+        match self {
+            WidgetKind::MenuButton => "Drop-down menu button.",
+            WidgetKind::Label => "Plain text label.",
+            WidgetKind::Heading => "Large heading text.",
+            WidgetKind::Small => "Small secondary text.",
+            WidgetKind::Monospace => "Monospace text.",
+            WidgetKind::Button => "Clickable button.",
+            WidgetKind::ImageTextButton => "Button with an icon and text.",
+            WidgetKind::Checkbox => "Checkbox with a label.",
+            WidgetKind::TextEdit => "Single-line text input.",
+            WidgetKind::TextArea => "Multi-line text input.",
+            WidgetKind::Slider => "Numeric slider.",
+            WidgetKind::ProgressBar => "Progress bar.",
+            WidgetKind::RadioGroup => "Group of radio buttons.",
+            WidgetKind::Link => "Clickable link-style label.",
+            WidgetKind::Hyperlink => "Hyperlink to a URL.",
+            WidgetKind::SelectableLabel => "Label that can be toggled selected.",
+            WidgetKind::ComboBox => "Drop-down selection box.",
+            WidgetKind::Separator => "Horizontal separator line.",
+            WidgetKind::CollapsingHeader => "Collapsible section header.",
+            WidgetKind::DatePicker => "Date picker button.",
+            WidgetKind::AngleSelector => "Angle selection control.",
+            WidgetKind::Password => "Password text input.",
+            WidgetKind::Tree => "Tree of nested labels.",
+            WidgetKind::DragValue => "Compact draggable numeric input.",
+            WidgetKind::Spinner => "Loading spinner.",
+            WidgetKind::ColorPicker => "RGBA color picker.",
+            WidgetKind::Code => "Monospace code editor.",
+            WidgetKind::Image => "Image placeholder with a URI.",
+            WidgetKind::Placeholder => "Colored rectangle for layout mockups.",
+            WidgetKind::Group => "Bordered container with a title.",
+            WidgetKind::ScrollBox => "Scrollable content area.",
+            WidgetKind::TabBar => "Tab selection bar.",
+            WidgetKind::Columns => "Multi-column layout container.",
+            WidgetKind::Window => "Floating window with a title bar.",
         }
     }
 
@@ -512,33 +649,43 @@ impl WidgetKind {
     }
 }
 
+/// Kind-specific properties of a [`Widget`]; unused fields are ignored by a given kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct WidgetProps {
-    pub(crate) text: String,  // label/button/textedit placeholder
-    pub(crate) checked: bool, // checkbox
-    pub(crate) value: f32,    // slider/progress/dragvalue
-    pub(crate) min: f32,
-    pub(crate) max: f32,
-    // lists (for radio/combobox)
-    pub(crate) items: Vec<String>,
-    pub(crate) selected: usize,
-    // hyperlinks
-    pub(crate) url: String,
-    // date (stored as y/m/d to avoid chrono serde feature requirements)
-    pub(crate) year: i32,
-    pub(crate) month: u32,
-    pub(crate) day: u32,
-    pub(crate) icon: String,
-    // color (rgba 0-255)
-    pub(crate) color: [u8; 4],
-    // optional tooltip text
-    pub(crate) tooltip: String,
-    // layout direction (for Group)
-    pub(crate) horizontal: bool,
-    // enabled state
-    pub(crate) enabled: bool,
-    // column count (for Columns widget)
-    pub(crate) columns: usize,
+pub struct WidgetProps {
+    /// Label, button or text-input text.
+    pub text: String,
+    /// Checked state (checkbox).
+    pub checked: bool,
+    /// Current value (slider, progress bar, drag value).
+    pub value: f32,
+    /// Minimum value (slider, drag value).
+    pub min: f32,
+    /// Maximum value (slider, drag value).
+    pub max: f32,
+    /// Entries for list-based widgets (radio group, combo box, tree, tab bar).
+    pub items: Vec<String>,
+    /// Index of the selected entry.
+    pub selected: usize,
+    /// Target URL (hyperlink, image).
+    pub url: String,
+    /// Year of the stored date.
+    pub year: i32,
+    /// Month of the stored date (1-12).
+    pub month: u32,
+    /// Day of the stored date (1-31).
+    pub day: u32,
+    /// Icon text (image-text button).
+    pub icon: String,
+    /// RGBA color, 0-255 per channel.
+    pub color: [u8; 4],
+    /// Optional tooltip text (empty for none).
+    pub tooltip: String,
+    /// Lay out children horizontally (group).
+    pub horizontal: bool,
+    /// Whether the widget is enabled.
+    pub enabled: bool,
+    /// Column count (columns widget).
+    pub columns: usize,
 }
 
 impl Default for WidgetProps {
@@ -605,6 +752,19 @@ mod tests {
 
         // Test combined
         assert_eq!(escape("c:\\path\\\"file\""), "c:\\\\path\\\\\\\"file\\\"");
+    }
+
+    #[test]
+    fn test_widget_kind_descriptions_and_dock_areas() {
+        for kind in WidgetKind::all() {
+            assert!(!kind.description().is_empty(), "{kind:?}");
+        }
+        assert_eq!(DockArea::all().len(), 6);
+        assert_eq!(DockArea::all()[0], DockArea::Free);
+        for area in DockArea::all() {
+            assert_eq!(format!("{area:?}"), area.name());
+            assert!(!area.description().is_empty());
+        }
     }
 
     #[test]
