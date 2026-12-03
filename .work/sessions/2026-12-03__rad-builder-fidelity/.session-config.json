@@ -320,9 +320,33 @@
         "ticket": "10-render-png",
         "commit": "d0ce843"
       }
+    },
+    {
+      "at": "2026-12-03T22:14:21.474Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/11-docs-and-stdio-test.md",
+        "03-implement/11-docs-and-stdio-test/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "11-docs-and-stdio-test"
+      }
+    },
+    {
+      "at": "2026-12-03T22:16:41.143Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/11-docs-and-stdio-test/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "11-docs-and-stdio-test",
+        "commit": "253260b"
+      }
     }
   ],
-  "current_phase": "ship",
+  "current_phase": "finish-pending",
   "git": {
     "branch": "feat/rad-builder-fidelity",
     "base_branch": "main",
