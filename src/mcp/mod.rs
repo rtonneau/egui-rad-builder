@@ -299,7 +299,7 @@ fn props_schema() -> Value {
         "type": "object",
         "required": [],
         "properties": {
-            "text": { "type": "string", "description": "Label, button or text-input text." },
+            "text": { "type": "string", "description": "Label, button or text-input text. For a text edit, text area or password it is the initial value (the placeholder is `hint`); for a spinner it is an optional label shown beside it; for a drag value it is the label on its left." },
             "checked": { "type": "boolean", "description": "Checked state (checkbox, selectable label, collapsing header open)." },
             "value": { "type": "number", "description": "Current value (slider, progress bar, drag value, angle)." },
             "min": { "type": "number", "description": "Minimum value (slider, drag value, angle)." },
@@ -320,23 +320,23 @@ fn props_schema() -> Value {
             "horizontal": { "type": "boolean", "description": "Lay out children horizontally (group)." },
             "enabled": { "type": "boolean", "description": "Whether the widget is enabled." },
             "columns": { "type": "integer", "minimum": 1, "maximum": MAX_COLUMNS, "description": "Column count (columns widget)." },
-            "hint": { "type": "string", "description": "Placeholder shown while a text input is empty (text edit, text area, password)." },
-            "prefix": { "type": "string", "description": "Text shown before the number (drag value, slider)." },
-            "suffix": { "type": "string", "description": "Text shown after the number, for example a unit (drag value, slider)." },
+            "hint": { "type": "string", "description": "Placeholder shown while a text input is empty (text edit, text area, password). Kept apart from `text`, the initial value." },
+            "prefix": { "type": "string", "description": "Text shown before the number (drag value, slider; not the angle selector)." },
+            "suffix": { "type": "string", "description": "Text shown after the number, for example a unit (drag value, slider; the angle selector always shows its degree sign)." },
             "decimals": { "type": ["integer", "null"], "minimum": 0, "maximum": MAX_DECIMALS, "description": "Fixed number of decimals shown (drag value, slider); null for automatic." },
-            "step": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "Step the value snaps to (slider); null for continuous." },
-            "speed": { "type": "number", "description": "Drag speed in value units per pixel (drag value)." },
-            "logarithmic": { "type": "boolean", "description": "Logarithmic scale (slider)." },
-            "disabled_tooltip": { "type": "string", "description": "Tooltip shown while the widget is disabled; empty for none." },
+            "step": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "Step the value snaps to (slider only); null for continuous." },
+            "speed": { "type": "number", "description": "Drag speed in value units per pixel (drag value only; 1.0 is egui's default)." },
+            "logarithmic": { "type": "boolean", "description": "Logarithmic scale (slider only)." },
+            "disabled_tooltip": { "type": "string", "description": "Tooltip shown while the widget is disabled (enabled is false); empty for none. egui shows `tooltip` only while the widget is enabled. Generated as on_disabled_hover_text." },
             "text_color": {
                 "type": ["array", "null"], "items": { "type": "integer", "minimum": 0, "maximum": 255 },
                 "minItems": 4, "maxItems": 4,
-                "description": "RGBA text color, 0-255 per channel; null keeps the theme color."
+                "description": "RGBA text color, 0-255 per channel; null keeps the theme color. Used by label, heading, small, monospace, button, image + text button, checkbox, selectable label, link, collapsing header and group (its title)."
             },
-            "weak": { "type": "boolean", "description": "Weak (dimmed) text." },
-            "strong": { "type": "boolean", "description": "Strong (emphasized) text." },
-            "italics": { "type": "boolean", "description": "Italic text." },
-            "text_size": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "Text size in points; null keeps the style's size." }
+            "weak": { "type": "boolean", "description": "Weak (dimmed) text. Used by the same kinds as text_color." },
+            "strong": { "type": "boolean", "description": "Strong (emphasized) text. Used by the same kinds as text_color." },
+            "italics": { "type": "boolean", "description": "Italic text. Used by the same kinds as text_color." },
+            "text_size": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "Text size in points; null keeps the style's size. Used by the same kinds as text_color." }
         }
     })
 }
@@ -1971,6 +1971,40 @@ mod tests {
     }
 
     #[test]
+    fn describe_format_says_which_kinds_use_each_new_prop() {
+        let f = Workspace::describe_format().unwrap();
+        let props = &f["project_schema"]["$defs"]["WidgetProps"]["properties"];
+        let text_kinds = [
+            "label",
+            "heading",
+            "checkbox",
+            "link",
+            "collapsing header",
+            "group",
+        ];
+        for (prop, kinds) in [
+            ("hint", vec!["text edit", "text area", "password"]),
+            ("prefix", vec!["drag value", "slider"]),
+            ("suffix", vec!["drag value", "slider"]),
+            ("decimals", vec!["drag value", "slider"]),
+            ("step", vec!["slider"]),
+            ("speed", vec!["drag value"]),
+            ("logarithmic", vec!["slider"]),
+            ("disabled_tooltip", vec!["disabled"]),
+            ("text_color", text_kinds.to_vec()),
+            ("weak", vec!["same kinds as text_color"]),
+            ("strong", vec!["same kinds as text_color"]),
+            ("italics", vec!["same kinds as text_color"]),
+            ("text_size", vec!["same kinds as text_color"]),
+        ] {
+            let description = props[prop]["description"].as_str().unwrap_or_default();
+            for kind in kinds {
+                assert!(description.contains(kind), "{prop} does not say {kind}");
+            }
+        }
+    }
+
+    #[test]
     fn describe_format_matches_what_serde_produces() {
         let f = Workspace::describe_format().unwrap();
         assert_eq!(
@@ -1984,7 +2018,12 @@ mod tests {
             .iter()
             .find(|k| k["kind"] == "Button")
             .unwrap();
-        assert_eq!(button["description"], "Clickable button.");
+        assert!(
+            button["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("Clickable button.")
+        );
         let cats: Vec<&str> = f["categories"]
             .as_array()
             .unwrap()

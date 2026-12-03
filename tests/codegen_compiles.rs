@@ -239,6 +239,31 @@ fn the_every_kind_fixture_reaches_the_rarely_used_paths() {
             "a TextArea with a hint",
             ".desired_rows(5).hint_text(\"A hint\")",
         ),
+        (
+            "a disabled tooltip",
+            ".on_disabled_hover_text(\"Disabled tooltip of widget",
+        ),
+        (
+            "a RichText with every style",
+            ".color(egui::Color32::from_rgba_unmultiplied(200, 40, 40, 255)).size(17.5).weak().strong().italics()",
+        ),
+        (
+            "a heading with its own style and every prop",
+            "egui::RichText::new(\"Heading\").heading().color(",
+        ),
+        (
+            "a Slider with every number format",
+            ".logarithmic(true).step_by(0.5).prefix(\"~\").suffix(\" ms\").fixed_decimals(1)",
+        ),
+        (
+            "a DragValue with a speed and decimals",
+            ".speed(0.25).prefix(\"~\").suffix(\" ms\").fixed_decimals(1)",
+        ),
+        (
+            "a vertical Separator",
+            "egui::Separator::default().vertical()",
+        ),
+        ("a Spinner with a label", "ui.label(\"Loading\");"),
     ] {
         assert!(code.contains(needle), "the fixture has no {path}");
     }

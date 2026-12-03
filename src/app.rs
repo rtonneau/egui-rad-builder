@@ -542,7 +542,11 @@ impl RadBuilderApp {
     ) {
         let rect = Rect::from_min_size(canvas_rect.min + w.pos.to_vec2(), w.size);
         ui.push_id(("widget", w.id), |ui| {
-            ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+            let mut builder = UiBuilder::new().max_rect(rect);
+            if !w.props.enabled {
+                builder = builder.disabled();
+            }
+            ui.scope_builder(builder, |ui| {
                 match w.kind {
                     WidgetKind::MenuButton => {
                         let items = if w.props.items.is_empty() {
@@ -565,35 +569,40 @@ impl RadBuilderApp {
                     }
                     WidgetKind::Label => {
                         ui.vertical_centered(|ui| {
-                            ui.label(&w.props.text);
+                            ui.label(w.props.rich_text(&w.props.text));
                         });
                     }
                     WidgetKind::Button => {
-                        ui.add_sized(w.size, egui::Button::new(&w.props.text));
+                        ui.add_sized(w.size, egui::Button::new(w.props.rich_text(&w.props.text)));
                     }
                     WidgetKind::ImageTextButton => {
                         // We keep it simple: icon + text as the button label.
                         // Users can change `icon` to any emoji / short string.
                         let label = format!("{}  {}", w.props.icon, w.props.text);
-                        ui.add_sized(w.size, egui::Button::new(label));
+                        ui.add_sized(w.size, egui::Button::new(w.props.rich_text(label)));
                     }
                     WidgetKind::Checkbox => {
                         let mut checked = w.props.checked;
-                        ui.add_sized(w.size, egui::Checkbox::new(&mut checked, &w.props.text));
+                        ui.add_sized(
+                            w.size,
+                            egui::Checkbox::new(&mut checked, w.props.rich_text(&w.props.text)),
+                        );
                         w.props.checked = checked;
                     }
                     WidgetKind::TextEdit => {
                         let mut buf = w.props.text.clone();
                         let resp = egui::TextEdit::singleline(&mut buf)
                             .id_salt(("text_edit", w.id))
-                            .hint_text("text");
+                            .hint_text(&w.props.hint);
                         ui.add_sized(w.size, resp);
                         w.props.text = buf;
                     }
                     WidgetKind::Slider => {
                         let mut v = w.props.value;
-                        let slider = egui::Slider::new(&mut v, w.props.min..=w.props.max)
-                            .text(&w.props.text);
+                        let slider = w.props.format_slider(
+                            egui::Slider::new(&mut v, w.props.min..=w.props.max)
+                                .text(&w.props.text),
+                        );
                         ui.add_sized(w.size, slider);
                         w.props.value = v;
                     }
@@ -614,7 +623,7 @@ impl RadBuilderApp {
                         w.props.selected = sel;
                     }
                     WidgetKind::Link => {
-                        let _ = ui.link(&w.props.text);
+                        let _ = ui.link(w.props.rich_text(&w.props.text));
                     }
                     WidgetKind::Hyperlink => {
                         ui.hyperlink_to(&w.props.text, &w.props.url);
@@ -622,7 +631,10 @@ impl RadBuilderApp {
                     WidgetKind::SelectableLabel => {
                         let mut on = w.props.checked;
                         if ui
-                            .add(egui::Button::selectable(on, &w.props.text))
+                            .add(egui::Button::selectable(
+                                on,
+                                w.props.rich_text(&w.props.text),
+                            ))
                             .clicked()
                         {
                             on = !on;
@@ -647,10 +659,15 @@ impl RadBuilderApp {
                         w.props.selected = sel;
                     }
                     WidgetKind::Separator => {
-                        ui.separator();
+                        // Taller than wide: a vertical line, as in the generated code.
+                        if w.size.y > w.size.x {
+                            ui.add(egui::Separator::default().vertical());
+                        } else {
+                            ui.separator();
+                        }
                     }
                     WidgetKind::CollapsingHeader => {
-                        egui::CollapsingHeader::new(&w.props.text)
+                        egui::CollapsingHeader::new(w.props.rich_text(&w.props.text))
                             .id_salt(("collapsing_header", w.id))
                             .default_open(w.props.checked)
                             .show(ui, |ui| {
@@ -687,7 +704,7 @@ impl RadBuilderApp {
                         let resp = egui::TextEdit::singleline(&mut buf)
                             .id_salt(("password_edit", w.id))
                             .password(true)
-                            .hint_text("password");
+                            .hint_text(&w.props.hint);
                         ui.add_sized(w.size, resp);
                         w.props.text = buf;
                     }
@@ -776,7 +793,8 @@ impl RadBuilderApp {
                         let resp = egui::TextEdit::multiline(&mut buf)
                             .id_salt(("text_area", w.id))
                             .desired_width(w.size.x)
-                            .desired_rows(5);
+                            .desired_rows(5)
+                            .hint_text(&w.props.hint);
                         ui.add_sized(w.size, resp);
                         w.props.text = buf;
                     }
@@ -784,12 +802,21 @@ impl RadBuilderApp {
                         let mut v = w.props.value;
                         ui.horizontal(|ui| {
                             ui.label(&w.props.text);
-                            ui.add(egui::DragValue::new(&mut v).range(w.props.min..=w.props.max));
+                            ui.add(w.props.format_drag_value(
+                                egui::DragValue::new(&mut v).range(w.props.min..=w.props.max),
+                            ));
                         });
                         w.props.value = v;
                     }
                     WidgetKind::Spinner => {
-                        ui.add(egui::Spinner::new());
+                        if w.props.text.is_empty() {
+                            ui.add(egui::Spinner::new());
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Spinner::new());
+                                ui.label(&w.props.text);
+                            });
+                        }
                     }
                     WidgetKind::ColorPicker => {
                         let mut color = Color32::from_rgba_unmultiplied(
@@ -825,13 +852,13 @@ impl RadBuilderApp {
                         w.props.text = buf;
                     }
                     WidgetKind::Heading => {
-                        ui.heading(&w.props.text);
+                        ui.heading(w.props.rich_text(&w.props.text));
                     }
                     WidgetKind::Small => {
-                        ui.small(&w.props.text);
+                        ui.small(w.props.rich_text(&w.props.text));
                     }
                     WidgetKind::Monospace => {
-                        ui.monospace(&w.props.text);
+                        ui.monospace(w.props.rich_text(&w.props.text));
                     }
                     WidgetKind::Image => {
                         // Show placeholder with image info
@@ -872,7 +899,7 @@ impl RadBuilderApp {
                             ui.set_min_size(w.size - vec2(12.0, 12.0));
                             let add_contents = |ui: &mut egui::Ui| {
                                 if !w.props.text.is_empty() {
-                                    ui.strong(&w.props.text);
+                                    ui.strong(w.props.rich_text(&w.props.text));
                                     ui.separator();
                                 }
                                 ui.label("(group contents)");
@@ -943,6 +970,14 @@ impl RadBuilderApp {
                     }
                 }
             });
+            // A disabled widget shows its disabled tooltip. egui shows `on_hover_text` only on
+            // an enabled response, and this hover-only area is registered outside the disabled
+            // scope.
+            if !w.props.enabled && !w.props.disabled_tooltip.is_empty() {
+                let id = ui.make_persistent_id(("disabled_tooltip", w.id));
+                ui.interact(rect, id, Sense::hover())
+                    .on_hover_text(&w.props.disabled_tooltip);
+            }
         });
         let is_edit_mode = ui
             .ctx()
@@ -1168,14 +1203,12 @@ impl RadBuilderApp {
                     | WidgetKind::Monospace
                     | WidgetKind::Button
                     | WidgetKind::ImageTextButton
-                    | WidgetKind::TextEdit
                     | WidgetKind::Checkbox
                     | WidgetKind::Slider
                     | WidgetKind::Link
                     | WidgetKind::Hyperlink
                     | WidgetKind::SelectableLabel
                     | WidgetKind::CollapsingHeader
-                    | WidgetKind::Password
                     | WidgetKind::AngleSelector
                     | WidgetKind::DatePicker
                     | WidgetKind::DragValue
@@ -1195,8 +1228,21 @@ impl RadBuilderApp {
                     | WidgetKind::ComboBox
                     | WidgetKind::Tree
                     | WidgetKind::Separator
-                    | WidgetKind::Spinner
                     | WidgetKind::TabBar => {}
+                    WidgetKind::TextEdit | WidgetKind::Password => {
+                        ui.label("Value");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut w.props.text)
+                                .id_salt(("inspector_text", w.id)),
+                        );
+                    }
+                    WidgetKind::Spinner => {
+                        ui.label("Label (optional, shown beside the spinner)");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut w.props.text)
+                                .id_salt(("inspector_spinner_text", w.id)),
+                        );
+                    }
                     WidgetKind::MenuButton => {
                         ui.label("Text");
                         ui.add(
@@ -1205,7 +1251,11 @@ impl RadBuilderApp {
                         );
                     }
                     WidgetKind::TextArea | WidgetKind::Code | WidgetKind::ScrollBox => {
-                        ui.label("Content");
+                        ui.label(if w.kind == WidgetKind::TextArea {
+                            "Value"
+                        } else {
+                            "Content"
+                        });
                         ui.add(
                             egui::TextEdit::multiline(&mut w.props.text)
                                 .id_salt(("inspector_content", w.id))
@@ -1321,7 +1371,6 @@ impl RadBuilderApp {
                                 .text("max (deg)"),
                         );
                     }
-                    WidgetKind::Password => { /* no extra props */ }
                     WidgetKind::DragValue => {
                         ui.add(
                             egui::Slider::new(&mut w.props.value, w.props.min..=w.props.max)
@@ -1362,6 +1411,18 @@ impl RadBuilderApp {
                     }
                     _ => {}
                 }
+                if matches!(
+                    w.kind,
+                    WidgetKind::TextEdit | WidgetKind::TextArea | WidgetKind::Password
+                ) {
+                    ui.label("Hint (shown while the value is empty)");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut w.props.hint)
+                            .id_salt(("inspector_hint", w.id)),
+                    );
+                }
+                text_style_ui(ui, w);
+                number_format_ui(ui, w);
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Area");
@@ -1401,10 +1462,16 @@ impl RadBuilderApp {
                 });
 
                 ui.separator();
+                ui.checkbox(&mut w.props.enabled, "enabled");
                 ui.label("Tooltip (optional)");
                 ui.add(
                     egui::TextEdit::singleline(&mut w.props.tooltip)
                         .id_salt(("inspector_tooltip", w.id)),
+                );
+                ui.label("Tooltip while disabled (optional)");
+                ui.add(
+                    egui::TextEdit::singleline(&mut w.props.disabled_tooltip)
+                        .id_salt(("inspector_disabled_tooltip", w.id)),
                 );
 
                 ui.add_space(6.0);
@@ -1914,6 +1981,124 @@ impl RadBuilderApp {
                 comments: self.codegen_comments,
             },
         )
+    }
+}
+
+/// The kinds whose text the text styling props (colour, size, weak, strong, italics) apply to.
+const fn uses_text_style(kind: WidgetKind) -> bool {
+    matches!(
+        kind,
+        WidgetKind::Label
+            | WidgetKind::Heading
+            | WidgetKind::Small
+            | WidgetKind::Monospace
+            | WidgetKind::Button
+            | WidgetKind::ImageTextButton
+            | WidgetKind::Checkbox
+            | WidgetKind::SelectableLabel
+            | WidgetKind::Link
+            | WidgetKind::CollapsingHeader
+            | WidgetKind::Group
+    )
+}
+
+/// An optional value edited with a checkbox that turns it on (starting at `default`) and `edit`
+/// for the value while it is on.
+fn optional_ui<T: Copy>(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut Option<T>,
+    default: T,
+    edit: impl FnOnce(&mut egui::Ui, &mut T),
+) {
+    ui.horizontal(|ui| {
+        let mut on = value.is_some();
+        if ui.checkbox(&mut on, label).changed() {
+            *value = on.then_some(default);
+        }
+        if let Some(v) = value {
+            edit(ui, v);
+        }
+    });
+}
+
+/// The text styling props of the text kinds.
+fn text_style_ui(ui: &mut egui::Ui, w: &mut Widget) {
+    if !uses_text_style(w.kind) {
+        return;
+    }
+    let p = &mut w.props;
+    ui.add_space(4.0);
+    ui.label("Text style");
+    optional_ui(
+        ui,
+        "color",
+        &mut p.text_color,
+        [255, 255, 255, 255],
+        |ui, c| {
+            let mut color = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+            egui::color_picker::color_edit_button_srgba(
+                ui,
+                &mut color,
+                egui::color_picker::Alpha::OnlyBlend,
+            );
+            *c = [color.r(), color.g(), color.b(), color.a()];
+        },
+    );
+    optional_ui(ui, "size", &mut p.text_size, 14.0, |ui, size| {
+        ui.add(egui::DragValue::new(size).range(1.0..=200.0).speed(0.25));
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut p.weak, "weak");
+        ui.checkbox(&mut p.strong, "strong");
+        ui.checkbox(&mut p.italics, "italics");
+    });
+}
+
+/// The number format props of the Slider and the DragValue.
+fn number_format_ui(ui: &mut egui::Ui, w: &mut Widget) {
+    let is_slider = w.kind == WidgetKind::Slider;
+    if !is_slider && w.kind != WidgetKind::DragValue {
+        return;
+    }
+    let p = &mut w.props;
+    ui.add_space(4.0);
+    ui.label("Number format");
+    ui.horizontal(|ui| {
+        ui.label("prefix");
+        ui.add(
+            egui::TextEdit::singleline(&mut p.prefix)
+                .id_salt(("inspector_prefix", w.id))
+                .desired_width(60.0),
+        );
+        ui.label("suffix");
+        ui.add(
+            egui::TextEdit::singleline(&mut p.suffix)
+                .id_salt(("inspector_suffix", w.id))
+                .desired_width(60.0),
+        );
+    });
+    optional_ui(ui, "decimals", &mut p.decimals, 2, |ui, decimals| {
+        ui.add(egui::DragValue::new(decimals).range(0..=15));
+    });
+    if is_slider {
+        optional_ui(ui, "step", &mut p.step, 1.0, |ui, step| {
+            ui.add(
+                egui::DragValue::new(step)
+                    .range(0.000_001..=1_000_000.0)
+                    .speed(0.01),
+            );
+        });
+        ui.checkbox(&mut p.logarithmic, "logarithmic");
+    } else {
+        ui.horizontal(|ui| {
+            ui.label("drag speed");
+            ui.add(
+                egui::DragValue::new(&mut p.speed)
+                    .range(0.000_001..=1_000_000.0)
+                    .speed(0.01),
+            );
+        });
     }
 }
 

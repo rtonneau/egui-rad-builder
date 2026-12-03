@@ -331,35 +331,73 @@ impl WidgetKind {
     pub const fn description(&self) -> &'static str {
         match self {
             WidgetKind::MenuButton => "Drop-down menu button.",
-            WidgetKind::Label => "Plain text label.",
-            WidgetKind::Heading => "Large heading text.",
-            WidgetKind::Small => "Small secondary text.",
-            WidgetKind::Monospace => "Monospace text.",
-            WidgetKind::Button => "Clickable button.",
-            WidgetKind::ImageTextButton => "Button with an icon and text.",
-            WidgetKind::Checkbox => "Checkbox with a label.",
-            WidgetKind::TextEdit => "Single-line text input.",
-            WidgetKind::TextArea => "Multi-line text input.",
-            WidgetKind::Slider => "Numeric slider.",
+            WidgetKind::Label => {
+                "Plain text label. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::Heading => {
+                "Large heading text. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::Small => {
+                "Small secondary text. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::Monospace => {
+                "Monospace text. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::Button => {
+                "Clickable button. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::ImageTextButton => {
+                "Button with an icon and text. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::Checkbox => {
+                "Checkbox with a label. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::TextEdit => {
+                "Single-line text input. `text` is the initial value, `hint` the placeholder."
+            }
+            WidgetKind::TextArea => {
+                "Multi-line text input. `text` is the initial value, `hint` the placeholder."
+            }
+            WidgetKind::Slider => {
+                "Numeric slider. Uses the number format props prefix, suffix, decimals, step and logarithmic."
+            }
             WidgetKind::ProgressBar => "Progress bar.",
             WidgetKind::RadioGroup => "Group of radio buttons.",
-            WidgetKind::Link => "Clickable link-style label.",
+            WidgetKind::Link => {
+                "Clickable link-style label. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
             WidgetKind::Hyperlink => "Hyperlink to a URL.",
-            WidgetKind::SelectableLabel => "Label that can be toggled selected.",
+            WidgetKind::SelectableLabel => {
+                "Label that can be toggled selected. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
             WidgetKind::ComboBox => "Drop-down selection box.",
-            WidgetKind::Separator => "Horizontal separator line.",
-            WidgetKind::CollapsingHeader => "Collapsible section header.",
+            WidgetKind::Separator => {
+                "Separator line: horizontal, or vertical when the widget is taller than wide."
+            }
+            WidgetKind::CollapsingHeader => {
+                "Collapsible section header. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
             WidgetKind::DatePicker => "Date picker button.",
-            WidgetKind::AngleSelector => "Angle selection control.",
-            WidgetKind::Password => "Password text input.",
+            WidgetKind::AngleSelector => {
+                "Angle selection control: a slider in degrees that always shows the degree sign."
+            }
+            WidgetKind::Password => {
+                "Password text input. `text` is the initial value, `hint` the placeholder."
+            }
             WidgetKind::Tree => "Tree of nested labels.",
-            WidgetKind::DragValue => "Compact draggable numeric input.",
-            WidgetKind::Spinner => "Loading spinner.",
+            WidgetKind::DragValue => {
+                "Compact draggable numeric input; `text` is the label on its left. Uses the number format props prefix, suffix, decimals and speed."
+            }
+            WidgetKind::Spinner => {
+                "Loading spinner; `text`, when not empty, is a label shown beside it."
+            }
             WidgetKind::ColorPicker => "RGBA color picker.",
             WidgetKind::Code => "Monospace code editor.",
             WidgetKind::Image => "Image placeholder with a URI.",
             WidgetKind::Placeholder => "Colored rectangle for layout mockups.",
-            WidgetKind::Group => "Bordered container with a title.",
+            WidgetKind::Group => {
+                "Bordered container with a title. Uses (on the title) the text style props text_color, text_size, weak, strong and italics."
+            }
             WidgetKind::ScrollBox => "Scrollable content area.",
             WidgetKind::TabBar => "Tab selection bar.",
             WidgetKind::Columns => "Multi-column layout container.",
@@ -722,6 +760,71 @@ pub struct WidgetProps {
     pub text_size: Option<f32>,
 }
 
+impl WidgetProps {
+    /// `text` as an `egui::RichText` styled by `text_color`, `text_size`, `weak`, `strong` and
+    /// `italics`; unset props leave it plain. Used by the canvas for the text kinds.
+    pub fn rich_text(&self, text: impl Into<String>) -> egui::RichText {
+        let mut rich = egui::RichText::new(text);
+        if let Some([r, g, b, a]) = self.text_color {
+            rich = rich.color(egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+        }
+        if let Some(size) = self
+            .text_size
+            .filter(|size| size.is_finite() && *size > 0.0)
+        {
+            rich = rich.size(size);
+        }
+        if self.weak {
+            rich = rich.weak();
+        }
+        if self.strong {
+            rich = rich.strong();
+        }
+        if self.italics {
+            rich = rich.italics();
+        }
+        rich
+    }
+
+    /// Gives a slider the number format of the props: `prefix`, `suffix`, `decimals`, `step` and
+    /// `logarithmic`.
+    pub fn format_slider<'a>(&self, slider: egui::Slider<'a>) -> egui::Slider<'a> {
+        let mut slider = slider.logarithmic(self.logarithmic);
+        if !self.prefix.is_empty() {
+            slider = slider.prefix(&self.prefix);
+        }
+        if !self.suffix.is_empty() {
+            slider = slider.suffix(&self.suffix);
+        }
+        if let Some(decimals) = self.decimals {
+            slider = slider.fixed_decimals(decimals);
+        }
+        if let Some(step) = self.step.filter(|step| step.is_finite() && *step > 0.0) {
+            slider = slider.step_by(step);
+        }
+        slider
+    }
+
+    /// Gives a drag value the number format of the props: `prefix`, `suffix`, `decimals` and
+    /// `speed`.
+    pub fn format_drag_value<'a>(&self, drag: egui::DragValue<'a>) -> egui::DragValue<'a> {
+        let mut drag = drag;
+        if !self.prefix.is_empty() {
+            drag = drag.prefix(&self.prefix);
+        }
+        if !self.suffix.is_empty() {
+            drag = drag.suffix(&self.suffix);
+        }
+        if let Some(decimals) = self.decimals {
+            drag = drag.fixed_decimals(decimals);
+        }
+        if self.speed.is_finite() && self.speed > 0.0 {
+            drag = drag.speed(self.speed);
+        }
+        drag
+    }
+}
+
 impl Default for WidgetProps {
     fn default() -> Self {
         Self {
@@ -866,6 +969,64 @@ mod tests {
         assert!(props.min <= props.max);
         assert_eq!(props.columns, 2);
         assert!(props.enabled);
+    }
+
+    #[test]
+    fn rich_text_applies_only_the_set_styles() {
+        let plain = WidgetProps::default().rich_text("x");
+        assert_eq!(plain, egui::RichText::new("x"));
+
+        let props = WidgetProps {
+            text_color: Some([1, 2, 3, 4]),
+            text_size: Some(20.0),
+            weak: true,
+            strong: true,
+            italics: true,
+            ..WidgetProps::default()
+        };
+        let expected = egui::RichText::new("x")
+            .color(egui::Color32::from_rgba_unmultiplied(1, 2, 3, 4))
+            .size(20.0)
+            .weak()
+            .strong()
+            .italics();
+        assert_eq!(props.rich_text("x"), expected);
+        // A size that is not positive and finite is ignored.
+        let bad = WidgetProps {
+            text_size: Some(f32::NAN),
+            ..WidgetProps::default()
+        };
+        assert_eq!(bad.rich_text("x"), egui::RichText::new("x"));
+    }
+
+    #[test]
+    fn kind_descriptions_say_which_props_they_use() {
+        for kind in [
+            WidgetKind::Label,
+            WidgetKind::Heading,
+            WidgetKind::Small,
+            WidgetKind::Monospace,
+            WidgetKind::Button,
+            WidgetKind::ImageTextButton,
+            WidgetKind::Checkbox,
+            WidgetKind::SelectableLabel,
+            WidgetKind::Link,
+            WidgetKind::CollapsingHeader,
+            WidgetKind::Group,
+        ] {
+            assert!(kind.description().contains("text_color"), "{kind:?}");
+        }
+        for (kind, props) in [
+            (WidgetKind::Slider, "logarithmic"),
+            (WidgetKind::DragValue, "speed"),
+            (WidgetKind::TextEdit, "hint"),
+            (WidgetKind::TextArea, "hint"),
+            (WidgetKind::Password, "hint"),
+            (WidgetKind::Spinner, "label"),
+            (WidgetKind::Separator, "vertical"),
+        ] {
+            assert!(kind.description().contains(props), "{kind:?}");
+        }
     }
 
     #[test]

@@ -26,7 +26,7 @@
 use crate::{
     app::CodeGenFormat,
     project::Project,
-    widget::{DockArea, Widget, WidgetKind, escape},
+    widget::{DockArea, Widget, WidgetKind, WidgetProps, escape},
 };
 
 /// Options controlling generated output.
@@ -287,6 +287,68 @@ fn optional_call(name: &str, value: &str) -> String {
     }
 }
 
+/// `.on_hover_text(..)` and `.on_disabled_hover_text(..)` for the tooltips of `p`, each left out
+/// when empty. egui shows the first while the response is enabled and the second while it is
+/// disabled.
+fn tooltip_calls(p: &WidgetProps) -> String {
+    format!(
+        "{}{}",
+        optional_call("on_hover_text", &p.tooltip),
+        optional_call("on_disabled_hover_text", &p.disabled_tooltip)
+    )
+}
+
+/// A float as a Rust literal (`13.0`, never `13`), or `None` when it is not finite and positive
+/// (the props that use it, text size, step and speed, ignore other values).
+fn float_lit<T: Copy + Into<f64> + std::fmt::Debug>(value: T) -> Option<String> {
+    let number: f64 = value.into();
+    (number.is_finite() && number > 0.0).then(|| format!("{value:?}"))
+}
+
+/// The text value of a text kind: `text`, a Rust expression for a string, as it is when `p`
+/// styles no text. Otherwise an `egui::RichText` made of `text`, the kind's own `base` style
+/// (`.heading()`, ...) and the styling props: `text_color`, `text_size`, `weak`, `strong`,
+/// `italics`.
+fn rich_text(p: &WidgetProps, text: &str, base: &str) -> String {
+    let mut styled = base.to_owned();
+    if let Some([r, g, b, a]) = p.text_color {
+        styled.push_str(&format!(
+            ".color(egui::Color32::from_rgba_unmultiplied({r}, {g}, {b}, {a}))"
+        ));
+    }
+    if let Some(size) = p.text_size.and_then(float_lit) {
+        styled.push_str(&format!(".size({size})"));
+    }
+    for (on, method) in [
+        (p.weak, "weak"),
+        (p.strong, "strong"),
+        (p.italics, "italics"),
+    ] {
+        if on {
+            styled.push_str(&format!(".{method}()"));
+        }
+    }
+    if styled.is_empty() {
+        text.to_owned()
+    } else {
+        format!("egui::RichText::new({text}){styled}")
+    }
+}
+
+/// The calls that give a Slider or a DragValue its number format: `prefix`, `suffix` and the
+/// fixed number of `decimals`.
+fn number_format(p: &WidgetProps) -> String {
+    let decimals = p
+        .decimals
+        .map(|decimals| format!(".fixed_decimals({decimals})"))
+        .unwrap_or_default();
+    format!(
+        "{}{}{decimals}",
+        optional_call("prefix", &p.prefix),
+        optional_call("suffix", &p.suffix)
+    )
+}
+
 /// `vec!["a".to_string(), ..]` of the entries of a list widget (one placeholder entry if empty).
 fn items_vec(items: &[String]) -> String {
     let entries = if items.is_empty() {
@@ -349,7 +411,7 @@ fn decorate_widget(w: &Widget, body: &WidgetBody) -> String {
         }
         (false, false) => format!("ui.add_enabled(false, {widget})"),
     };
-    call.push_str(&optional_call("on_hover_text", &w.props.tooltip));
+    call.push_str(&tooltip_calls(&w.props));
     match &body.on_click {
         Some(on_click) => format!("if {call}.clicked() {{ {on_click} }}"),
         None => format!("{call};"),
@@ -624,7 +686,14 @@ impl Generator<'_> {
             w.size.y,
             w.id,
         );
-        let tooltip = optional_call("on_hover_text", &w.props.tooltip);
+        // The response of a window is never disabled (only its contents are), so its tooltip is
+        // the disabled one while the window is disabled, when there is one.
+        let shown = if !w.props.enabled && !w.props.disabled_tooltip.is_empty() {
+            &w.props.disabled_tooltip
+        } else {
+            &w.props.tooltip
+        };
+        let tooltip = optional_call("on_hover_text", shown);
         if tooltip.is_empty() {
             format!("{show};")
         } else {
@@ -638,46 +707,50 @@ impl Generator<'_> {
         let id = w.id;
         let text = lit(&p.text);
         let (width, height) = (w.size.x, w.size.y);
-        // `.on_hover_text(..)` for the kinds whose body attaches the tooltip itself (blocks).
-        let tip = optional_call("on_hover_text", &p.tooltip);
+        // `.on_hover_text(..)` and `.on_disabled_hover_text(..)` for the kinds whose body attaches
+        // the tooltip itself (blocks).
+        let tip = tooltip_calls(p);
+        // The text of a text kind: a plain string, or a `RichText` when the props style it.
+        let styled = |base: &str| rich_text(p, &format!("\"{text}\""), base);
         match w.kind {
             WidgetKind::Label => Body::Widget(
-                WidgetBody::new(format!("egui::Label::new(\"{text}\")"))
-                    .shorthand(format!("ui.label(\"{text}\")")),
+                WidgetBody::new(format!("egui::Label::new({})", styled("")))
+                    .shorthand(format!("ui.label({})", styled(""))),
             ),
             WidgetKind::Small => Body::Widget(
-                WidgetBody::new(format!(
-                    "egui::Label::new(egui::RichText::new(\"{text}\").small())"
-                ))
-                .shorthand(format!("ui.small(\"{text}\")")),
+                WidgetBody::new(format!("egui::Label::new({})", styled(".small()")))
+                    .shorthand(format!("ui.small({})", styled(""))),
             ),
             WidgetKind::Monospace => Body::Widget(
-                WidgetBody::new(format!(
-                    "egui::Label::new(egui::RichText::new(\"{text}\").monospace())"
-                ))
-                .shorthand(format!("ui.monospace(\"{text}\")")),
+                WidgetBody::new(format!("egui::Label::new({})", styled(".monospace()")))
+                    .shorthand(format!("ui.monospace({})", styled(""))),
             ),
             WidgetKind::Heading => Body::Widget(
-                WidgetBody::new(format!(
-                    "egui::Label::new(egui::RichText::new(\"{text}\").heading())"
-                ))
-                .shorthand(format!("ui.heading(\"{text}\")")),
+                WidgetBody::new(format!("egui::Label::new({})", styled(".heading()")))
+                    .shorthand(format!("ui.heading({})", styled(""))),
             ),
-            WidgetKind::Button => Body::Widget(
-                WidgetBody::new(format!("egui::Button::new(\"{text}\")")).sized(),
-            ),
-            WidgetKind::ImageTextButton => Body::Widget(
-                WidgetBody::new(format!(
-                    "egui::Button::new(format!(\"{{}}  {{}}\", \"{}\", \"{text}\"))",
-                    lit(&p.icon)
-                ))
-                .sized(),
-            ),
+            WidgetKind::Button => {
+                Body::Widget(WidgetBody::new(format!("egui::Button::new({})", styled(""))).sized())
+            }
+            WidgetKind::ImageTextButton => {
+                let label = format!("format!(\"{{}}  {{}}\", \"{}\", \"{text}\")", lit(&p.icon));
+                Body::Widget(
+                    WidgetBody::new(format!(
+                        "egui::Button::new({})",
+                        rich_text(p, &label, "")
+                    ))
+                    .sized(),
+                )
+            }
             WidgetKind::Checkbox => Body::Widget(
                 WidgetBody::new(format!(
-                    "egui::Checkbox::new(&mut state.checked_{id}, \"{text}\")"
+                    "egui::Checkbox::new(&mut state.checked_{id}, {})",
+                    styled("")
                 ))
-                .shorthand(format!("ui.checkbox(&mut state.checked_{id}, \"{text}\")")),
+                .shorthand(format!(
+                    "ui.checkbox(&mut state.checked_{id}, {})",
+                    styled("")
+                )),
             ),
             WidgetKind::TextEdit => Body::Widget(
                 WidgetBody::new(format!(
@@ -702,8 +775,15 @@ impl Generator<'_> {
             ),
             WidgetKind::Slider => Body::Widget(
                 WidgetBody::new(format!(
-                    "egui::Slider::new(&mut state.value_{id}, {:.3}..={:.3}).text(\"{text}\")",
-                    p.min, p.max
+                    "egui::Slider::new(&mut state.value_{id}, {:.3}..={:.3}){}{}{}.text(\"{text}\")",
+                    p.min,
+                    p.max,
+                    if p.logarithmic { ".logarithmic(true)" } else { "" },
+                    p.step
+                        .and_then(float_lit)
+                        .map(|step| format!(".step_by({step})"))
+                        .unwrap_or_default(),
+                    number_format(p),
                 ))
                 .sized(),
             ),
@@ -720,9 +800,10 @@ impl Generator<'_> {
                 ))
                 .sized(),
             ),
-            WidgetKind::Link => {
-                Body::Widget(WidgetBody::new(format!("egui::Link::new(\"{text}\")")))
-            }
+            WidgetKind::Link => Body::Widget(WidgetBody::new(format!(
+                "egui::Link::new({})",
+                styled("")
+            ))),
             WidgetKind::Hyperlink => {
                 let url = lit(&p.url);
                 Body::Widget(
@@ -734,17 +815,27 @@ impl Generator<'_> {
             }
             WidgetKind::SelectableLabel => Body::Widget(
                 WidgetBody::new(format!(
-                    "egui::Button::selectable(state.sel_{id}, \"{text}\")"
+                    "egui::Button::selectable(state.sel_{id}, {})",
+                    styled("")
                 ))
                 .on_click(format!("state.sel_{id} = !state.sel_{id};")),
             ),
+            // An absolutely placed separator is a vertical line when its rect is taller than wide;
+            // otherwise the layout decides, which is a horizontal line in the placed rect.
+            WidgetKind::Separator if height > width => {
+                Body::Widget(WidgetBody::new("egui::Separator::default().vertical()".to_owned()))
+            }
             WidgetKind::Separator => Body::Widget(
                 WidgetBody::new("egui::Separator::default()".to_owned())
                     .shorthand("ui.separator()".to_owned()),
             ),
-            WidgetKind::Spinner => {
+            WidgetKind::Spinner if p.text.is_empty() => {
                 Body::Widget(WidgetBody::new("egui::Spinner::new()".to_owned()))
             }
+            // The tooltip goes on the spinner, not on the label beside it.
+            WidgetKind::Spinner => Body::Block(format!(
+                "ui.horizontal(|ui| {{ ui.add(egui::Spinner::new()){tip}; ui.label(\"{text}\"); }});"
+            )),
             WidgetKind::Image => Body::Widget(WidgetBody::new(format!(
                 "egui::Image::new(\"{}\").fit_to_exact_size(egui::vec2({width:.1},{height:.1}))",
                 lit(&p.url)
@@ -754,8 +845,12 @@ impl Generator<'_> {
                     "egui::DragValue::new(&mut state.drag_{id}).range({:.3}..={:.3}){}{}",
                     p.min,
                     p.max,
-                    optional_call("prefix", &p.prefix),
-                    optional_call("suffix", &p.suffix),
+                    // egui's default speed is 1.0.
+                    match float_lit(p.speed) {
+                        Some(speed) if p.speed != 1.0 && p.speed > 0.0 => format!(".speed({speed})"),
+                        _ => String::new(),
+                    },
+                    number_format(p),
                 );
                 if p.text.is_empty() {
                     Body::Widget(WidgetBody::new(drag))
@@ -794,7 +889,8 @@ egui::ComboBox::from_id_salt({id})
                 button = response_tooltip("response", &tip),
             )),
             WidgetKind::CollapsingHeader => Body::Block(format!(
-                "egui::CollapsingHeader::new(\"{text}\").id_salt((\"collapsing_header\", {id})).default_open(state.open_{id}).show(ui, |ui| {{ ui.label(\"… place your inner content here …\"); }}){header};",
+                "egui::CollapsingHeader::new({title}).id_salt((\"collapsing_header\", {id})).default_open(state.open_{id}).show(ui, |ui| {{ ui.label(\"… place your inner content here …\"); }}){header};",
+                title = styled(""),
                 header = response_tooltip("header_response", &tip),
             )),
             WidgetKind::DatePicker => Body::Block(format!(
@@ -832,7 +928,7 @@ egui::ComboBox::from_id_salt({id})
                 let title = if p.text.is_empty() {
                     String::new()
                 } else {
-                    format!("ui.strong(\"{text}\"); ui.separator(); ")
+                    format!("ui.strong({}); ui.separator(); ", styled(""))
                 };
                 let layout = if p.horizontal {
                     "horizontal"
@@ -969,12 +1065,49 @@ mod tests {
             }
             if i % 5 == 1 {
                 props.enabled = false;
+                props.disabled_tooltip = format!("Off {id}");
+            }
+            let mut size = k.default_size();
+            match k {
+                // Text styling, one prop combination per kind.
+                WidgetKind::Label => {
+                    props.text_color = Some([200, 30, 30, 255]);
+                    props.italics = true;
+                }
+                WidgetKind::Heading => {
+                    props.strong = true;
+                    props.text_size = Some(28.0);
+                }
+                WidgetKind::Small => props.weak = true,
+                WidgetKind::Button => props.text_color = Some([0, 128, 0, 200]),
+                WidgetKind::Checkbox => props.weak = true,
+                WidgetKind::CollapsingHeader => props.italics = true,
+                WidgetKind::Group => props.text_size = Some(18.5),
+                // Number formats.
+                WidgetKind::Slider => {
+                    props.logarithmic = true;
+                    props.min = 0.1;
+                    props.max = 1000.0;
+                    props.decimals = Some(1);
+                    props.step = Some(0.5);
+                    props.prefix = "~".into();
+                    props.suffix = " ms".into();
+                }
+                WidgetKind::DragValue => {
+                    props.speed = 0.25;
+                    props.decimals = Some(2);
+                    props.prefix = "x".into();
+                    props.suffix = " mm".into();
+                }
+                WidgetKind::Spinner => props.text = "Loading".into(),
+                WidgetKind::Separator => size = egui::vec2(8.0, 120.0),
+                _ => {}
             }
             project.widgets.push(Widget {
                 id,
                 kind: *k,
                 pos: pos2(10.0 + i as f32, 20.0),
-                size: k.default_size(),
+                size,
                 z: id.as_z(),
                 area: areas[i % 6],
                 props,
@@ -1387,6 +1520,227 @@ mod tests {
         assert!(
             !plain.contains(".prefix(") && !plain.contains(".suffix("),
             "{plain}"
+        );
+    }
+
+    #[test]
+    fn disabled_tooltip_generates_on_disabled_hover_text() {
+        let both = |w: &mut Widget| {
+            w.props.enabled = false;
+            w.props.tooltip = "on".into();
+            w.props.disabled_tooltip = "off \"x\"".into();
+        };
+        // A widget value: both calls on the response of `add`.
+        let button = single_file(&project_with(WidgetKind::Button, both));
+        assert!(
+            button.contains(").on_hover_text(\"on\").on_disabled_hover_text(\"off \\\"x\\\"\");"),
+            "{button}"
+        );
+        // A shorthand and a clickable widget keep their shape.
+        let label = single_file(&project_with(WidgetKind::Label, |w| {
+            w.props.disabled_tooltip = "off".into();
+        }));
+        assert!(
+            label.contains("ui.label(\"Label\").on_disabled_hover_text(\"off\");"),
+            "{label}"
+        );
+        let selectable = single_file(&project_with(WidgetKind::SelectableLabel, both));
+        assert!(
+            selectable.contains(
+                ").on_hover_text(\"on\").on_disabled_hover_text(\"off \\\"x\\\"\").clicked()"
+            ),
+            "{selectable}"
+        );
+        // A block: on the control, inside the disabled scope.
+        let combo = single_file(&project_with(WidgetKind::ComboBox, both));
+        assert!(
+            combo.contains("}).response.on_hover_text(\"on\").on_disabled_hover_text(\"off"),
+            "{combo}"
+        );
+        let open = combo
+            .find("ui.add_enabled_ui(false")
+            .expect("disabled scope");
+        assert!(
+            open < combo.find("on_disabled_hover_text").unwrap(),
+            "{combo}"
+        );
+        // A window's response is never disabled: its disabled tooltip replaces the tooltip.
+        let window = single_file(&project_with(WidgetKind::Window, both));
+        assert!(
+            window.contains("window.response.on_hover_text(\"off"),
+            "{window}"
+        );
+        assert!(!window.contains("on_disabled_hover_text"), "{window}");
+        // Nothing set, nothing generated.
+        let plain = single_file(&project_with(WidgetKind::Button, |_| {}));
+        assert!(!plain.contains("on_disabled_hover_text"), "{plain}");
+    }
+
+    #[test]
+    fn text_kinds_use_rich_text_only_when_styled() {
+        let styled = |w: &mut Widget| {
+            w.props.text_color = Some([1, 2, 3, 4]);
+            w.props.text_size = Some(13.0);
+            w.props.weak = true;
+            w.props.strong = true;
+            w.props.italics = true;
+        };
+        let rich = "egui::RichText::new(\"TEXT\").color(egui::Color32::from_rgba_unmultiplied(1, 2, 3, 4)).size(13.0).weak().strong().italics()";
+        // (kind, the text the kind shows, the code that must be in the output)
+        let cases = [
+            (WidgetKind::Label, "Label", "ui.label(RICH)"),
+            (WidgetKind::Heading, "Heading", "ui.heading(RICH)"),
+            (WidgetKind::Small, "Small text", "ui.small(RICH)"),
+            (WidgetKind::Monospace, "code_value", "ui.monospace(RICH)"),
+            (WidgetKind::Button, "Button", "egui::Button::new(RICH)"),
+            (
+                WidgetKind::Checkbox,
+                "Checkbox",
+                "ui.checkbox(&mut state.checked_7, RICH)",
+            ),
+            (
+                WidgetKind::SelectableLabel,
+                "Selectable",
+                "egui::Button::selectable(state.sel_7, RICH)",
+            ),
+            (WidgetKind::Link, "Link text", "egui::Link::new(RICH)"),
+            (
+                WidgetKind::CollapsingHeader,
+                "Section",
+                "egui::CollapsingHeader::new(RICH)",
+            ),
+            (WidgetKind::Group, "Group", "ui.strong(RICH)"),
+        ];
+        for (kind, text, expected) in cases {
+            let rich = rich.replace("TEXT", text);
+            let code = single_file(&project_with(kind, styled));
+            assert!(
+                code.contains(&expected.replace("RICH", &rich)),
+                "{kind:?}\n{code}"
+            );
+            // Unset, the text stays a plain string (or the kind's own style).
+            let plain = single_file(&project_with(kind, |_| {}));
+            assert!(
+                !plain.contains(".weak()")
+                    && !plain.contains(".italics()")
+                    && !plain.contains(".color(egui")
+                    && !plain.contains(".size(13.0)")
+                    && !plain.contains(".strong().")
+                    && !plain.contains("RichText::new(\"Label"),
+                "{kind:?}\n{plain}"
+            );
+        }
+        // Where the kind has no shorthand to apply its own style (a disabled widget), the style
+        // comes first in the `RichText`.
+        let heading = single_file(&project_with(WidgetKind::Heading, |w| {
+            styled(w);
+            w.props.enabled = false;
+        }));
+        assert!(
+            heading.contains("egui::Label::new(egui::RichText::new(\"Heading\").heading().color("),
+            "{heading}"
+        );
+        let image_button = single_file(&project_with(WidgetKind::ImageTextButton, |w| {
+            w.props.italics = true;
+        }));
+        assert!(
+            image_button.contains("egui::Button::new(egui::RichText::new(format!(\"{}  {}\", "),
+            "{image_button}"
+        );
+        // Only the listed kinds are styled.
+        let hyperlink = single_file(&project_with(WidgetKind::Hyperlink, styled));
+        assert!(!hyperlink.contains("RichText"), "{hyperlink}");
+    }
+
+    #[test]
+    fn slider_and_drag_value_use_number_formats() {
+        let slider = single_file(&project_with(WidgetKind::Slider, |w| {
+            w.props.logarithmic = true;
+            w.props.decimals = Some(1);
+            w.props.step = Some(0.5);
+            w.props.prefix = "~".into();
+            w.props.suffix = " ms".into();
+        }));
+        assert!(
+            slider.contains("egui::Slider::new(&mut state.value_7, 0.000..=100.000).logarithmic(true).step_by(0.5).prefix(\"~\").suffix(\" ms\").fixed_decimals(1).text(\"Value\")"),
+            "{slider}"
+        );
+        // A whole step is still a float literal.
+        let whole = single_file(&project_with(WidgetKind::Slider, |w| {
+            w.props.step = Some(5.0)
+        }));
+        assert!(whole.contains(".step_by(5.0)"), "{whole}");
+        let plain = single_file(&project_with(WidgetKind::Slider, |_| {}));
+        for call in [
+            "logarithmic",
+            "step_by",
+            "prefix",
+            "suffix",
+            "fixed_decimals",
+        ] {
+            assert!(!plain.contains(call), "{call}\n{plain}");
+        }
+
+        let drag = single_file(&project_with(WidgetKind::DragValue, |w| {
+            w.props.speed = 0.25;
+            w.props.decimals = Some(0);
+            w.props.suffix = " mm".into();
+        }));
+        assert!(
+            drag.contains(".range(0.000..=100.000).speed(0.25).suffix(\" mm\").fixed_decimals(0)"),
+            "{drag}"
+        );
+        // The default speed and the Slider-only props are left out.
+        let default_speed = single_file(&project_with(WidgetKind::DragValue, |w| {
+            w.props.logarithmic = true;
+            w.props.step = Some(2.0);
+        }));
+        for call in ["speed", "logarithmic", "step_by", "fixed_decimals"] {
+            assert!(!default_speed.contains(call), "{call}\n{default_speed}");
+        }
+
+        // The angle selector keeps its degree suffix and the Slider-only props stay out.
+        let angle = single_file(&project_with(WidgetKind::AngleSelector, |w| {
+            w.props.suffix = "ignored".into();
+            w.props.logarithmic = true;
+        }));
+        assert!(
+            angle.contains(".suffix(\"°\").text(\"Angle (deg)\")"),
+            "{angle}"
+        );
+        assert!(
+            !angle.contains("ignored") && !angle.contains("logarithmic"),
+            "{angle}"
+        );
+    }
+
+    #[test]
+    fn separator_orientation_and_spinner_label() {
+        let tall = single_file(&project_with(WidgetKind::Separator, |w| {
+            w.size = egui::vec2(8.0, 120.0);
+        }));
+        assert!(
+            tall.contains("ui.add(egui::Separator::default().vertical());"),
+            "{tall}"
+        );
+        for size in [egui::vec2(220.0, 8.0), egui::vec2(20.0, 20.0)] {
+            let flat = single_file(&project_with(WidgetKind::Separator, |w| w.size = size));
+            assert!(flat.contains("ui.separator();"), "{flat}");
+            assert!(!flat.contains("vertical"), "{flat}");
+        }
+
+        let plain = single_file(&project_with(WidgetKind::Spinner, |_| {}));
+        assert!(plain.contains("ui.add(egui::Spinner::new());"), "{plain}");
+        assert!(!plain.contains("horizontal"), "{plain}");
+        let labelled = single_file(&project_with(WidgetKind::Spinner, |w| {
+            w.props.text = "Loading".into();
+            w.props.tooltip = "tip".into();
+        }));
+        assert!(
+            labelled.contains(
+                "ui.horizontal(|ui| { ui.add(egui::Spinner::new()).on_hover_text(\"tip\"); ui.label(\"Loading\"); });"
+            ),
+            "{labelled}"
         );
     }
 

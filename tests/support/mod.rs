@@ -40,6 +40,9 @@ enum Text {
     /// An empty `text` (a DragValue without label, a Group without title, an empty value) and
     /// a hint on every text input, including the TextArea.
     EmptyWithHint,
+    /// Every styling and number-format prop set, a Spinner with a label and a vertical
+    /// Separator; the disabled tooltip is set too.
+    Styled,
 }
 
 /// How a widget of the every-kind fixture is decorated.
@@ -50,7 +53,7 @@ struct Variant {
     text: Text,
 }
 
-const VARIANTS: [Variant; 6] = [
+const VARIANTS: [Variant; 8] = [
     Variant {
         enabled: true,
         tooltip: false,
@@ -81,15 +84,26 @@ const VARIANTS: [Variant; 6] = [
         tooltip: false,
         text: Text::EmptyWithHint,
     },
+    Variant {
+        enabled: true,
+        tooltip: true,
+        text: Text::Styled,
+    },
+    Variant {
+        enabled: false,
+        tooltip: true,
+        text: Text::Styled,
+    },
 ];
 
 /// Text that has to be escaped to stay a one-line Rust string literal.
 const TRICKY: &str = "Say \"hi\" \\ {braces} caf\u{e9}\nnext\ttab";
 
-/// Six widgets of every kind, one per variant above: plain, with a tooltip, disabled, disabled
-/// with a tooltip and awkward text, and two with an empty `text` and a hint (one enabled with a
-/// tooltip, one disabled). The widgets spread over every dock area, and all four panels are
-/// enabled.
+/// Eight widgets of every kind, one per variant above: plain, with a tooltip, disabled, disabled
+/// with a tooltip and awkward text, two with an empty `text` and a hint (one enabled with a
+/// tooltip, one disabled) and two with every styling and number-format prop set (one enabled, one
+/// disabled, both with both tooltips). The widgets spread over every dock area, and all four
+/// panels are enabled.
 pub fn every_kind_project() -> Project {
     let mut project = Project::default();
     let mut next_id = 1u64;
@@ -128,6 +142,32 @@ pub fn every_kind_project() -> Project {
                     props.text.clear();
                     props.hint = "A hint".to_owned();
                 }
+                Text::Styled => {
+                    props.disabled_tooltip = format!("Disabled tooltip of widget {id}");
+                    props.text_color = Some([200, 40, 40, 255]);
+                    props.weak = true;
+                    props.strong = true;
+                    props.italics = true;
+                    props.text_size = Some(17.5);
+                    props.prefix = "~".to_owned();
+                    props.suffix = " ms".to_owned();
+                    props.decimals = Some(1);
+                    props.step = Some(0.5);
+                    props.speed = 0.25;
+                    props.logarithmic = true;
+                    // A logarithmic slider needs a positive range.
+                    props.min = 0.1;
+                    props.max = 1000.0;
+                    props.value = 10.0;
+                    if *kind == WidgetKind::Spinner {
+                        props.text = "Loading".to_owned();
+                    }
+                }
+            }
+            let mut size = kind.default_size();
+            // A separator taller than wide is vertical.
+            if *kind == WidgetKind::Separator && variant.text == Text::Styled {
+                size = egui::vec2(size.y, size.x);
             }
             project.widgets.push(Widget {
                 id,
@@ -136,7 +176,7 @@ pub fn every_kind_project() -> Project {
                     10.0 + 20.0 * (next_id % 7) as f32,
                     20.0 * (next_id % 11) as f32,
                 ),
-                size: kind.default_size(),
+                size,
                 z: id.as_z(),
                 area: DockArea::all()[next_id as usize % DockArea::all().len()],
                 props,
