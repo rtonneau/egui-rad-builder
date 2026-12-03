@@ -80,6 +80,81 @@ egui_extras = { version = "0.33.0", features = ["chrono"] }
 
 The builder itself also depends on `rfd`, `serde`, `serde_json`, and `syntect` for file dialogs, project serialization, and highlighted code preview.
 
+## MCP Server
+
+The crate also builds `egui-rad-builder-mcp`, a [Model Context Protocol](https://modelcontextprotocol.io) server that lets an AI agent design egui interfaces without the desktop GUI. It speaks JSON-RPC over stdio, keeps named in-memory projects, and uses the same project model, layout operations, undo history and code generator as the app. A project saved by the server opens in the GUI and the other way round.
+
+The server is behind the `mcp` Cargo feature, which is on by default. Build only the GUI with `cargo build --no-default-features`.
+
+```shell
+cargo build --release --bin egui-rad-builder-mcp
+```
+
+The binary is `target/release/egui-rad-builder-mcp` (`.exe` on Windows). It reads requests on stdin and writes responses on stdout; nothing else is written to stdout. Closing stdin stops it.
+
+### Register it with an MCP client
+
+With Claude Code (use the absolute path of the binary):
+
+```shell
+claude mcp add egui-rad-builder -- /path/to/egui-rad-builder/target/release/egui-rad-builder-mcp
+```
+
+Or run it straight from the source tree:
+
+```shell
+claude mcp add egui-rad-builder -- cargo run --quiet --release --manifest-path /path/to/egui-rad-builder/Cargo.toml --bin egui-rad-builder-mcp
+```
+
+Any other client that supports stdio servers takes a configuration like this (the file name and top-level key depend on the client; `mcpServers` is the common form):
+
+```json
+{
+  "mcpServers": {
+    "egui-rad-builder": {
+      "command": "/path/to/egui-rad-builder/target/release/egui-rad-builder-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+On Windows, write the path with forward slashes or doubled backslashes, for example `C:/dev/egui-rad-builder/target/release/egui-rad-builder-mcp.exe`.
+
+### Tools
+
+A project is created (or loaded) under a name of your choice, and that name is the handle every other tool takes in its `project` argument. Each project has its own undo/redo history. Coordinates are canvas pixels with the origin at the top-left corner. Failures (unknown project, bad argument, I/O error) come back as tool errors, and a failed edit changes nothing.
+
+| Tool | What it does |
+| --- | --- |
+| `new_project` | Create an empty project under a name. |
+| `open_project` | Load a project JSON file (saved by the GUI or `save_project`) under a name. |
+| `save_project` | Write a project to a JSON file; without `path`, overwrite the file it was opened from or last saved to. |
+| `get_project` | Return the whole project as JSON (the format the GUI saves). |
+| `list_projects` | List open projects with widget count, file path and undo/redo availability. |
+| `close_project` | Close a project and discard unsaved changes and its history. |
+| `list_kinds` | List the widget kinds with category, default size and default properties. |
+| `add_widget` | Add a widget of a kind at `x`, `y` in a dock area (`Free`, `Top`, `Bottom`, `Left`, `Right`, `Center`). Returns the widget with its id. |
+| `update_widget` | Change a widget's position, size, z-order, dock area and/or properties in one undo step. |
+| `delete_widgets` | Delete widgets by id; all ids must exist. |
+| `duplicate_widgets` | Duplicate widgets by id; copies are offset by 20 pixels and get new ids. |
+| `align_widgets` | Align widgets to `left`, `right`, `top`, `bottom`, or center them (`center_horizontal`, `center_vertical`). Needs 2 or more widgets. |
+| `distribute_widgets` | Spread widgets evenly along `horizontal` or `vertical` between the outermost two. Needs 3 or more widgets. |
+| `match_widget_size` | Give widgets the `width` or `height` of the first id. Needs 2 or more widgets. |
+| `generate_code` | Generate Rust source as text: `single_file` (default), `separate_files` or `ui_only`; `comments` defaults to true. Does not change the project. |
+| `undo` | Undo the last change of a project; an error when there is nothing to undo. |
+| `redo` | Redo the last undone change; an error when there is nothing to redo. |
+| `describe_format` | Describe the project format: widget catalog, dock areas, a JSON schema and an example project. Use it to write project JSON by hand. |
+| `validate_project` | Check project JSON text without opening it: parse errors, duplicate ids, bad sizes, out-of-range properties, ignored unknown fields. |
+
+A typical session: `new_project`, a few `add_widget` calls, `update_widget` to set text, `align_widgets` or `distribute_widgets` to tidy the layout, `generate_code`, and `save_project` to keep the design.
+
+The code returned by `generate_code` is identical to what the GUI's `Generate Code` produces for the same project and options. The integration test `tests/mcp_stdio.rs` spawns the server and checks this, along with the create, add, align, generate and undo/redo flow:
+
+```shell
+cargo test --test mcp_stdio
+```
+
 ## Shortcuts
 
 | Shortcut | Action |
