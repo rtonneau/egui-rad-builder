@@ -55,6 +55,44 @@ pub enum DockArea {
     Center,
 }
 
+impl DockArea {
+    /// Returns every dock area.
+    pub const fn all() -> &'static [DockArea] {
+        &[
+            DockArea::Free,
+            DockArea::Top,
+            DockArea::Bottom,
+            DockArea::Left,
+            DockArea::Right,
+            DockArea::Center,
+        ]
+    }
+
+    /// Returns the name used in project JSON.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            DockArea::Free => "Free",
+            DockArea::Top => "Top",
+            DockArea::Bottom => "Bottom",
+            DockArea::Left => "Left",
+            DockArea::Right => "Right",
+            DockArea::Center => "Center",
+        }
+    }
+
+    /// Returns what the area is.
+    pub const fn description(&self) -> &'static str {
+        match self {
+            DockArea::Free => "Freely positioned inside the central canvas.",
+            DockArea::Top => "Top panel.",
+            DockArea::Bottom => "Bottom panel.",
+            DockArea::Left => "Left side panel.",
+            DockArea::Right => "Right side panel.",
+            DockArea::Center => "Central panel.",
+        }
+    }
+}
+
 /// High-level palette groups used to organize available widget kinds.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -283,6 +321,46 @@ impl WidgetKind {
             WidgetKind::TabBar => "Tab Bar",
             WidgetKind::Columns => "Columns",
             WidgetKind::Window => "Window",
+        }
+    }
+
+    /// Returns a one-line description of the egui control this kind generates.
+    pub const fn description(&self) -> &'static str {
+        match self {
+            WidgetKind::MenuButton => "Drop-down menu button.",
+            WidgetKind::Label => "Plain text label.",
+            WidgetKind::Heading => "Large heading text.",
+            WidgetKind::Small => "Small secondary text.",
+            WidgetKind::Monospace => "Monospace text.",
+            WidgetKind::Button => "Clickable button.",
+            WidgetKind::ImageTextButton => "Button with an icon and text.",
+            WidgetKind::Checkbox => "Checkbox with a label.",
+            WidgetKind::TextEdit => "Single-line text input.",
+            WidgetKind::TextArea => "Multi-line text input.",
+            WidgetKind::Slider => "Numeric slider.",
+            WidgetKind::ProgressBar => "Progress bar.",
+            WidgetKind::RadioGroup => "Group of radio buttons.",
+            WidgetKind::Link => "Clickable link-style label.",
+            WidgetKind::Hyperlink => "Hyperlink to a URL.",
+            WidgetKind::SelectableLabel => "Label that can be toggled selected.",
+            WidgetKind::ComboBox => "Drop-down selection box.",
+            WidgetKind::Separator => "Horizontal separator line.",
+            WidgetKind::CollapsingHeader => "Collapsible section header.",
+            WidgetKind::DatePicker => "Date picker button.",
+            WidgetKind::AngleSelector => "Angle selection control.",
+            WidgetKind::Password => "Password text input.",
+            WidgetKind::Tree => "Tree of nested labels.",
+            WidgetKind::DragValue => "Compact draggable numeric input.",
+            WidgetKind::Spinner => "Loading spinner.",
+            WidgetKind::ColorPicker => "RGBA color picker.",
+            WidgetKind::Code => "Monospace code editor.",
+            WidgetKind::Image => "Image placeholder with a URI.",
+            WidgetKind::Placeholder => "Colored rectangle for layout mockups.",
+            WidgetKind::Group => "Bordered container with a title.",
+            WidgetKind::ScrollBox => "Scrollable content area.",
+            WidgetKind::TabBar => "Tab selection bar.",
+            WidgetKind::Columns => "Multi-column layout container.",
+            WidgetKind::Window => "Floating window with a title bar.",
         }
     }
 
@@ -674,6 +752,19 @@ mod tests {
 
         // Test combined
         assert_eq!(escape("c:\\path\\\"file\""), "c:\\\\path\\\\\\\"file\\\"");
+    }
+
+    #[test]
+    fn test_widget_kind_descriptions_and_dock_areas() {
+        for kind in WidgetKind::all() {
+            assert!(!kind.description().is_empty(), "{kind:?}");
+        }
+        assert_eq!(DockArea::all().len(), 6);
+        assert_eq!(DockArea::all()[0], DockArea::Free);
+        for area in DockArea::all() {
+            assert_eq!(format!("{area:?}"), area.name());
+            assert!(!area.description().is_empty());
+        }
     }
 
     #[test]

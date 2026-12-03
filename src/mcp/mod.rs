@@ -14,9 +14,11 @@
 //! This module is available with the `mcp` feature, which is the only user of
 //! `rmcp` and `tokio`.
 
-use crate::ops::Editor;
+use crate::app::CodeGenFormat;
+use crate::codegen::{CodegenOptions, generate};
+use crate::ops::{Align, Axis, Editor, MatchSize};
 use crate::project::Project;
-use crate::widget::{DockArea, Widget, WidgetId, WidgetKind, WidgetProps};
+use crate::widget::{DockArea, Widget, WidgetCategory, WidgetId, WidgetKind, WidgetProps};
 use egui::{Pos2, pos2};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -24,7 +26,7 @@ use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -124,6 +126,63 @@ fn parse_area(name: &str) -> Result<DockArea, String> {
     }
 }
 
+fn parse_align(name: &str) -> Result<Align, String> {
+    match fold(name).as_str() {
+        "left" => Ok(Align::Left),
+        "right" => Ok(Align::Right),
+        "top" => Ok(Align::Top),
+        "bottom" => Ok(Align::Bottom),
+        "centerhorizontal" | "horizontalcenter" | "hcenter" => Ok(Align::CenterHorizontal),
+        "centervertical" | "verticalcenter" | "vcenter" => Ok(Align::CenterVertical),
+        _ => Err(format!(
+            "unknown alignment '{name}'; valid values: left, right, top, bottom, \
+             center_horizontal, center_vertical"
+        )),
+    }
+}
+
+fn parse_axis(name: &str) -> Result<Axis, String> {
+    match fold(name).as_str() {
+        "horizontal" | "h" | "x" => Ok(Axis::Horizontal),
+        "vertical" | "v" | "y" => Ok(Axis::Vertical),
+        _ => Err(format!(
+            "unknown axis '{name}'; valid values: horizontal, vertical"
+        )),
+    }
+}
+
+fn parse_match(name: &str) -> Result<MatchSize, String> {
+    match fold(name).as_str() {
+        "width" => Ok(MatchSize::Width),
+        "height" => Ok(MatchSize::Height),
+        _ => Err(format!(
+            "unknown dimension '{name}'; valid values: width, height"
+        )),
+    }
+}
+
+fn parse_format(name: &str) -> Result<CodeGenFormat, String> {
+    match fold(name).as_str() {
+        "singlefile" | "single" => Ok(CodeGenFormat::SingleFile),
+        "separatefiles" | "separate" => Ok(CodeGenFormat::SeparateFiles),
+        "uionly" | "ui" | "uifunctiononly" => Ok(CodeGenFormat::UiOnly),
+        _ => Err(format!(
+            "unknown code format '{name}'; valid values: single_file, separate_files, ui_only"
+        )),
+    }
+}
+
+/// Number of different ids in `ids`.
+fn distinct(ids: &[WidgetId]) -> usize {
+    let mut seen: Vec<WidgetId> = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !seen.contains(id) {
+            seen.push(*id);
+        }
+    }
+    seen.len()
+}
+
 fn finite(label: &str, v: f32) -> Result<f32, String> {
     if v.is_finite() {
         Ok(v)
@@ -188,6 +247,245 @@ fn check_props(p: &WidgetProps) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// One catalog entry per widget kind.
+fn kind_entries() -> Result<Vec<Value>, String> {
+    WidgetKind::all()
+        .iter()
+        .map(|k| {
+            let size = k.default_size();
+            Ok(json!({
+                "kind": format!("{k:?}"),
+                "display_name": k.display_name(),
+                "description": k.description(),
+                "category": k.category().display_name(),
+                "default_size": [size.x, size.y],
+                "default_props": to_value(&k.default_props())?,
+            }))
+        })
+        .collect()
+}
+
+/// JSON Schema (draft 2020-12) of the project file the GUI saves.
+///
+/// Written by hand because egui's geometry types do not implement
+/// `JsonSchema`; the tests check it against what serde produces.
+fn project_schema() -> Value {
+    let kinds: Vec<String> = WidgetKind::all().iter().map(|k| format!("{k:?}")).collect();
+    let areas: Vec<&str> = DockArea::all().iter().map(DockArea::name).collect();
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "egui-rad-builder project",
+        "description": "A complete UI design: the widgets on the canvas, the canvas size and \\
+                        which dock panels are enabled. Every field is required.",
+        "type": "object",
+        "required": [
+            "widgets", "canvas_size", "panel_top_enabled", "panel_bottom_enabled",
+            "panel_left_enabled", "panel_right_enabled"
+        ],
+        "properties": {
+            "widgets": {
+                "description": "Widgets in insertion order. Ids must be unique.",
+                "type": "array",
+                "items": { "$ref": "#/$defs/Widget" }
+            },
+            "canvas_size": {
+                "description": "Size of the design canvas in pixels (greater than 0).",
+                "$ref": "#/$defs/Vec2"
+            },
+            "panel_top_enabled": { "type": "boolean", "description": "Whether the top panel is enabled." },
+            "panel_bottom_enabled": { "type": "boolean", "description": "Whether the bottom panel is enabled." },
+            "panel_left_enabled": { "type": "boolean", "description": "Whether the left panel is enabled." },
+            "panel_right_enabled": { "type": "boolean", "description": "Whether the right panel is enabled." }
+        },
+        "$defs": {
+            "Vec2": {
+                "type": "object",
+                "required": ["x", "y"],
+                "properties": { "x": { "type": "number" }, "y": { "type": "number" } }
+            },
+            "Widget": {
+                "type": "object",
+                "required": ["id", "kind", "pos", "size", "z", "area", "props"],
+                "properties": {
+                    "id": {
+                        "description": "Unique identifier within the project.",
+                        "type": "integer", "minimum": 0
+                    },
+                    "kind": { "$ref": "#/$defs/WidgetKind" },
+                    "pos": {
+                        "description": "Top-left corner relative to the canvas (or dock area).",
+                        "$ref": "#/$defs/Vec2"
+                    },
+                    "size": {
+                        "description": "Size in pixels; both values must be greater than 0.",
+                        "$ref": "#/$defs/Vec2"
+                    },
+                    "z": {
+                        "description": "Draw order; higher values are drawn on top.",
+                        "type": "integer"
+                    },
+                    "area": { "type": "string", "enum": areas, "description": "Dock area the widget belongs to." },
+                    "props": { "$ref": "#/$defs/WidgetProps" }
+                }
+            },
+            "WidgetKind": {
+                "description": "The egui control a widget represents; see the kinds catalog.",
+                "type": "object",
+                "required": ["t"],
+                "properties": { "t": { "type": "string", "enum": kinds } }
+            },
+            "WidgetProps": {
+                "description": "Kind-specific properties; a kind ignores the fields it does not use.",
+                "type": "object",
+                "required": [
+                    "text", "checked", "value", "min", "max", "items", "selected", "url", "year",
+                    "month", "day", "icon", "color", "tooltip", "horizontal", "enabled", "columns"
+                ],
+                "properties": {
+                    "text": { "type": "string", "description": "Label, button or text-input text." },
+                    "checked": { "type": "boolean", "description": "Checked state (checkbox, selectable label, collapsing header open)." },
+                    "value": { "type": "number", "description": "Current value (slider, progress bar, drag value, angle)." },
+                    "min": { "type": "number", "description": "Minimum value (slider, drag value, angle)." },
+                    "max": { "type": "number", "description": "Maximum value (slider, drag value, angle)." },
+                    "items": { "type": "array", "items": { "type": "string" }, "description": "Entries of list-based widgets (radio group, combo box, menu button, tree, tab bar). A tree entry is indented by two spaces per level." },
+                    "selected": { "type": "integer", "minimum": 0, "description": "Index of the selected entry; must be below the number of items when there are items." },
+                    "url": { "type": "string", "description": "Target URL (hyperlink, image)." },
+                    "year": { "type": "integer", "description": "Year of the stored date (date picker)." },
+                    "month": { "type": "integer", "minimum": 1, "maximum": 12, "description": "Month of the stored date." },
+                    "day": { "type": "integer", "minimum": 1, "maximum": 31, "description": "Day of the stored date." },
+                    "icon": { "type": "string", "description": "Icon text (image + text button)." },
+                    "color": {
+                        "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+                        "minItems": 4, "maxItems": 4,
+                        "description": "RGBA color, 0-255 per channel (color picker, placeholder)."
+                    },
+                    "tooltip": { "type": "string", "description": "Tooltip text; empty for none." },
+                    "horizontal": { "type": "boolean", "description": "Lay out children horizontally (group)." },
+                    "enabled": { "type": "boolean", "description": "Whether the widget is enabled." },
+                    "columns": { "type": "integer", "minimum": 1, "maximum": MAX_COLUMNS, "description": "Column count (columns widget)." }
+                }
+            }
+        }
+    })
+}
+
+/// Names under `properties` of a schema node.
+fn schema_keys(node: &Value) -> Vec<String> {
+    node.get("properties")
+        .and_then(Value::as_object)
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// Warnings about keys that the format does not know; serde silently drops them.
+fn unknown_fields(value: &Value) -> Vec<String> {
+    let schema = project_schema();
+    let project_keys = schema_keys(&schema);
+    let widget_keys = schema_keys(&schema["$defs"]["Widget"]);
+    let props_keys = schema_keys(&schema["$defs"]["WidgetProps"]);
+    let mut out = Vec::new();
+    let mut check = |at: &str, v: &Value, known: &[String]| {
+        if let Some(map) = v.as_object() {
+            for key in map.keys().filter(|k| !known.contains(k)) {
+                out.push(format!("{at}: unknown field '{key}' is ignored"));
+            }
+        }
+    };
+    check("project", value, &project_keys);
+    if let Some(list) = value.get("widgets").and_then(Value::as_array) {
+        for (i, w) in list.iter().enumerate() {
+            check(&format!("widgets[{i}]"), w, &widget_keys);
+            if let Some(props) = w.get("props") {
+                check(&format!("widgets[{i}].props"), props, &props_keys);
+            }
+        }
+    }
+    out
+}
+
+/// Per-widget parse errors, so that a message says which widget is malformed.
+fn widget_format_errors(value: &Value) -> Vec<String> {
+    let Some(list) = value.get("widgets").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .enumerate()
+        .filter_map(|(i, w)| {
+            serde_json::from_value::<Widget>(w.clone())
+                .err()
+                .map(|e| format!("widgets[{i}]: {e}"))
+        })
+        .collect()
+}
+
+/// Outcome of [`check_project`].
+struct ProjectReport {
+    problems: Vec<String>,
+    warnings: Vec<String>,
+}
+
+/// Structural and range checks of a parsed project.
+fn check_project(project: &Project) -> ProjectReport {
+    let mut problems = Vec::new();
+    let mut warnings = Vec::new();
+    let c = project.canvas_size;
+    if !(c.x.is_finite() && c.y.is_finite() && c.x > 0.0 && c.y > 0.0) {
+        problems.push(format!(
+            "canvas_size must be finite and greater than 0 in both dimensions, got {} x {}",
+            c.x, c.y
+        ));
+    }
+    let mut first_use: HashMap<WidgetId, usize> = HashMap::new();
+    for (i, w) in project.widgets.iter().enumerate() {
+        let at = format!("widgets[{i}] (id {}, {:?})", w.id, w.kind);
+        if let Some(&j) = first_use.get(&w.id) {
+            problems.push(format!(
+                "{at}: id {} is already used by widgets[{j}]; ids must be unique",
+                w.id
+            ));
+        } else {
+            first_use.insert(w.id, i);
+        }
+        if !(w.pos.x.is_finite() && w.pos.y.is_finite()) {
+            problems.push(format!(
+                "{at}: pos must be finite, got ({}, {})",
+                w.pos.x, w.pos.y
+            ));
+        }
+        if !(w.size.x.is_finite() && w.size.y.is_finite() && w.size.x > 0.0 && w.size.y > 0.0) {
+            problems.push(format!(
+                "{at}: size must be finite and greater than 0 in both dimensions, got {} x {}",
+                w.size.x, w.size.y
+            ));
+        }
+        if let Err(e) = check_props(&w.props) {
+            problems.push(format!("{at}: {e}"));
+        }
+        let ranged = matches!(
+            w.kind,
+            WidgetKind::Slider
+                | WidgetKind::DragValue
+                | WidgetKind::AngleSelector
+                | WidgetKind::ProgressBar
+        );
+        let p = &w.props;
+        if ranged && p.min.is_finite() && p.max.is_finite() && p.value.is_finite() {
+            if p.min > p.max {
+                warnings.push(format!(
+                    "{at}: min ({}) is greater than max ({})",
+                    p.min, p.max
+                ));
+            } else if p.value < p.min || p.value > p.max {
+                warnings.push(format!(
+                    "{at}: value ({}) is outside min..max ({}..{})",
+                    p.value, p.min, p.max
+                ));
+            }
+        }
+    }
+    ProjectReport { problems, warnings }
 }
 
 impl Workspace {
@@ -333,20 +631,76 @@ impl Workspace {
 
     /// Describes every widget kind with its default size and properties.
     pub fn list_kinds() -> ToolResult {
-        let kinds: Result<Vec<Value>, String> = WidgetKind::all()
+        Ok(json!({ "kinds": kind_entries()? }))
+    }
+
+    /// Describes the project format: widget catalog, dock areas, a JSON schema
+    /// of the project file and a small example project.
+    pub fn describe_format() -> ToolResult {
+        let categories: Vec<Value> = WidgetCategory::all()
             .iter()
-            .map(|k| {
-                let size = k.default_size();
-                Ok(json!({
-                    "kind": format!("{k:?}"),
-                    "display_name": k.display_name(),
-                    "category": k.category().display_name(),
-                    "default_size": [size.x, size.y],
-                    "default_props": to_value(&k.default_props())?,
-                }))
+            .map(|c| {
+                let kinds: Vec<String> = WidgetKind::widgets_in_category(*c)
+                    .iter()
+                    .map(|k| format!("{k:?}"))
+                    .collect();
+                json!({ "name": c.display_name(), "kinds": kinds })
             })
             .collect();
-        Ok(json!({ "kinds": kinds? }))
+        let areas: Vec<Value> = DockArea::all()
+            .iter()
+            .map(|a| json!({ "name": a.name(), "description": a.description() }))
+            .collect();
+        let mut sample = Editor::new();
+        sample.add_widget(WidgetKind::Button, pos2(20.0, 20.0), DockArea::Free);
+        Ok(json!({
+            "coordinates": "Canvas pixels; the origin is the top-left corner, x grows to the \\
+                            right and y downwards.",
+            "kinds": kind_entries()?,
+            "categories": categories,
+            "dock_areas": areas,
+            "project_schema": project_schema(),
+            "example_project": to_value(sample.project())?,
+        }))
+    }
+
+    /// Checks project JSON text and lists everything wrong with it.
+    ///
+    /// `problems` makes the project unusable (or lossy to open); `warnings`
+    /// are suspicious but harmless. Nothing is opened or changed.
+    pub fn validate_project(json_text: &str) -> ToolResult {
+        let mut problems: Vec<String> = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
+        let mut widgets: Option<usize> = None;
+        let mut hint: Option<&str> = None;
+        match serde_json::from_str::<Value>(json_text) {
+            Err(e) => problems.push(format!("not valid JSON: {e}")),
+            Ok(value) => {
+                warnings = unknown_fields(&value);
+                match serde_json::from_value::<Project>(value.clone()) {
+                    Ok(project) => {
+                        widgets = Some(project.widgets.len());
+                        let report = check_project(&project);
+                        problems = report.problems;
+                        warnings.extend(report.warnings);
+                    }
+                    Err(e) => {
+                        problems = widget_format_errors(&value);
+                        if problems.is_empty() {
+                            problems.push(format!("does not match the project format: {e}"));
+                        }
+                        hint = Some("call describe_format for the expected schema");
+                    }
+                }
+            }
+        }
+        Ok(json!({
+            "valid": problems.is_empty(),
+            "widgets": widgets,
+            "problems": problems,
+            "warnings": warnings,
+            "hint": hint,
+        }))
     }
 
     /// Adds a widget of `kind` with default size and properties at (`x`, `y`).
@@ -455,6 +809,104 @@ impl Workspace {
             .collect();
         Ok(json!({ "widgets": to_value(&widgets)? }))
     }
+
+    /// Validates `ids` for a layout operation needing `min` different widgets.
+    fn layout_ids(
+        &self,
+        project: &str,
+        ids: &[u64],
+        min: usize,
+        tool: &str,
+    ) -> Result<Vec<WidgetId>, String> {
+        let ids = self.require_ids(project, ids)?;
+        let n = distinct(&ids);
+        if n < min {
+            return Err(format!(
+                "{tool} needs at least {min} different widget ids, got {n}; nothing was changed"
+            ));
+        }
+        Ok(ids)
+    }
+
+    /// Returns the widgets with `ids` (each once, in `ids` order) after a layout change.
+    fn layout_result(&self, project: &str, ids: &[WidgetId]) -> ToolResult {
+        let editor = &self.entry(project)?.editor;
+        let mut seen: Vec<WidgetId> = Vec::new();
+        let mut widgets: Vec<&Widget> = Vec::new();
+        for id in ids {
+            if !seen.contains(id) {
+                seen.push(*id);
+                widgets.extend(editor.project().widget(*id));
+            }
+        }
+        Ok(json!({ "widgets": to_value(&widgets)? }))
+    }
+
+    /// Aligns widgets to an edge or center line as one undo step.
+    ///
+    /// `how` is one of `left`, `right`, `top`, `bottom`, `center_horizontal`,
+    /// `center_vertical`. Needs at least two different widgets.
+    pub fn align_widgets(&mut self, project: &str, ids: &[u64], how: &str) -> ToolResult {
+        let how = parse_align(how)?;
+        let ids = self.layout_ids(project, ids, 2, "align_widgets")?;
+        self.entry_mut(project)?.editor.align(&ids, how);
+        self.layout_result(project, &ids)
+    }
+
+    /// Spreads widgets evenly between the outermost two along an axis, as one
+    /// undo step. Needs at least three different widgets.
+    pub fn distribute_widgets(&mut self, project: &str, ids: &[u64], axis: &str) -> ToolResult {
+        let axis = parse_axis(axis)?;
+        let ids = self.layout_ids(project, ids, 3, "distribute_widgets")?;
+        self.entry_mut(project)?.editor.distribute(&ids, axis);
+        self.layout_result(project, &ids)
+    }
+
+    /// Gives all widgets the width or height of the first id, as one undo
+    /// step. Needs at least two different widgets.
+    pub fn match_widget_size(&mut self, project: &str, ids: &[u64], what: &str) -> ToolResult {
+        let what = parse_match(what)?;
+        let ids = self.layout_ids(project, ids, 2, "match_widget_size")?;
+        self.entry_mut(project)?.editor.match_size(&ids, what);
+        self.layout_result(project, &ids)
+    }
+
+    /// Generates Rust source for project `name`.
+    ///
+    /// `format` is `single_file` (default), `separate_files` or `ui_only`;
+    /// `comments` defaults to `true`. Does not change the project.
+    pub fn generate_code(
+        &self,
+        name: &str,
+        format: Option<&str>,
+        comments: Option<bool>,
+    ) -> Result<String, String> {
+        let format = format.map(parse_format).transpose()?.unwrap_or_default();
+        let entry = self.entry(name)?;
+        let options = CodegenOptions {
+            format,
+            comments: comments.unwrap_or(true),
+        };
+        Ok(generate(entry.editor.project(), &options))
+    }
+
+    /// Undoes the last change of project `name`.
+    pub fn undo(&mut self, name: &str) -> ToolResult {
+        let entry = self.entry_mut(name)?;
+        if !entry.editor.undo() {
+            return Err(format!("nothing to undo in project '{}'", name.trim()));
+        }
+        Ok(Self::summary(name.trim(), entry))
+    }
+
+    /// Redoes the last undone change of project `name`.
+    pub fn redo(&mut self, name: &str) -> ToolResult {
+        let entry = self.entry_mut(name)?;
+        if !entry.editor.redo() {
+            return Err(format!("nothing to redo in project '{}'", name.trim()));
+        }
+        Ok(Self::summary(name.trim(), entry))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -533,6 +985,61 @@ struct WidgetIdsArgs {
     project: String,
     /// Ids of the widgets. All must exist.
     ids: Vec<u64>,
+}
+
+/// Arguments of `align_widgets`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct AlignArgs {
+    /// Name of the project.
+    project: String,
+    /// Ids of the widgets to align (at least 2 different ones, all must exist).
+    ids: Vec<u64>,
+    /// left, right, top, bottom (align to that edge of the group), center_horizontal or
+    /// center_vertical (center on the average center line).
+    how: String,
+}
+
+/// Arguments of `distribute_widgets`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct DistributeArgs {
+    /// Name of the project.
+    project: String,
+    /// Ids of the widgets to spread (at least 3 different ones, all must exist).
+    ids: Vec<u64>,
+    /// horizontal (left to right) or vertical (top to bottom).
+    axis: String,
+}
+
+/// Arguments of `match_widget_size`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct MatchSizeArgs {
+    /// Name of the project.
+    project: String,
+    /// Ids of the widgets; the first one is the reference (at least 2 different ones,
+    /// all must exist).
+    ids: Vec<u64>,
+    /// width or height: the dimension copied from the first widget to the others.
+    dimension: String,
+}
+
+/// Arguments of `generate_code`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct GenerateCodeArgs {
+    /// Name of the project.
+    project: String,
+    /// single_file (default): one complete main.rs; separate_files: Cargo.toml, main.rs,
+    /// state.rs and ui.rs sections in one text; ui_only: the state struct and UI function to
+    /// embed in an existing app.
+    format: Option<String>,
+    /// Add explanatory comments to the code. Defaults to true.
+    comments: Option<bool>,
+}
+
+/// Arguments of `validate_project`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct ValidateArgs {
+    /// The project JSON text to check, as returned by get_project or saved to a file.
+    json: String,
 }
 
 /// The MCP tools of the RAD builder: a [`Workspace`] behind a lock.
@@ -685,6 +1192,97 @@ impl RadBuilderMcp {
     ) -> Result<String, String> {
         to_text(self.ws().duplicate_widgets(&a.project, &a.ids))
     }
+
+    #[tool(
+        description = "Align widgets to the left, right, top or bottom edge of the group, or \
+                       center them horizontally or vertically, in one undoable step. Needs \
+                       at least 2 different widget ids that all exist. Returns the widgets.",
+        annotations(read_only_hint = false, idempotent_hint = true)
+    )]
+    fn align_widgets(&self, Parameters(a): Parameters<AlignArgs>) -> Result<String, String> {
+        to_text(self.ws().align_widgets(&a.project, &a.ids, &a.how))
+    }
+
+    #[tool(
+        description = "Spread widgets evenly along an axis between the outermost two, in one \
+                       undoable step. Needs at least 3 different widget ids that all exist. \
+                       Returns the widgets.",
+        annotations(read_only_hint = false, idempotent_hint = true)
+    )]
+    fn distribute_widgets(
+        &self,
+        Parameters(a): Parameters<DistributeArgs>,
+    ) -> Result<String, String> {
+        to_text(self.ws().distribute_widgets(&a.project, &a.ids, &a.axis))
+    }
+
+    #[tool(
+        description = "Give widgets the width or height of the first id in the list, in one \
+                       undoable step. Needs at least 2 different widget ids that all exist. \
+                       Returns the widgets.",
+        annotations(read_only_hint = false, idempotent_hint = true)
+    )]
+    fn match_widget_size(
+        &self,
+        Parameters(a): Parameters<MatchSizeArgs>,
+    ) -> Result<String, String> {
+        to_text(
+            self.ws()
+                .match_widget_size(&a.project, &a.ids, &a.dimension),
+        )
+    }
+
+    #[tool(
+        description = "Generate Rust egui source for a project, as plain text: a single \
+                       file, separate files (Cargo.toml, main.rs, state.rs, ui.rs) or just \
+                       the UI function. The project is not changed.",
+        annotations(read_only_hint = true)
+    )]
+    fn generate_code(&self, Parameters(a): Parameters<GenerateCodeArgs>) -> Result<String, String> {
+        self.ws()
+            .generate_code(&a.project, a.format.as_deref(), a.comments)
+    }
+
+    #[tool(
+        description = "Undo the last change of a project (each project has its own history). \
+                       Fails when there is nothing to undo.",
+        annotations(read_only_hint = false)
+    )]
+    fn undo(&self, Parameters(a): Parameters<ProjectArgs>) -> Result<String, String> {
+        to_text(self.ws().undo(&a.project))
+    }
+
+    #[tool(
+        description = "Redo the last undone change of a project. Fails when there is \
+                       nothing to redo.",
+        annotations(read_only_hint = false)
+    )]
+    fn redo(&self, Parameters(a): Parameters<ProjectArgs>) -> Result<String, String> {
+        to_text(self.ws().redo(&a.project))
+    }
+
+    #[tool(
+        description = "Describe the project format: every widget kind with category, \
+                       description and default size and properties, the dock areas, a JSON \
+                       schema of the project file and a small example project. Use it to \
+                       write project JSON by hand, for example when turning existing egui \
+                       code into a design.",
+        annotations(read_only_hint = true)
+    )]
+    fn describe_format(&self) -> Result<String, String> {
+        to_text(Workspace::describe_format())
+    }
+
+    #[tool(
+        description = "Check project JSON text without opening it. Reports parse errors, \
+                       fields that do not match the format, duplicate widget ids, non-finite \
+                       or non-positive sizes and out-of-range properties as a list of \
+                       messages, plus warnings for ignored unknown fields.",
+        annotations(read_only_hint = true)
+    )]
+    fn validate_project(&self, Parameters(a): Parameters<ValidateArgs>) -> Result<String, String> {
+        to_text(Workspace::validate_project(&a.json))
+    }
 }
 
 #[tool_handler]
@@ -737,16 +1335,24 @@ mod tests {
             names,
             [
                 "add_widget",
+                "align_widgets",
                 "close_project",
                 "delete_widgets",
+                "describe_format",
+                "distribute_widgets",
                 "duplicate_widgets",
+                "generate_code",
                 "get_project",
                 "list_kinds",
                 "list_projects",
+                "match_widget_size",
                 "new_project",
                 "open_project",
+                "redo",
                 "save_project",
+                "undo",
                 "update_widget",
+                "validate_project",
             ]
         );
     }
@@ -930,6 +1536,491 @@ mod tests {
             ws.add_widget("p", k["kind"].as_str().unwrap(), 0.0, 0.0, None)
                 .unwrap();
         }
+    }
+
+    /// Adds a button at (x, y) with the given width and height; returns its id.
+    fn button(ws: &mut Workspace, x: f32, y: f32, w: f32, h: f32) -> u64 {
+        let id = ws.add_widget("p", "Button", x, y, None).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let changes = WidgetChanges {
+            width: Some(w),
+            height: Some(h),
+            ..Default::default()
+        };
+        ws.update_widget("p", id, &changes).unwrap();
+        id
+    }
+
+    fn rect(ws: &Workspace, id: u64) -> [f32; 4] {
+        let w = ws
+            .entry("p")
+            .unwrap()
+            .editor
+            .project()
+            .widget(WidgetId::new(id))
+            .unwrap()
+            .clone();
+        [w.pos.x, w.pos.y, w.size.x, w.size.y]
+    }
+
+    #[test]
+    fn align_moves_widgets_and_is_one_undo_step() {
+        let mut ws = ws_with("p");
+        let a = button(&mut ws, 10.0, 0.0, 100.0, 20.0);
+        let b = button(&mut ws, 50.0, 40.0, 60.0, 20.0);
+        let c = button(&mut ws, 30.0, 80.0, 80.0, 40.0);
+
+        let out = ws.align_widgets("p", &[a, b, c], "Left").unwrap();
+        assert_eq!(out["widgets"].as_array().unwrap().len(), 3);
+        assert_eq!(out["widgets"][1]["pos"]["x"], 10.0);
+        assert_eq!(
+            [rect(&ws, a)[0], rect(&ws, b)[0], rect(&ws, c)[0]],
+            [10.0; 3]
+        );
+
+        ws.align_widgets("p", &[a, b, c], "right").unwrap();
+        // The rightmost edge is a's (10 + 100).
+        assert_eq!([rect(&ws, b)[0], rect(&ws, c)[0]], [50.0, 30.0]);
+        ws.align_widgets("p", &[a, b], "center_vertical").unwrap();
+        ws.align_widgets("p", &[a, b], "top").unwrap();
+        assert_eq!(rect(&ws, a)[1], rect(&ws, b)[1]);
+        ws.align_widgets("p", &[a, c], "bottom").unwrap();
+        assert_eq!(
+            rect(&ws, a)[1] + rect(&ws, a)[3],
+            rect(&ws, c)[1] + rect(&ws, c)[3]
+        );
+        ws.align_widgets("p", &[a, b], "center_horizontal").unwrap();
+        let center = |id| rect(&ws, id)[0] + rect(&ws, id)[2] / 2.0;
+        assert_eq!(center(a), center(b));
+
+        // One undo step per call.
+        let before = ws.get_project("p").unwrap();
+        ws.align_widgets("p", &[a, c], "left").unwrap();
+        assert!(ws.entry_mut("p").unwrap().editor.undo());
+        assert_eq!(ws.get_project("p").unwrap(), before);
+    }
+
+    #[test]
+    fn layout_tools_reject_bad_input_without_changing_anything() {
+        let mut ws = ws_with("p");
+        let a = button(&mut ws, 10.0, 0.0, 100.0, 20.0);
+        let b = button(&mut ws, 50.0, 40.0, 60.0, 20.0);
+        let before = ws.get_project("p").unwrap();
+
+        let err = ws.align_widgets("p", &[a], "left").unwrap_err();
+        assert!(err.contains("at least 2"));
+        // Repeating an id does not make two widgets.
+        assert!(ws.align_widgets("p", &[a, a], "left").is_err());
+        assert!(ws.distribute_widgets("p", &[a, b], "horizontal").is_err());
+        assert!(
+            ws.distribute_widgets("p", &[a, b, b], "horizontal")
+                .is_err()
+        );
+        assert!(ws.match_widget_size("p", &[b], "width").is_err());
+        assert!(ws.align_widgets("p", &[], "left").is_err());
+        let err = ws.align_widgets("p", &[a, b, 99], "left").unwrap_err();
+        assert!(err.contains("99") && err.contains("nothing was changed"));
+        assert!(ws.match_widget_size("p", &[a, 98], "width").is_err());
+        assert!(
+            ws.align_widgets("p", &[a, b], "middle")
+                .unwrap_err()
+                .contains("valid values")
+        );
+        assert!(
+            ws.distribute_widgets("p", &[a, b, b + 1], "diagonal")
+                .is_err()
+        );
+        assert!(ws.match_widget_size("p", &[a, b], "depth").is_err());
+        assert!(ws.align_widgets("nope", &[a, b], "left").is_err());
+
+        assert_eq!(ws.get_project("p").unwrap(), before);
+        // Only the failed calls ran: undo goes back to the updates, not past a layout step.
+        let list = ws.list_projects().unwrap();
+        assert_eq!(list["projects"][0]["can_redo"], false);
+    }
+
+    #[test]
+    fn distribute_spaces_widgets_evenly() {
+        let mut ws = ws_with("p");
+        let a = button(&mut ws, 0.0, 0.0, 10.0, 10.0);
+        let b = button(&mut ws, 20.0, 5.0, 10.0, 10.0);
+        let c = button(&mut ws, 100.0, 50.0, 10.0, 10.0);
+        // Ids in any order: widgets are sorted by position.
+        let out = ws
+            .distribute_widgets("p", &[c, a, b], "Horizontal")
+            .unwrap();
+        assert_eq!(out["widgets"].as_array().unwrap().len(), 3);
+        assert_eq!(rect(&ws, a)[0], 0.0);
+        assert_eq!(rect(&ws, b)[0], 50.0);
+        assert_eq!(rect(&ws, c)[0], 100.0);
+        assert_eq!(rect(&ws, b)[1], 5.0);
+
+        ws.distribute_widgets("p", &[a, b, c], "vertical").unwrap();
+        assert_eq!(rect(&ws, a)[1], 0.0);
+        assert_eq!(rect(&ws, b)[1], 25.0);
+        assert_eq!(rect(&ws, c)[1], 50.0);
+    }
+
+    #[test]
+    fn match_size_copies_from_the_first_id() {
+        let mut ws = ws_with("p");
+        let a = button(&mut ws, 0.0, 0.0, 70.0, 30.0);
+        let b = button(&mut ws, 0.0, 0.0, 10.0, 10.0);
+        let c = button(&mut ws, 0.0, 0.0, 20.0, 20.0);
+        ws.match_widget_size("p", &[b, a, c], "width").unwrap();
+        assert_eq!(
+            [rect(&ws, a)[2], rect(&ws, b)[2], rect(&ws, c)[2]],
+            [10.0, 10.0, 10.0]
+        );
+        assert_eq!(
+            [rect(&ws, a)[3], rect(&ws, b)[3], rect(&ws, c)[3]],
+            [30.0, 10.0, 20.0]
+        );
+        ws.match_widget_size("p", &[a, b, c], "Height").unwrap();
+        assert_eq!([rect(&ws, b)[3], rect(&ws, c)[3]], [30.0, 30.0]);
+    }
+
+    #[test]
+    fn generate_code_supports_the_three_formats() {
+        let mut ws = ws_with("p");
+        ws.add_widget("p", "Button", 10.0, 10.0, None).unwrap();
+        let before = ws.get_project("p").unwrap();
+        let project = ws.entry("p").unwrap().editor.project().clone();
+
+        let single = ws.generate_code("p", None, None).unwrap();
+        assert_eq!(
+            single,
+            generate(
+                &project,
+                &CodegenOptions {
+                    format: CodeGenFormat::SingleFile,
+                    comments: true
+                }
+            )
+        );
+        assert!(single.contains("fn main"));
+        assert_eq!(
+            ws.generate_code("p", Some("single_file"), Some(true))
+                .unwrap(),
+            single
+        );
+
+        let separate = ws.generate_code("p", Some("Separate Files"), None).unwrap();
+        assert_eq!(
+            separate,
+            generate(
+                &project,
+                &CodegenOptions {
+                    format: CodeGenFormat::SeparateFiles,
+                    comments: true
+                }
+            )
+        );
+        assert!(separate.contains("Cargo.toml"));
+        let ui = ws.generate_code("p", Some("ui_only"), None).unwrap();
+        assert_eq!(
+            ui,
+            generate(
+                &project,
+                &CodegenOptions {
+                    format: CodeGenFormat::UiOnly,
+                    comments: true
+                }
+            )
+        );
+        assert!(!ui.contains("fn main"));
+        assert!(single != separate && single != ui && separate != ui);
+
+        let plain = ws
+            .generate_code("p", Some("single_file"), Some(false))
+            .unwrap();
+        assert!(plain.len() < single.len());
+
+        assert!(
+            ws.generate_code("p", Some("html"), None)
+                .unwrap_err()
+                .contains("valid values")
+        );
+        assert!(ws.generate_code("nope", None, None).is_err());
+        assert_eq!(ws.get_project("p").unwrap(), before);
+    }
+
+    #[test]
+    fn undo_and_redo_work_per_project() {
+        let mut ws = ws_with("a");
+        ws.new_project("b").unwrap();
+        assert!(ws.undo("a").unwrap_err().contains("nothing to undo"));
+        assert!(ws.redo("a").unwrap_err().contains("nothing to redo"));
+        ws.add_widget("a", "Label", 0.0, 0.0, None).unwrap();
+        ws.add_widget("a", "Label", 0.0, 0.0, None).unwrap();
+        ws.add_widget("b", "Label", 0.0, 0.0, None).unwrap();
+
+        let s = ws.undo("a").unwrap();
+        assert_eq!(s["widgets"], 1);
+        assert_eq!(s["can_undo"], true);
+        assert_eq!(s["can_redo"], true);
+        // b is unaffected.
+        assert_eq!(ws.list_projects().unwrap()["projects"][1]["widgets"], 1);
+        let s = ws.redo("a").unwrap();
+        assert_eq!(s["widgets"], 2);
+        assert_eq!(s["can_redo"], false);
+        ws.undo("a").unwrap();
+        ws.undo("a").unwrap();
+        assert_eq!(ws.list_projects().unwrap()["projects"][0]["widgets"], 0);
+        assert!(ws.undo("a").is_err());
+        assert!(ws.undo("missing").unwrap_err().contains("no project named"));
+
+        // A new edit clears the redo stack.
+        ws.add_widget("a", "Button", 0.0, 0.0, None).unwrap();
+        assert!(ws.redo("a").is_err());
+    }
+
+    #[test]
+    fn describe_format_matches_what_serde_produces() {
+        let f = Workspace::describe_format().unwrap();
+        assert_eq!(
+            f["kinds"].as_array().unwrap().len(),
+            WidgetKind::all().len()
+        );
+        assert_eq!(f["kinds"], Workspace::list_kinds().unwrap()["kinds"]);
+        let button = f["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["kind"] == "Button")
+            .unwrap();
+        assert_eq!(button["description"], "Clickable button.");
+        let cats: Vec<&str> = f["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            cats,
+            ["Basic", "Input", "Display", "Containers", "Advanced"]
+        );
+        let categorized: usize = f["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["kinds"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(categorized, WidgetKind::all().len());
+        assert_eq!(f["dock_areas"].as_array().unwrap().len(), 6);
+
+        // The hand-written schema lists exactly the fields serde writes.
+        let schema = &f["project_schema"];
+        let example = &f["example_project"];
+        let keys = |v: &Value| {
+            let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+            k.sort();
+            k
+        };
+        let sorted = |mut k: Vec<String>| {
+            k.sort();
+            k
+        };
+        assert_eq!(keys(example), sorted(schema_keys(schema)));
+        assert_eq!(
+            keys(&example["widgets"][0]),
+            sorted(schema_keys(&schema["$defs"]["Widget"]))
+        );
+        assert_eq!(
+            keys(&example["widgets"][0]["props"]),
+            sorted(schema_keys(&schema["$defs"]["WidgetProps"]))
+        );
+        for def in ["Widget", "WidgetProps"] {
+            let mut required: Vec<String> = schema["$defs"][def]["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect();
+            required.sort();
+            assert_eq!(
+                required,
+                sorted(schema_keys(&schema["$defs"][def])),
+                "{def}"
+            );
+        }
+        assert_eq!(
+            schema["$defs"]["Widget"]["properties"]["area"]["enum"][0],
+            "Free"
+        );
+        // Every kind name in the schema deserializes, and serializes the same way.
+        let names = schema["$defs"]["WidgetKind"]["properties"]["t"]["enum"]
+            .as_array()
+            .unwrap();
+        assert_eq!(names.len(), WidgetKind::all().len());
+        for (name, kind) in names.iter().zip(WidgetKind::all()) {
+            assert_eq!(to_value(kind).unwrap(), json!({"t": name}));
+        }
+        // The example is a valid project.
+        let report = Workspace::validate_project(&example.to_string()).unwrap();
+        assert_eq!(report["valid"], true, "{report}");
+        assert_eq!(report["widgets"], 1);
+    }
+
+    fn validate(text: &str) -> Value {
+        Workspace::validate_project(text).unwrap()
+    }
+
+    fn problems(report: &Value) -> Vec<String> {
+        report["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn sample_json() -> Value {
+        let mut ws = ws_with("p");
+        ws.add_widget("p", "Button", 1.0, 2.0, None).unwrap();
+        ws.add_widget("p", "Slider", 3.0, 4.0, None).unwrap();
+        serde_json::from_str(&ws.get_project("p").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn validate_accepts_a_good_project() {
+        let r = validate(&sample_json().to_string());
+        assert_eq!(r["valid"], true);
+        assert_eq!(r["widgets"], 2);
+        assert!(problems(&r).is_empty());
+        assert!(r["warnings"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn validate_reports_parse_and_format_errors() {
+        let r = validate("not json");
+        assert_eq!(r["valid"], false);
+        assert!(problems(&r)[0].starts_with("not valid JSON"));
+        assert_eq!(r["widgets"], Value::Null);
+
+        let r = validate("[1, 2]");
+        assert_eq!(r["valid"], false);
+        assert!(problems(&r)[0].contains("project format"));
+        assert!(r["hint"].as_str().unwrap().contains("describe_format"));
+
+        let mut p = sample_json();
+        p.as_object_mut().unwrap().remove("canvas_size");
+        let r = validate(&p.to_string());
+        assert!(problems(&r)[0].contains("canvas_size"), "{r}");
+
+        // The message names the malformed widget.
+        let mut p = sample_json();
+        p["widgets"][1]["props"]
+            .as_object_mut()
+            .unwrap()
+            .remove("text");
+        p["widgets"][0]["kind"] = json!({"t": "Dial"});
+        let r = validate(&p.to_string());
+        let msgs = problems(&r);
+        assert_eq!(msgs.len(), 2, "{r}");
+        assert!(msgs[0].starts_with("widgets[0]") && msgs[0].contains("Dial"));
+        assert!(msgs[1].starts_with("widgets[1]") && msgs[1].contains("text"));
+    }
+
+    #[test]
+    fn validate_reports_structural_problems() {
+        let mut p = sample_json();
+        p["widgets"][1]["id"] = p["widgets"][0]["id"].clone();
+        p["widgets"][0]["size"] = json!({"x": -5.0, "y": 10.0});
+        p["widgets"][1]["size"] = json!({"x": 10.0, "y": 0.0});
+        p["widgets"][1]["props"]["month"] = json!(13);
+        p["canvas_size"] = json!({"x": 0.0, "y": 600.0});
+        let r = validate(&p.to_string());
+        assert_eq!(r["valid"], false);
+        let msgs = problems(&r);
+        assert!(msgs.iter().any(|m| m.contains("canvas_size")), "{msgs:?}");
+        assert!(
+            msgs.iter()
+                .any(|m| m.starts_with("widgets[0]") && m.contains("size") && m.contains("-5"))
+        );
+        assert!(
+            msgs.iter()
+                .any(|m| m.starts_with("widgets[1]") && m.contains("already used by widgets[0]"))
+        );
+        assert!(
+            msgs.iter()
+                .any(|m| m.starts_with("widgets[1]") && m.contains("size"))
+        );
+        assert!(
+            msgs.iter()
+                .any(|m| m.starts_with("widgets[1]") && m.contains("month"))
+        );
+        assert_eq!(r["widgets"], 2);
+    }
+
+    #[test]
+    fn check_project_catches_non_finite_numbers() {
+        let mut ws = ws_with("p");
+        ws.add_widget("p", "Slider", 0.0, 0.0, None).unwrap();
+        let mut project = ws.entry("p").unwrap().editor.project().clone();
+        project.widgets[0].pos.x = f32::NAN;
+        project.widgets[0].size.y = f32::INFINITY;
+        project.widgets[0].props.max = f32::NAN;
+        project.canvas_size.x = f32::NAN;
+        let report = check_project(&project);
+        assert_eq!(report.problems.len(), 4, "{:?}", report.problems);
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|m| m.contains("pos must be finite"))
+        );
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|m| m.contains("max must be a finite"))
+        );
+    }
+
+    #[test]
+    fn validate_warns_about_ignored_fields_and_odd_ranges() {
+        let mut p = sample_json();
+        p["colour"] = json!(1);
+        p["widgets"][0]["tip"] = json!("x");
+        p["widgets"][0]["props"]["colour"] = json!([1, 2, 3, 4]);
+        p["widgets"][1]["props"]["value"] = json!(500.0);
+        let r = validate(&p.to_string());
+        assert_eq!(r["valid"], true, "{r}");
+        let w: Vec<&str> = r["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(w.len(), 4, "{w:?}");
+        assert!(
+            w.iter()
+                .any(|m| m.starts_with("project") && m.contains("colour"))
+        );
+        assert!(
+            w.iter()
+                .any(|m| m.starts_with("widgets[0]:") && m.contains("tip"))
+        );
+        assert!(
+            w.iter()
+                .any(|m| m.starts_with("widgets[0].props") && m.contains("colour"))
+        );
+        assert!(
+            w.iter()
+                .any(|m| m.starts_with("widgets[1]") && m.contains("outside"))
+        );
+
+        let mut p = sample_json();
+        p["widgets"][1]["props"]["min"] = json!(200.0);
+        let r = validate(&p.to_string());
+        assert!(
+            r["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("greater than max")
+        );
     }
 
     #[test]
