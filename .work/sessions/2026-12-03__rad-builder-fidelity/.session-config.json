@@ -212,6 +212,42 @@
         "ticket": "06-gui-render-nesting-flow",
         "commit": "b014fde"
       }
+    },
+    {
+      "at": "2026-12-03T19:06:24.927Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/07-gui-drag-drop-nesting.md",
+        "03-implement/07-gui-drag-drop-nesting/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-gui-drag-drop-nesting"
+      }
+    },
+    {
+      "at": "2026-12-03T19:42:48.112Z",
+      "event": "ticket_blocked",
+      "phase": "ship",
+      "files": [
+        "03-implement/07-gui-drag-drop-nesting/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-gui-drag-drop-nesting",
+        "reason": "Correction allowance exhausted with one P2 open: a Layout flow child released on its own strips is still un-nested (resolve_drop tests own.expand(6) instead of the real grab zone). Fix is known; needs approval for one more pass."
+      }
+    },
+    {
+      "at": "2026-12-03T21:57:49.307Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/07-gui-drag-drop-nesting/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-gui-drag-drop-nesting",
+        "commit": "691de79"
+      }
     }
   ],
   "current_phase": "ship",
