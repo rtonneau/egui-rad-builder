@@ -17,6 +17,9 @@ pub mod codegen;
 /// Syntax highlighting helpers used by generated-code previews.
 pub mod highlight;
 mod history;
+/// Model Context Protocol server: named projects and widget tools for AI agents.
+#[cfg(feature = "mcp")]
+pub mod mcp;
 /// GUI-free project operations (layout, duplicate, delete, spawn) and undo/redo.
 pub mod ops;
 /// The serializable project model with JSON load and save.
