@@ -248,6 +248,30 @@
         "ticket": "07-gui-drag-drop-nesting",
         "commit": "691de79"
       }
+    },
+    {
+      "at": "2026-12-03T21:57:53.820Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/08-mcp-batch-import-nesting.md",
+        "03-implement/08-mcp-batch-import-nesting/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "08-mcp-batch-import-nesting"
+      }
+    },
+    {
+      "at": "2026-12-03T22:03:53.360Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/08-mcp-batch-import-nesting/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "08-mcp-batch-import-nesting",
+        "commit": "0b1f74b"
+      }
     }
   ],
   "current_phase": "ship",
