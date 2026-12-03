@@ -158,9 +158,33 @@
         "ticket": "04-mcp-layout-codegen-ingest",
         "commit": "af3b509"
       }
+    },
+    {
+      "at": "2026-12-03T13:33:10.909Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/05-mcp-integration-test-docs.md",
+        "03-implement/05-mcp-integration-test-docs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-mcp-integration-test-docs"
+      }
+    },
+    {
+      "at": "2026-12-03T13:35:36.146Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/05-mcp-integration-test-docs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-mcp-integration-test-docs",
+        "commit": "baf722a"
+      }
     }
   ],
-  "current_phase": "ship",
+  "current_phase": "finish-pending",
   "git": {
     "branch": "feat/mcp-wrapper",
     "base_branch": "main",
