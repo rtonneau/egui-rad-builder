@@ -116,6 +116,30 @@
         "ticket": "02-codegen-core-and-compile-test",
         "commit": "f8d83af"
       }
+    },
+    {
+      "at": "2026-12-03T16:44:12.587Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-small-props-bundle.md",
+        "03-implement/03-small-props-bundle/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-small-props-bundle"
+      }
+    },
+    {
+      "at": "2026-12-03T16:56:13.909Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/03-small-props-bundle/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-small-props-bundle",
+        "commit": "865ad37"
+      }
     }
   ],
   "current_phase": "ship",
