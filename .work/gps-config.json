@@ -5,8 +5,8 @@
     "detected_at": "2026-12-03T13:03:57.421Z"
   },
   "jev": {
-    "enabled": false,
-    "consent": false,
-    "detected_at": "2026-12-03T13:03:57.423Z"
+    "enabled": true,
+    "consent": true,
+    "detected_at": "2026-12-03T13:04:20.820Z"
   }
 }
