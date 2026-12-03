@@ -10,6 +10,7 @@
 
 /// Builder application state and code-generation settings.
 pub mod app;
+mod codegen;
 /// Syntax highlighting helpers used by generated-code previews.
 pub mod highlight;
 mod history;
