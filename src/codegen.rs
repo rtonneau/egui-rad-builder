@@ -1,7 +1,7 @@
-//! GUI-free code generation: turns a [`Project`] into Rust source text.
+//! GUI-free code generation: turns a [`crate::project::Project`] into Rust source text.
 //!
 //! No egui context is required; everything is a pure function of the project
-//! and [`CodegenOptions`].
+//! and [`CodegenOptions`](crate::codegen::CodegenOptions).
 
 use crate::{
     app::CodeGenFormat,
@@ -11,15 +11,15 @@ use crate::{
 
 /// Options controlling generated output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(crate) struct CodegenOptions {
+pub struct CodegenOptions {
     /// Output shape (single file, separate files, UI function only).
-    pub(crate) format: CodeGenFormat,
+    pub format: CodeGenFormat,
     /// Whether to add explanatory comments to the output.
-    pub(crate) comments: bool,
+    pub comments: bool,
 }
 
 /// Generates Rust source for `project` using `options`.
-pub(crate) fn generate(project: &Project, options: &CodegenOptions) -> String {
+pub fn generate(project: &Project, options: &CodegenOptions) -> String {
     let generator = Generator {
         project,
         codegen_comments: options.comments,

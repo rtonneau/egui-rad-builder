@@ -8,13 +8,13 @@ use crate::{
     codegen::{self, CodegenOptions},
     highlight::Highlighter,
     history::{History, HistorySnapshot},
-    project::Project,
+    ops::{self, Align, Axis, MatchSize},
+    project::{Project, ProjectError},
     widget::{DockArea, Widget, WidgetId, WidgetKind, snap_pos_with_grid},
 };
 use chrono::{Datelike, NaiveDate};
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, UiBuilder, pos2, vec2};
 use egui_extras::DatePickerButton;
-use std::collections::HashSet;
 use std::path::PathBuf;
 
 /// Output shape used when generating Rust source from the current project.
@@ -37,26 +37,6 @@ impl CodeGenFormat {
             CodeGenFormat::SeparateFiles => "Separate Files",
             CodeGenFormat::UiOnly => "UI Function Only",
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::CodeGenFormat;
-
-    #[test]
-    fn test_codegen_format_display_names() {
-        assert_eq!(CodeGenFormat::SingleFile.display_name(), "Single File");
-        assert_eq!(
-            CodeGenFormat::SeparateFiles.display_name(),
-            "Separate Files"
-        );
-        assert_eq!(CodeGenFormat::UiOnly.display_name(), "UI Function Only");
-    }
-
-    #[test]
-    fn test_codegen_format_default_is_single_file() {
-        assert_eq!(CodeGenFormat::default(), CodeGenFormat::SingleFile);
     }
 }
 
@@ -179,8 +159,7 @@ impl RadBuilderApp {
     fn delete_selected(&mut self) {
         if !self.selected.is_empty() {
             self.push_undo();
-            let to_delete: Vec<_> = self.selected.clone();
-            self.project.widgets.retain(|w| !to_delete.contains(&w.id));
+            ops::delete_widgets(&mut self.project, &self.selected);
             self.selected.clear();
         }
     }
@@ -190,79 +169,27 @@ impl RadBuilderApp {
             return;
         }
         self.push_undo();
-        let selected_ids: Vec<_> = self.selected.clone();
-        let mut new_ids = Vec::new();
-        for sel_id in selected_ids {
-            if let Some(w) = self
-                .project
-                .widgets
-                .iter()
-                .find(|w| w.id == sel_id)
-                .cloned()
-            {
-                let new_id = WidgetId::new(self.next_id);
-                self.next_id += 1;
-                let mut dup = w;
-                dup.id = new_id;
-                dup.z = new_id.as_z();
-                dup.pos.x += 20.0;
-                dup.pos.y += 20.0;
-                self.project.widgets.push(dup);
-                new_ids.push(new_id);
-            }
-        }
-        self.selected = new_ids;
+        self.selected =
+            ops::duplicate_widgets(&mut self.project, &mut self.next_id, &self.selected);
     }
 
     fn paste(&mut self) {
         if let Some(w) = self.clipboard.clone() {
             self.push_undo();
-            let new_id = WidgetId::new(self.next_id);
-            self.next_id += 1;
-            let mut pasted = w;
-            pasted.id = new_id;
-            pasted.z = new_id.as_z();
-            pasted.pos.x += 20.0;
-            pasted.pos.y += 20.0;
-            self.project.widgets.push(pasted);
+            let new_id = ops::insert_copy(&mut self.project, &mut self.next_id, &w);
             self.selected = vec![new_id];
         }
     }
 
     fn normalize_project_widget_ids(&mut self) {
-        let mut seen = HashSet::new();
-        let mut next_id = self
-            .project
-            .widgets
-            .iter()
-            .map(|w| w.id.as_z() as u64 + 1)
-            .max()
-            .unwrap_or(1);
-        let mut had_duplicates = false;
-
-        for w in &mut self.project.widgets {
-            if seen.insert(w.id) {
-                continue;
-            }
-
-            had_duplicates = true;
-            while seen.contains(&WidgetId::new(next_id)) {
-                next_id += 1;
-            }
-
-            w.id = WidgetId::new(next_id);
-            w.z = w.id.as_z();
-            seen.insert(w.id);
-            next_id += 1;
-        }
-
-        self.next_id = next_id;
+        let normalization = self.project.normalize_widget_ids();
+        self.next_id = normalization.next_id;
         self.selected
             .retain(|id| self.project.widgets.iter().any(|w| w.id == *id));
         self.selected.sort();
         self.selected.dedup();
 
-        if had_duplicates {
+        if normalization.had_duplicates {
             self.set_status("Duplicate widget IDs were normalized".into());
         }
     }
@@ -315,25 +242,10 @@ impl RadBuilderApp {
         area_origin: Pos2,
     ) {
         self.push_undo();
-        let id = WidgetId::new(self.next_id);
-        self.next_id += 1;
-
-        // Use centralized default_size and default_props from WidgetKind
         let size = kind.default_size();
-        let props = kind.default_props();
-
         let vecpos = at_global - area_origin - size * 0.5; // local to area
         let pos = self.snap_pos(pos2(vecpos.x, vecpos.y));
-        let w = Widget {
-            id,
-            kind,
-            pos,
-            size,
-            z: id.as_z(),
-            area,
-            props,
-        };
-        self.project.widgets.push(w);
+        let id = ops::spawn_widget(&mut self.project, &mut self.next_id, kind, pos, area);
         self.selected = vec![id];
     }
 
@@ -381,33 +293,29 @@ impl RadBuilderApp {
 
     /// Save project to file
     fn save_project(&mut self, path: PathBuf) {
-        match serde_json::to_string_pretty(&self.project) {
-            Ok(json) => match std::fs::write(&path, &json) {
-                Ok(_) => {
-                    self.current_file = Some(path.clone());
-                    self.set_status(format!("Saved to {}", path.display()));
-                }
-                Err(e) => self.set_status(format!("Save failed: {}", e)),
-            },
-            Err(e) => self.set_status(format!("Serialization failed: {}", e)),
+        match self.project.save(&path) {
+            Ok(()) => {
+                self.current_file = Some(path.clone());
+                self.set_status(format!("Saved to {}", path.display()));
+            }
+            Err(ProjectError::Io(e)) => self.set_status(format!("Save failed: {}", e)),
+            Err(ProjectError::Json(e)) => self.set_status(format!("Serialization failed: {}", e)),
         }
     }
 
     /// Load project from file
     fn load_project(&mut self, path: PathBuf) {
-        match std::fs::read_to_string(&path) {
-            Ok(json) => match serde_json::from_str::<Project>(&json) {
-                Ok(project) => {
-                    self.project = project;
-                    self.normalize_project_widget_ids();
-                    self.selected.clear();
-                    self.history.clear();
-                    self.current_file = Some(path.clone());
-                    self.set_status(format!("Loaded {}", path.display()));
-                }
-                Err(e) => self.set_status(format!("Parse failed: {}", e)),
-            },
-            Err(e) => self.set_status(format!("Load failed: {}", e)),
+        match Project::load(&path) {
+            Ok(project) => {
+                self.project = project;
+                self.normalize_project_widget_ids();
+                self.selected.clear();
+                self.history.clear();
+                self.current_file = Some(path.clone());
+                self.set_status(format!("Loaded {}", path.display()));
+            }
+            Err(ProjectError::Json(e)) => self.set_status(format!("Parse failed: {}", e)),
+            Err(ProjectError::Io(e)) => self.set_status(format!("Load failed: {}", e)),
         }
     }
 
@@ -565,7 +473,7 @@ impl RadBuilderApp {
                     painter.rect_stroke(
                         ghost,
                         CornerRadius::same(4),
-                        Stroke::new(1.0, Color32::LIGHT_BLUE),
+                        Stroke::new(1.0_f32, Color32::LIGHT_BLUE),
                         egui::StrokeKind::Outside,
                     );
 
@@ -581,7 +489,7 @@ impl RadBuilderApp {
                         painter.rect_stroke(
                             hilite,
                             CornerRadius::same(6),
-                            Stroke::new(2.0, Color32::LIGHT_BLUE),
+                            Stroke::new(2.0_f32, Color32::LIGHT_BLUE),
                             egui::StrokeKind::Outside,
                         );
                     }
@@ -613,14 +521,14 @@ impl RadBuilderApp {
             let x = rect.left() + c as f32 * g;
             painter.line_segment(
                 [pos2(x, rect.top()), pos2(x, rect.bottom())],
-                Stroke::new(1.0, Color32::from_gray(40)),
+                Stroke::new(1.0_f32, Color32::from_gray(40)),
             );
         }
         for r in 0..=rows {
             let y = rect.top() + r as f32 * g;
             painter.line_segment(
                 [pos2(rect.left(), y), pos2(rect.right(), y)],
-                Stroke::new(1.0, Color32::from_gray(40)),
+                Stroke::new(1.0_f32, Color32::from_gray(40)),
             );
         }
     }
@@ -930,7 +838,7 @@ impl RadBuilderApp {
                         let color = Color32::from_rgba_unmultiplied(80, 80, 80, 200);
                         egui::Frame::NONE
                             .fill(color)
-                            .stroke(Stroke::new(1.0, Color32::GRAY))
+                            .stroke(Stroke::new(1.0_f32, Color32::GRAY))
                             .show(ui, |ui| {
                                 ui.set_min_size(w.size);
                                 ui.centered_and_justified(|ui| {
@@ -950,7 +858,7 @@ impl RadBuilderApp {
                         );
                         egui::Frame::NONE
                             .fill(color)
-                            .stroke(Stroke::new(1.0, Color32::GRAY))
+                            .stroke(Stroke::new(1.0_f32, Color32::GRAY))
                             .corner_radius(4.0)
                             .show(ui, |ui| {
                                 ui.set_min_size(w.size);
@@ -978,7 +886,7 @@ impl RadBuilderApp {
                     }
                     WidgetKind::ScrollBox => {
                         egui::Frame::NONE
-                            .stroke(Stroke::new(1.0, Color32::GRAY))
+                            .stroke(Stroke::new(1.0_f32, Color32::GRAY))
                             .corner_radius(4.0)
                             .show(ui, |ui| {
                                 egui::ScrollArea::both()
@@ -1004,7 +912,7 @@ impl RadBuilderApp {
                     WidgetKind::Columns => {
                         let cols = w.props.columns.max(1);
                         egui::Frame::NONE
-                            .stroke(Stroke::new(1.0, Color32::GRAY))
+                            .stroke(Stroke::new(1.0_f32, Color32::GRAY))
                             .corner_radius(4.0)
                             .show(ui, |ui| {
                                 ui.columns(cols, |columns| {
@@ -1043,9 +951,9 @@ impl RadBuilderApp {
         let painter = ui.painter();
         let is_selected = selected.contains(&w.id);
         let stroke = if is_selected {
-            Stroke::new(2.0, Color32::LIGHT_BLUE)
+            Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
         } else {
-            Stroke::new(1.0, Color32::from_gray(90))
+            Stroke::new(1.0_f32, Color32::from_gray(90))
         };
         painter.rect_stroke(
             rect,
@@ -1598,7 +1506,7 @@ impl RadBuilderApp {
                     .on_hover_text("Export project as JSON to the editor")
                     .clicked()
                 {
-                    if let Ok(s) = serde_json::to_string_pretty(&self.project) {
+                    if let Ok(s) = self.project.to_json() {
                         self.generated = s;
                     }
                     ui.close_kind(egui::UiKind::Menu);
@@ -1608,7 +1516,7 @@ impl RadBuilderApp {
                     .on_hover_text("Import project from the editor below")
                     .clicked()
                 {
-                    if let Ok(p) = serde_json::from_str::<Project>(&self.generated) {
+                    if let Ok(p) = Project::from_json(&self.generated) {
                         self.project = p;
                         self.normalize_project_widget_ids();
                         self.selected.clear();
@@ -1893,206 +1801,69 @@ impl RadBuilderApp {
     }
 
     // Alignment functions
-    fn align_left(&mut self) {
+    fn align(&mut self, how: Align) {
         if self.selected.len() < 2 {
             return;
         }
         self.push_undo();
-        let min_x = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.pos.x)
-            .fold(f32::INFINITY, f32::min);
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.x = min_x;
-            }
-        }
+        ops::align_widgets(&mut self.project, &self.selected, how);
+    }
+
+    fn align_left(&mut self) {
+        self.align(Align::Left);
     }
 
     fn align_right(&mut self) {
-        if self.selected.len() < 2 {
-            return;
-        }
-        self.push_undo();
-        let max_right = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.pos.x + w.size.x)
-            .fold(f32::NEG_INFINITY, f32::max);
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.x = max_right - w.size.x;
-            }
-        }
+        self.align(Align::Right);
     }
 
     fn align_center_h(&mut self) {
-        if self.selected.len() < 2 {
-            return;
-        }
-        self.push_undo();
-        let centers: Vec<f32> = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.pos.x + w.size.x / 2.0)
-            .collect();
-        let avg_center = centers.iter().sum::<f32>() / centers.len() as f32;
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.x = avg_center - w.size.x / 2.0;
-            }
-        }
+        self.align(Align::CenterHorizontal);
     }
 
     fn align_top(&mut self) {
-        if self.selected.len() < 2 {
-            return;
-        }
-        self.push_undo();
-        let min_y = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.pos.y)
-            .fold(f32::INFINITY, f32::min);
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.y = min_y;
-            }
-        }
+        self.align(Align::Top);
     }
 
     fn align_bottom(&mut self) {
-        if self.selected.len() < 2 {
-            return;
-        }
-        self.push_undo();
-        let max_bottom = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.pos.y + w.size.y)
-            .fold(f32::NEG_INFINITY, f32::max);
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.y = max_bottom - w.size.y;
-            }
-        }
+        self.align(Align::Bottom);
     }
 
     fn align_center_v(&mut self) {
-        if self.selected.len() < 2 {
+        self.align(Align::CenterVertical);
+    }
+
+    fn distribute(&mut self, axis: Axis) {
+        if self.selected.len() < 3 {
             return;
         }
         self.push_undo();
-        let centers: Vec<f32> = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.pos.y + w.size.y / 2.0)
-            .collect();
-        let avg_center = centers.iter().sum::<f32>() / centers.len() as f32;
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.y = avg_center - w.size.y / 2.0;
-            }
-        }
+        ops::distribute_widgets(&mut self.project, &self.selected, axis);
     }
 
     fn distribute_horizontal(&mut self) {
-        if self.selected.len() < 3 {
-            return;
-        }
-        self.push_undo();
-        let mut widgets: Vec<_> = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| (w.id, w.pos.x, w.size.x))
-            .collect();
-        widgets.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
-
-        let first_left = widgets.first().map(|w| w.1).unwrap_or(0.0);
-        let last_right = widgets.last().map(|w| w.1 + w.2).unwrap_or(0.0);
-        let total_width: f32 = widgets.iter().map(|w| w.2).sum();
-        let spacing = (last_right - first_left - total_width) / (widgets.len() - 1) as f32;
-
-        let mut x = first_left;
-        for (id, _, width) in &widgets {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.x = x;
-            }
-            x += width + spacing;
-        }
+        self.distribute(Axis::Horizontal);
     }
 
     fn distribute_vertical(&mut self) {
-        if self.selected.len() < 3 {
+        self.distribute(Axis::Vertical);
+    }
+
+    fn match_size(&mut self, what: MatchSize) {
+        if self.selected.len() < 2 {
             return;
         }
         self.push_undo();
-        let mut widgets: Vec<_> = self
-            .selected
-            .iter()
-            .filter_map(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| (w.id, w.pos.y, w.size.y))
-            .collect();
-        widgets.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
-
-        let first_top = widgets.first().map(|w| w.1).unwrap_or(0.0);
-        let last_bottom = widgets.last().map(|w| w.1 + w.2).unwrap_or(0.0);
-        let total_height: f32 = widgets.iter().map(|w| w.2).sum();
-        let spacing = (last_bottom - first_top - total_height) / (widgets.len() - 1) as f32;
-
-        let mut y = first_top;
-        for (id, _, height) in &widgets {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.pos.y = y;
-            }
-            y += height + spacing;
-        }
+        // Uses the size of the first selected widget
+        ops::match_widget_size(&mut self.project, &self.selected, what);
     }
 
     fn match_width(&mut self) {
-        if self.selected.len() < 2 {
-            return;
-        }
-        self.push_undo();
-        // Use width of first selected widget
-        let target_width = self
-            .selected
-            .first()
-            .and_then(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.size.x)
-            .unwrap_or(100.0);
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.size.x = target_width;
-            }
-        }
+        self.match_size(MatchSize::Width);
     }
 
     fn match_height(&mut self) {
-        if self.selected.len() < 2 {
-            return;
-        }
-        self.push_undo();
-        // Use height of first selected widget
-        let target_height = self
-            .selected
-            .first()
-            .and_then(|id| self.project.widgets.iter().find(|w| w.id == *id))
-            .map(|w| w.size.y)
-            .unwrap_or(30.0);
-        for id in &self.selected {
-            if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == *id) {
-                w.size.y = target_height;
-            }
-        }
+        self.match_size(MatchSize::Height);
     }
 
     fn generated_panel(&mut self, ui: &mut egui::Ui) {
@@ -2342,5 +2113,25 @@ impl eframe::App for RadBuilderApp {
         } else {
             self.history.commit_pending_if_changed(&self.project);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CodeGenFormat;
+
+    #[test]
+    fn test_codegen_format_display_names() {
+        assert_eq!(CodeGenFormat::SingleFile.display_name(), "Single File");
+        assert_eq!(
+            CodeGenFormat::SeparateFiles.display_name(),
+            "Separate Files"
+        );
+        assert_eq!(CodeGenFormat::UiOnly.display_name(), "UI Function Only");
+    }
+
+    #[test]
+    fn test_codegen_format_default_is_single_file() {
+        assert_eq!(CodeGenFormat::default(), CodeGenFormat::SingleFile);
     }
 }
