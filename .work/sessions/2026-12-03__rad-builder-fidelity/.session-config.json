@@ -296,6 +296,30 @@
         "ticket": "09-mcp-validate-warnings",
         "commit": "b240d4f"
       }
+    },
+    {
+      "at": "2026-12-03T22:07:28.843Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/10-render-png.md",
+        "03-implement/10-render-png/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "10-render-png"
+      }
+    },
+    {
+      "at": "2026-12-03T22:14:16.810Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/10-render-png/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "10-render-png",
+        "commit": "d0ce843"
+      }
     }
   ],
   "current_phase": "ship",
