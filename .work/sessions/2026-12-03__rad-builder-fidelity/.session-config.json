@@ -140,6 +140,30 @@
         "ticket": "03-small-props-bundle",
         "commit": "865ad37"
       }
+    },
+    {
+      "at": "2026-12-03T16:56:14.695Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/04-nesting-model-ops-codegen.md",
+        "03-implement/04-nesting-model-ops-codegen/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-nesting-model-ops-codegen"
+      }
+    },
+    {
+      "at": "2026-12-03T18:01:02.117Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/04-nesting-model-ops-codegen/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-nesting-model-ops-codegen",
+        "commit": "c008123"
+      }
     }
   ],
   "current_phase": "ship",
