@@ -92,6 +92,30 @@
         "ticket": "01-format-v2-loader",
         "commit": "13a6766"
       }
+    },
+    {
+      "at": "2026-12-03T15:59:37.908Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-codegen-core-and-compile-test.md",
+        "03-implement/02-codegen-core-and-compile-test/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-codegen-core-and-compile-test"
+      }
+    },
+    {
+      "at": "2026-12-03T16:44:11.780Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-codegen-core-and-compile-test/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-codegen-core-and-compile-test",
+        "commit": "f8d83af"
+      }
     }
   ],
   "current_phase": "ship",
