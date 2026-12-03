@@ -134,6 +134,30 @@
         "ticket": "03-mcp-server-core",
         "commit": "5cd7d4d"
       }
+    },
+    {
+      "at": "2026-12-03T13:27:37.689Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/04-mcp-layout-codegen-ingest.md",
+        "03-implement/04-mcp-layout-codegen-ingest/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-mcp-layout-codegen-ingest"
+      }
+    },
+    {
+      "at": "2026-12-03T13:33:10.087Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/04-mcp-layout-codegen-ingest/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-mcp-layout-codegen-ingest",
+        "commit": "af3b509"
+      }
     }
   ],
   "current_phase": "ship",
