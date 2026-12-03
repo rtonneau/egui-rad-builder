@@ -23,7 +23,7 @@ pub enum CodeGenFormat {
     /// Generate one complete `main.rs`-style file.
     #[default]
     SingleFile,
-    /// Generate conceptual `main.rs`, `state.rs`, and `ui.rs` sections.
+    /// Generate a `Cargo.toml` and a `src/main.rs`, each under a `// FILE:` header in one text.
     SeparateFiles,
     /// Generate only the state and UI function for embedding in an app.
     UiOnly,

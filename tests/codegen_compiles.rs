@@ -1,0 +1,252 @@
+//! The generated code compiles.
+//!
+//! Generates code for the every-kind fixture and the grognon projects in every format and checks
+//! it all with one `cargo check`: a temporary crate under `CARGO_TARGET_TMPDIR` holds one module
+//! per case and format. The crate gets its own target directory, because the build directory of
+//! the `cargo test` that runs this test is locked until the tests finish. The first run builds
+//! eframe there (a minute or two); later runs only check the generated modules.
+
+mod support;
+
+use egui_rad_builder::app::CodeGenFormat;
+use egui_rad_builder::codegen::{CodegenOptions, generate};
+use egui_rad_builder::project::Project;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// How much of the compiler output a failure message carries; the rest is in `cargo-check.log`.
+const MAX_REPORTED_OUTPUT: usize = 30_000;
+
+/// A named project to generate code for.
+struct Case {
+    name: String,
+    project: Project,
+}
+
+fn cases() -> Vec<Case> {
+    let mut cases = vec![Case {
+        name: "every_kind".to_owned(),
+        project: support::every_kind_project(),
+    }];
+    for name in support::GROGNON {
+        cases.push(Case {
+            name: name.replace('-', "_"),
+            project: support::grognon_project(name),
+        });
+    }
+    cases
+}
+
+fn generate_as(project: &Project, format: CodeGenFormat) -> String {
+    generate(
+        project,
+        &CodegenOptions {
+            format,
+            comments: true,
+        },
+    )
+}
+
+/// Splits `separate_files` output into `(file name, contents)` at its `// FILE:` headers.
+fn split_files(output: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = output.lines().collect();
+    let headers: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].starts_with("// FILE: "))
+        .collect();
+    let is_rule = |line: &str| line.starts_with("// ====");
+    headers
+        .iter()
+        .enumerate()
+        .map(|(n, &at)| {
+            assert!(
+                at > 0 && is_rule(lines[at - 1]) && is_rule(lines[at + 1]),
+                "the header at line {} is not between two rules",
+                at + 1
+            );
+            // The file runs from after the closing rule to before the next header's opening rule.
+            let end = headers.get(n + 1).map_or(lines.len(), |next| next - 1);
+            let name = lines[at].trim_start_matches("// FILE: ").to_owned();
+            (name, lines[at + 2..end].join("\n") + "\n")
+        })
+        .collect()
+}
+
+/// The modules of one case: its code in each format, in a module of its own.
+///
+/// Returns the module sources and the `Cargo.toml` text the case's `separate_files` output has.
+fn modules_of(case: &Case) -> (Vec<(String, String)>, String) {
+    let name = &case.name;
+    let mut modules = Vec::new();
+
+    modules.push((
+        format!("case_{name}_single_file"),
+        generate_as(&case.project, CodeGenFormat::SingleFile),
+    ));
+
+    let separate = generate_as(&case.project, CodeGenFormat::SeparateFiles);
+    let files = split_files(&separate);
+    let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["Cargo.toml", "src/main.rs"], "{name}");
+    let manifest = files[0].1.clone();
+    modules.push((format!("case_{name}_separate_files"), files[1].1.clone()));
+
+    // The UI-only output relies on `egui` being in scope.
+    let ui_only = generate_as(&case.project, CodeGenFormat::UiOnly);
+    modules.push((
+        format!("case_{name}_ui_only"),
+        format!("use eframe::egui;\n\n{ui_only}"),
+    ));
+    (modules, manifest)
+}
+
+/// Writes `contents` to `path` unless it is already there, so unchanged files keep their mtime.
+fn write_if_changed(path: &Path, contents: &str) {
+    if std::fs::read_to_string(path).is_ok_and(|old| old == contents) {
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(path, contents).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
+/// Builds a crate named `crate_name` out of `modules` and runs `cargo check` on it.
+///
+/// `manifest` is a `Cargo.toml` as the `separate_files` output has it. Returns the compiler
+/// output, or an error message that carries it.
+fn cargo_check(
+    crate_name: &str,
+    manifest: &str,
+    modules: &[(String, String)],
+) -> Result<String, String> {
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("codegen_compiles");
+    let crate_dir = tmp.join(crate_name);
+    // One target directory for every crate, so that the dependencies are built once.
+    let target_dir = tmp.join("target");
+
+    // The generated manifest, as its own package and workspace.
+    assert!(manifest.contains("name = \"generated-ui\""), "{manifest}");
+    let manifest = manifest.replace(
+        "name = \"generated-ui\"",
+        &format!("name = \"{crate_name}\""),
+    );
+    write_if_changed(
+        &crate_dir.join("Cargo.toml"),
+        &format!("{manifest}\n[workspace]\n"),
+    );
+
+    // Deprecated egui API in the generated code is an error; unused code is not.
+    let mut lib = String::from("#![allow(dead_code, unused)]\n#![deny(deprecated)]\n");
+    for (name, code) in modules {
+        lib.push_str(&format!("\nmod {name} {{\n{code}\n}}\n"));
+    }
+    write_if_changed(&crate_dir.join("src").join("lib.rs"), &lib);
+
+    // The repository's lock file keeps the dependencies at the versions the rest of the tests
+    // use; cargo prunes it to this crate's dependencies.
+    let repo_lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock");
+    std::fs::copy(&repo_lock, crate_dir.join("Cargo.lock"))
+        .unwrap_or_else(|e| panic!("{}: {e}", repo_lock.display()));
+
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .arg("check")
+        .arg("--color=never")
+        .current_dir(&crate_dir)
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .output()
+        .map_err(|e| format!("could not run cargo: {e}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = crate_dir.join("cargo-check.log");
+    std::fs::write(&log, &text).unwrap();
+
+    if output.status.success() {
+        return Ok(text);
+    }
+    let shown: String = text.chars().take(MAX_REPORTED_OUTPUT).collect();
+    let cut = if shown.len() < text.len() {
+        "\n[output cut]"
+    } else {
+        ""
+    };
+    Err(format!(
+        "cargo check failed ({}) in {}\nfull output: {}\n{shown}{cut}",
+        output.status,
+        crate_dir.display(),
+        log.display(),
+    ))
+}
+
+#[test]
+fn generated_code_compiles() {
+    let cases = cases();
+    let mut modules = Vec::new();
+    let mut manifest: Option<String> = None;
+    for case in &cases {
+        let (case_modules, case_manifest) = modules_of(case);
+        modules.extend(case_modules);
+        // The dependencies are the same for every project; one manifest drives the crate.
+        match &manifest {
+            None => manifest = Some(case_manifest),
+            Some(first) => assert_eq!(first, &case_manifest, "{}", case.name),
+        }
+    }
+    assert_eq!(modules.len(), cases.len() * 3);
+
+    let manifest = manifest.expect("at least one case");
+    match cargo_check("cases", &manifest, &modules) {
+        Ok(_) => {
+            let names: Vec<&str> = modules.iter().map(|(name, _)| name.as_str()).collect();
+            println!(
+                "codegen_compiles: cargo check passed for {} modules: {}",
+                names.len(),
+                names.join(", ")
+            );
+        }
+        Err(message) => panic!("{message}"),
+    }
+}
+
+#[test]
+fn a_compile_error_in_generated_code_fails_the_check() {
+    let (_, manifest) = modules_of(&cases()[0]);
+    let broken = vec![(
+        "case_broken".to_owned(),
+        "fn answer() -> u32 { \"not a number\" }".to_owned(),
+    )];
+    let message = cargo_check("broken", &manifest, &broken).expect_err("the check must fail");
+    assert!(message.contains("error[E0308]"), "{message}");
+    assert!(message.contains("not a number"), "{message}");
+}
+
+#[test]
+fn the_every_kind_fixture_reaches_the_rarely_used_paths() {
+    let code = generate_as(&support::every_kind_project(), CodeGenFormat::SingleFile);
+    for (path, needle) in [
+        (
+            "a DragValue without a label",
+            "|ui| { ui.add(egui::DragValue::new(&mut state.drag_",
+        ),
+        (
+            "a disabled DragValue without a label",
+            "|ui| { ui.add_enabled(false, egui::DragValue::new(&mut state.drag_",
+        ),
+        (
+            "a TextArea with a hint",
+            ".desired_rows(5).hint_text(\"A hint\")",
+        ),
+    ] {
+        assert!(code.contains(needle), "the fixture has no {path}");
+    }
+    assert!(
+        code.lines().any(|line| {
+            line.contains("egui::TextEdit::singleline(&mut state.text_")
+                && !line.contains("hint_text")
+        }),
+        "the fixture has no TextEdit without a hint"
+    );
+}

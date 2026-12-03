@@ -2,11 +2,31 @@
 //!
 //! No egui context is required; everything is a pure function of the project
 //! and [`CodegenOptions`](crate::codegen::CodegenOptions).
+//!
+//! The code of one widget is built in three layers that know nothing about each other:
+//!
+//! * the body (`Generator::body`): the kind-specific egui calls, as a widget value or as
+//!   statements, without any position or enabled state;
+//! * the decorations (`decorate_widget`, `decorate_block`): `enabled` and `tooltip`, wrapped
+//!   around a body;
+//! * the placement (`Generator::place`): where the result goes inside its container, given an
+//!   expression for the container's content origin.
+//!
+//! A tooltip is attached to the response of the control the user points at. For a widget value
+//! that is the response of `ui.add`, which `decorate_widget` knows. A block of statements
+//! (ComboBox, TabBar, ...) is the one place that knows which of its calls is the control, so its
+//! body attaches the tooltip itself; `decorate_block` only handles `enabled`. The response of a
+//! plain scope around the block would be no use: egui registers it before its children, and its
+//! hover search stops at the topmost interactive widget, so the scope is not hovered while the
+//! pointer is on any control inside it.
+//!
+//! The fields of the generated `GeneratedState` and their initial values come from one per-kind
+//! table, `state_field`.
 
 use crate::{
     app::CodeGenFormat,
     project::Project,
-    widget::{self, DockArea, Widget, WidgetKind, escape},
+    widget::{DockArea, Widget, WidgetKind, escape},
 };
 
 /// Options controlling generated output.
@@ -22,7 +42,7 @@ pub struct CodegenOptions {
 pub fn generate(project: &Project, options: &CodegenOptions) -> String {
     let generator = Generator {
         project,
-        codegen_comments: options.comments,
+        comments: options.comments,
     };
     match options.format {
         CodeGenFormat::SingleFile => generator.generate_single_file(),
@@ -31,19 +51,356 @@ pub fn generate(project: &Project, options: &CodegenOptions) -> String {
     }
 }
 
+/// Helpers the generated code needs when the project has a Tree widget.
+const TREE_HELPERS: &str = r#"#[derive(Clone)]
+struct GenTreeNode { label: String, children: Vec<GenTreeNode> }
+
+fn gen_show_tree(ui: &mut egui::Ui, nodes: &[GenTreeNode], path: &mut Vec<usize>) {
+    for (idx, n) in nodes.iter().enumerate() {
+        if n.children.is_empty() { ui.label(&n.label); }
+        else {
+            path.push(idx);
+            egui::CollapsingHeader::new(&n.label).id_salt(("tree_node", path.clone())).show(ui, |ui| gen_show_tree(ui, &n.children, path));
+            path.pop();
+        }
+    }
+}
+"#;
+
+/// The example eframe application that ends a single-file output.
+const APP_AND_MAIN: &str = r#"pub struct GeneratedApp {
+    state: GeneratedState,
+}
+
+impl Default for GeneratedApp {
+    fn default() -> Self {
+        Self { state: Default::default() }
+    }
+}
+
+impl eframe::App for GeneratedApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        generated_ui(ctx, &mut self.state);
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let native_options = eframe::NativeOptions::default();
+    eframe::run_native(
+        "Generated UI",
+        native_options,
+        Box::new(|_cc| Ok(Box::new(GeneratedApp::default()))),
+    )
+}
+"#;
+
+/// The four dock panels of `generated_ui`: area, state flag, and the panel constructor.
+const PANELS: [(DockArea, &str, &str); 4] = [
+    (
+        DockArea::Top,
+        "enable_top",
+        "egui::TopBottomPanel::top(\"gen_top\")",
+    ),
+    (
+        DockArea::Bottom,
+        "enable_bottom",
+        "egui::TopBottomPanel::bottom(\"gen_bottom\")",
+    ),
+    (
+        DockArea::Left,
+        "enable_left",
+        "egui::SidePanel::left(\"gen_left\")",
+    ),
+    (
+        DockArea::Right,
+        "enable_right",
+        "egui::SidePanel::right(\"gen_right\")",
+    ),
+];
+
 struct Generator<'a> {
     project: &'a Project,
-    codegen_comments: bool,
+    comments: bool,
+}
+
+/// Where the code of a widget goes inside its container.
+enum Placement<'a> {
+    /// At the widget's own x/y, in a `scope_builder` rect measured from `origin`, an expression
+    /// for the container's content origin (a `Pos2`).
+    ///
+    /// Flow placement (children placed by egui's layout) emits no rect; it is a second variant
+    /// of this enum.
+    Absolute { origin: &'a str },
+}
+
+/// What a widget draws, independent of where it is placed and how it is decorated.
+enum Body {
+    /// One egui widget value, added with `ui.add*`.
+    Widget(WidgetBody),
+    /// Statements that run in the widget's own `ui` (kinds made of several egui calls).
+    Block(String),
+    /// A floating `egui::Window`: it is not placed in the parent `ui`. `contents` are the
+    /// statements of its body.
+    Window { contents: String },
+}
+
+/// A body that is one egui widget value.
+struct WidgetBody {
+    /// The widget value, e.g. `egui::Button::new("Go")`.
+    widget: String,
+    /// The `ui.xxx(..)` shortcut that does what `ui.add(widget)` does, used when it applies.
+    shorthand: Option<String>,
+    /// Size the widget to the widget's rect (`ui.add_sized`).
+    sized: bool,
+    /// Statements to run when the widget is clicked.
+    on_click: Option<String>,
+}
+
+impl WidgetBody {
+    fn new(widget: String) -> Self {
+        Self {
+            widget,
+            shorthand: None,
+            sized: false,
+            on_click: None,
+        }
+    }
+
+    fn shorthand(mut self, call: String) -> Self {
+        self.shorthand = Some(call);
+        self
+    }
+
+    fn sized(mut self) -> Self {
+        self.sized = true;
+        self
+    }
+
+    fn on_click(mut self, statements: String) -> Self {
+        self.on_click = Some(statements);
+        self
+    }
+}
+
+/// One field of the generated `GeneratedState`.
+struct StateField {
+    name: String,
+    ty: &'static str,
+    /// Rust expression of the initial value.
+    init: String,
+}
+
+/// The state field a widget needs, if any. This is the one per-kind table: the generated struct,
+/// its `Default` and every body that reads or writes state are built from these names.
+fn state_field(w: &Widget) -> Option<StateField> {
+    let p = &w.props;
+    let name = |prefix: &str| format!("{prefix}_{}", w.id);
+    let field = |name: String, ty: &'static str, init: String| Some(StateField { name, ty, init });
+    match w.kind {
+        WidgetKind::TextEdit => field(name("text"), "String", string_init(&p.text)),
+        WidgetKind::Password => field(name("pass"), "String", string_init(&p.text)),
+        WidgetKind::TextArea => field(name("textarea"), "String", string_init(&p.text)),
+        WidgetKind::Code => field(name("code"), "String", string_init(&p.text)),
+        WidgetKind::Checkbox => field(name("checked"), "bool", p.checked.to_string()),
+        WidgetKind::SelectableLabel => field(name("sel"), "bool", p.checked.to_string()),
+        WidgetKind::CollapsingHeader => field(name("open"), "bool", p.checked.to_string()),
+        WidgetKind::Window => field(format!("window_{}_open", w.id), "bool", "true".into()),
+        WidgetKind::Slider => field(name("value"), "f32", format!("{:.3}", p.value)),
+        WidgetKind::ProgressBar => field(
+            name("progress"),
+            "f32",
+            format!("{:.3}", p.value.clamp(0.0, 1.0)),
+        ),
+        WidgetKind::AngleSelector => field(name("angle"), "f32", format!("{:.3}", p.value)),
+        WidgetKind::DragValue => field(name("drag"), "f32", format!("{:.3}", p.value)),
+        WidgetKind::RadioGroup | WidgetKind::ComboBox | WidgetKind::MenuButton => field(
+            name("sel"),
+            "usize",
+            selected_index(p.selected, p.items.len()).to_string(),
+        ),
+        WidgetKind::TabBar => field(
+            name("tab"),
+            "usize",
+            selected_index(p.selected, p.items.len()).to_string(),
+        ),
+        WidgetKind::DatePicker => field(
+            name("date"),
+            "chrono::NaiveDate",
+            format!(
+                "chrono::NaiveDate::from_ymd_opt({}, {}, {}).unwrap()",
+                p.year,
+                p.month.clamp(1, 12),
+                p.day.clamp(1, 28)
+            ),
+        ),
+        WidgetKind::ColorPicker => field(
+            name("color"),
+            "egui::Color32",
+            format!(
+                "egui::Color32::from_rgba_unmultiplied({}, {}, {}, {})",
+                p.color[0], p.color[1], p.color[2], p.color[3]
+            ),
+        ),
+        // These kinds keep no state.
+        WidgetKind::Label
+        | WidgetKind::Small
+        | WidgetKind::Monospace
+        | WidgetKind::Heading
+        | WidgetKind::Button
+        | WidgetKind::ImageTextButton
+        | WidgetKind::Link
+        | WidgetKind::Hyperlink
+        | WidgetKind::Separator
+        | WidgetKind::Tree
+        | WidgetKind::Spinner
+        | WidgetKind::Image
+        | WidgetKind::Placeholder
+        | WidgetKind::Group
+        | WidgetKind::ScrollBox
+        | WidgetKind::Columns => None,
+    }
+}
+
+/// The selected entry of a list, kept inside the list.
+fn selected_index(selected: usize, len: usize) -> usize {
+    if len == 0 { 0 } else { selected.min(len - 1) }
+}
+
+fn string_init(text: &str) -> String {
+    format!("\"{}\".to_owned()", lit(text))
+}
+
+/// Escapes text for a Rust string literal that stays on one line.
+fn lit(s: &str) -> String {
+    escape(s)
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
+}
+
+/// `.name("value")`, or nothing when `value` is empty.
+fn optional_call(name: &str, value: &str) -> String {
+    if value.is_empty() {
+        String::new()
+    } else {
+        format!(".{name}(\"{}\")", lit(value))
+    }
+}
+
+/// `vec!["a".to_string(), ..]` of the entries of a list widget (one placeholder entry if empty).
+fn items_vec(items: &[String]) -> String {
+    let entries = if items.is_empty() {
+        "\"Item\".to_string()".to_owned()
+    } else {
+        items
+            .iter()
+            .map(|s| format!("\"{}\".to_string()", lit(s)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!("vec![{entries}]")
+}
+
+/// Prefixes every non-empty line of `text` with `levels` indentation steps (4 spaces each).
+fn indent(text: &str, levels: usize) -> String {
+    let pad = "    ".repeat(levels);
+    text.split_inclusive('\n')
+        .map(|line| {
+            if line.trim_end_matches('\n').is_empty() {
+                line.to_owned()
+            } else {
+                format!("{pad}{line}")
+            }
+        })
+        .collect()
+}
+
+/// `open body close`: on one line when `body` is a single line, else the indented body between
+/// `open` and `close`.
+fn closure_inline_or_block(open: &str, body: &str, close: &str) -> String {
+    if body.contains('\n') {
+        closure_block(open, body, close)
+    } else {
+        format!("{open} {body} {close}")
+    }
+}
+
+/// `open`, the indented `body`, then `close`, each on its own line.
+fn closure_block(open: &str, body: &str, close: &str) -> String {
+    format!(
+        "{open}\n{}\n{close}",
+        indent(body, 1).trim_end_matches('\n')
+    )
+}
+
+/// Wraps the statements of a widget value body with its decorations: `enabled` and `tooltip`.
+fn decorate_widget(w: &Widget, body: &WidgetBody) -> String {
+    let widget = &body.widget;
+    let size = format!("egui::vec2({:.1},{:.1})", w.size.x, w.size.y);
+    let mut call = match (w.props.enabled, body.sized) {
+        (true, true) => format!("ui.add_sized({size}, {widget})"),
+        (true, false) => match &body.shorthand {
+            Some(shorthand) => shorthand.clone(),
+            None => format!("ui.add({widget})"),
+        },
+        // `add_sized` lays the widget out itself, so the disabled `add` goes inside it.
+        (false, true) => {
+            format!("ui.add_sized({size}, |ui: &mut egui::Ui| ui.add_enabled(false, {widget}))")
+        }
+        (false, false) => format!("ui.add_enabled(false, {widget})"),
+    };
+    call.push_str(&optional_call("on_hover_text", &w.props.tooltip));
+    match &body.on_click {
+        Some(on_click) => format!("if {call}.clicked() {{ {on_click} }}"),
+        None => format!("{call};"),
+    }
+}
+
+/// Wraps the statements of a block body with its decoration `enabled`. The block attached its
+/// tooltip to its own control (see the module docs); a disabled block keeps it there, and egui
+/// shows `on_hover_text` only while the response is enabled, like for a disabled widget value.
+fn decorate_block(w: &Widget, statements: &str) -> String {
+    if w.props.enabled {
+        statements.to_owned()
+    } else {
+        closure_inline_or_block("ui.add_enabled_ui(false, |ui| {", statements, "});")
+    }
+}
+
+/// `.name` followed by the tooltip call, or nothing when there is no tooltip: the way to the
+/// response of a block's control (`.response`, `.header_response`) and its tooltip.
+fn response_tooltip(name: &str, tooltip: &str) -> String {
+    if tooltip.is_empty() {
+        String::new()
+    } else {
+        format!(".{name}{tooltip}")
+    }
+}
+
+/// The scroll area code of a kind whose scroll area is its whole control (Tree, ScrollBox):
+/// `ScrollArea::show` returns no `Response`, so the tooltip goes on a hover-only widget over the
+/// visible area, registered after the content so that it is hovered together with the content.
+/// Returns what comes before the `ScrollArea` expression and what comes after its statement.
+fn scroll_area_tooltip(tooltip: &str) -> (&'static str, String) {
+    if tooltip.is_empty() {
+        ("", String::new())
+    } else {
+        (
+            "let scroll = ",
+            format!(
+                " ui.interact(scroll.inner_rect, scroll.id.with(\"tooltip\"), egui::Sense::hover()){tooltip};"
+            ),
+        )
+    }
 }
 
 impl Generator<'_> {
     /// Generate all code in a single file
     fn generate_single_file(&self) -> String {
-        use DockArea::*;
         let mut out = String::new();
 
         // Header comment
-        if self.codegen_comments {
+        if self.comments {
             out.push_str("// =============================================================================\n");
             out.push_str("// Generated by egui RAD GUI Builder\n");
             out.push_str("// https://github.com/timschmidt/egui-rad-builder\n");
@@ -52,823 +409,19 @@ impl Generator<'_> {
             out.push_str("// --- generated by egui RAD GUI Builder ---\n");
         }
 
-        out.push_str("use eframe::egui;\n");
-        out.push_str("use egui_extras::DatePickerButton;\n");
-        out.push_str("use chrono::NaiveDate;\n\n");
+        out.push_str("use eframe::egui;\n\n");
+        out.push_str(&self.helpers());
+        out.push_str(&self.state_items());
+        out.push_str(&self.ui_function());
+        out.push('\n');
 
-        let has_tree = self
-            .project
-            .widgets
-            .iter()
-            .any(|w| matches!(w.kind, WidgetKind::Tree));
-        if has_tree {
-            out.push_str(
-                "#[derive(Clone)]\n\
-				 struct GenTreeNode { label: String, children: Vec<GenTreeNode> }\n\
-				 \n\
-				 fn gen_show_tree(ui: &mut egui::Ui, nodes: &[GenTreeNode], path: &mut Vec<usize>) {\n\
-				 \tfor (idx, n) in nodes.iter().enumerate() {\n\
-				 \t\tif n.children.is_empty() { ui.label(&n.label); }\n\
-				 \t\telse {\n\
-				 \t\t\tpath.push(idx);\n\
-				 \t\t\tegui::CollapsingHeader::new(&n.label).id_salt((\"tree_node\", path.clone())).show(ui, |ui| gen_show_tree(ui, &n.children, path));\n\
-				 \t\t\tpath.pop();\n\
-				 \t\t}\n\
-				 \t}\n\
-				 }\n\n",
-            );
-        }
-
-        out.push_str("struct GeneratedState {\n");
-        out.push_str(
-            "    enable_top: bool, enable_bottom: bool, enable_left: bool, enable_right: bool,\n",
-        );
-        for w in &self.project.widgets {
-            match w.kind {
-                WidgetKind::TextEdit => out.push_str(&format!("    text_{}: String,\n", w.id)),
-                WidgetKind::Checkbox => out.push_str(&format!("    checked_{}: bool,\n", w.id)),
-                WidgetKind::Slider => out.push_str(&format!("    value_{}: f32,\n", w.id)),
-                WidgetKind::ProgressBar => out.push_str(&format!("    progress_{}: f32,\n", w.id)),
-                WidgetKind::SelectableLabel => out.push_str(&format!("    sel_{}: bool,\n", w.id)),
-                WidgetKind::RadioGroup | WidgetKind::ComboBox | WidgetKind::MenuButton => {
-                    out.push_str(&format!("    sel_{}: usize,\n", w.id))
-                }
-                WidgetKind::CollapsingHeader => {
-                    out.push_str(&format!("    open_{}: bool,\n", w.id))
-                }
-                WidgetKind::DatePicker => out.push_str(&format!("    date_{}: NaiveDate,\n", w.id)),
-                WidgetKind::Password => out.push_str(&format!("    pass_{}: String,\n", w.id)),
-                WidgetKind::AngleSelector => out.push_str(&format!("    angle_{}: f32,\n", w.id)),
-                WidgetKind::TextArea => out.push_str(&format!("    textarea_{}: String,\n", w.id)),
-                WidgetKind::DragValue => out.push_str(&format!("    drag_{}: f32,\n", w.id)),
-                WidgetKind::ColorPicker => {
-                    out.push_str(&format!("    color_{}: egui::Color32,\n", w.id))
-                }
-                WidgetKind::Code => out.push_str(&format!("    code_{}: String,\n", w.id)),
-                _ => {}
-            }
-        }
-        out.push_str("}\n\n");
-
-        out.push_str("impl Default for GeneratedState {\n");
-        out.push_str("    fn default() -> Self {\n");
-        out.push_str("        Self {\n");
-        out.push_str(&format!(
-            "            enable_top: {}, enable_bottom: {}, enable_left: {}, enable_right: {},\n",
-            if self.project.panel_top_enabled {
-                "true"
-            } else {
-                "false"
-            },
-            if self.project.panel_bottom_enabled {
-                "true"
-            } else {
-                "false"
-            },
-            if self.project.panel_left_enabled {
-                "true"
-            } else {
-                "false"
-            },
-            if self.project.panel_right_enabled {
-                "true"
-            } else {
-                "false"
-            },
-        ));
-
-        for w in &self.project.widgets {
-            match w.kind {
-                WidgetKind::TextEdit => {
-                    out.push_str(&format!(
-                        "            text_{}: \"{}\".to_owned(),\n",
-                        w.id,
-                        widget::escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::Checkbox => {
-                    out.push_str(&format!(
-                        "            checked_{}: {},\n",
-                        w.id,
-                        if w.props.checked { "true" } else { "false" }
-                    ));
-                }
-                WidgetKind::Slider => {
-                    out.push_str(&format!(
-                        "            value_{}: {:.3},\n",
-                        w.id, w.props.value
-                    ));
-                }
-                WidgetKind::ProgressBar => {
-                    let p = w.props.value.clamp(0.0, 1.0);
-                    out.push_str(&format!("            progress_{}: {:.3},\n", w.id, p));
-                }
-                WidgetKind::SelectableLabel => {
-                    out.push_str(&format!(
-                        "            sel_{}: {},\n",
-                        w.id,
-                        if w.props.checked { "true" } else { "false" }
-                    ));
-                }
-                WidgetKind::RadioGroup | WidgetKind::ComboBox | WidgetKind::MenuButton => {
-                    let sel = if w.props.items.is_empty() {
-                        0
-                    } else {
-                        w.props.selected.min(w.props.items.len() - 1)
-                    };
-                    out.push_str(&format!("            sel_{}: {},\n", w.id, sel));
-                }
-                WidgetKind::CollapsingHeader => {
-                    out.push_str(&format!(
-                        "            open_{}: {},\n",
-                        w.id,
-                        if w.props.checked { "true" } else { "false" }
-                    ));
-                }
-                WidgetKind::DatePicker => {
-                    let y = w.props.year;
-                    let m = w.props.month.clamp(1, 12);
-                    let d = w.props.day.clamp(1, 28);
-                    out.push_str(&format!(
-                        "            date_{}: NaiveDate::from_ymd_opt({}, {}, {}).unwrap(),\n",
-                        w.id, y, m, d
-                    ));
-                }
-                WidgetKind::Password => {
-                    out.push_str(&format!(
-                        "            pass_{}: \"{}\".to_owned(),\n",
-                        w.id,
-                        widget::escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::AngleSelector => {
-                    out.push_str(&format!(
-                        "            angle_{}: {:.3},\n",
-                        w.id, w.props.value
-                    ));
-                }
-                WidgetKind::TextArea => {
-                    out.push_str(&format!(
-                        "            textarea_{}: \"{}\".to_owned(),\n",
-                        w.id,
-                        widget::escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::DragValue => {
-                    out.push_str(&format!(
-                        "            drag_{}: {:.3},\n",
-                        w.id, w.props.value
-                    ));
-                }
-                WidgetKind::ColorPicker => {
-                    out.push_str(&format!(
-                        "            color_{}: egui::Color32::from_rgba_unmultiplied({}, {}, {}, {}),\n",
-                        w.id, w.props.color[0], w.props.color[1], w.props.color[2], w.props.color[3]
-                    ));
-                }
-                WidgetKind::Code => {
-                    out.push_str(&format!(
-                        "            code_{}: \"{}\".to_owned(),\n",
-                        w.id,
-                        widget::escape(&w.props.text)
-                    ));
-                }
-                _ => {}
-            }
-        }
-        out.push_str("        }\n");
-        out.push_str("    }\n");
-        out.push_str("}\n\n");
-
-        // helper macro to emit a widget block at rect (origin + local pos)
-        let emit_widget = |w: &Widget, out: &mut String, origin: &str| {
-            let pos = w.pos;
-            let size = w.size;
-            out.push_str(&format!("    ui.push_id((\"widget\", {}), |ui| {{\n", w.id));
-            match w.kind {
-				WidgetKind::MenuButton=>{
-					let items_code = if w.props.items.is_empty() {
-						"\"Item\".to_string()".to_owned()
-					} else {
-						w.props.items.iter().map(|s| format!("\"{}\".to_string()", escape(s))).collect::<Vec<_>>().join(", ")
-					};
-					out.push_str(&format!(
-						"    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{\n",
-						x=w.pos.x, y=w.pos.y, w=w.size.x, h=w.size.y
-					));
-					out.push_str(&format!("        let items = vec![{items}];\n", items=items_code));
-					out.push_str(&format!("        ui.push_id((\"menu_button\", {}), |ui| {{\n", w.id));
-					out.push_str(&format!(
-						"            ui.menu_button(\"{}\", |ui| {{\n", escape(&w.props.text)
-					));
-					out.push_str(&format!(
-						"                for (i, it) in items.iter().enumerate() {{ if ui.button(it).clicked() {{ state.sel_{id} = i; ui.close_kind(egui::UiKind::Menu); }} }}\n",
-						id = w.id
-					));
-					out.push_str("            });\n");
-					out.push_str("        });\n");
-					out.push_str("    });\n");
-				}
-                WidgetKind::Label => out.push_str(&format!(
-                    "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.label(\"{}\"); }});\n",
-                    pos.x,pos.y,size.x,size.y,escape(&w.props.text)
-                )),
-                WidgetKind::Small => out.push_str(&format!(
-                    "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.small(\"{}\"); }});\n",
-                    pos.x,pos.y,size.x,size.y,escape(&w.props.text)
-                )),
-                WidgetKind::Monospace => out.push_str(&format!(
-                    "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.monospace(\"{}\"); }});\n",
-                    pos.x,pos.y,size.x,size.y,escape(&w.props.text)
-                )),
-                WidgetKind::Button => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.add_sized(egui::vec2({:.1},{:.1}), egui::Button::new(\"{}\")); }});\n",
-                        pos.x, pos.y, size.x, size.y, size.x, size.y, escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::ImageTextButton => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-							{origin} + egui::vec2({x:.1},{y:.1}), \
-							egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-							ui.add_sized(egui::vec2({w:.1},{h:.1}), \
-								egui::Button::new(format!(\"{{}}  {{}}\", \"{icon}\", \"{text}\")) \
-							); \
-						}});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        icon = escape(&w.props.icon),
-                        text = escape(&w.props.text),
-                    ));
-                }
-                WidgetKind::Checkbox => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.checkbox(&mut state.checked_{}, \"{}\"); }});\n",
-                        pos.x, pos.y, size.x, size.y, w.id, escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::TextEdit => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.add_sized(egui::vec2({:.1},{:.1}), egui::TextEdit::singleline(&mut state.text_{}).hint_text(\"{}\")); }});\n",
-                        pos.x, pos.y, size.x, size.y, size.x, size.y, w.id, escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::Slider => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.add_sized(egui::vec2({:.1},{:.1}), egui::Slider::new(&mut state.value_{}, {:.3}..={:.3}).text(\"{}\")); }});\n",
-                        pos.x, pos.y, size.x, size.y, size.x, size.y, w.id, w.props.min, w.props.max, escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::ProgressBar => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.add_sized(egui::vec2({:.1},{:.1}), egui::ProgressBar::new(state.progress_{}).show_percentage()); }});\n",
-                        pos.x, pos.y, size.x, size.y, size.x, size.y, w.id
-                    ));
-                }
-                WidgetKind::RadioGroup => {
-                    let items_code = if w.props.items.is_empty() {
-                        "\"Item\".to_string()".to_owned()
-                    } else {
-                        w.props
-                            .items
-                            .iter()
-                            .map(|s| format!("\"{}\".to_string()", escape(s)))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    };
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{\n",
-                        pos.x, pos.y, size.x, size.y
-                    ));
-                    out.push_str(&format!("        let items = vec![{}];\n", items_code));
-                    out.push_str(&format!(
-                        "        for (i, it) in items.iter().enumerate() {{ if ui.add(egui::RadioButton::new(state.sel_{} == i, it)).clicked() {{ state.sel_{} = i; }} }}\n",
-                        w.id, w.id
-                    ));
-                    out.push_str("    });\n");
-                }
-                WidgetKind::Link => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.link(\"{}\"); }});\n",
-                        pos.x, pos.y, size.x, size.y, escape(&w.props.text)
-                    ));
-                }
-                WidgetKind::Hyperlink => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.hyperlink_to(\"{}\", \"{}\"); }});\n",
-                        pos.x, pos.y, size.x, size.y, escape(&w.props.text), escape(&w.props.url)
-                    ));
-                }
-                WidgetKind::SelectableLabel => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ if ui.add(egui::Button::selectable(state.sel_{}, \"{}\")).clicked() {{ state.sel_{} = !state.sel_{}; }} }});\n",
-                        pos.x, pos.y, size.x, size.y, w.id, escape(&w.props.text), w.id, w.id
-                    ));
-                }
-                WidgetKind::ComboBox => {
-                    let items_code = if w.props.items.is_empty() {
-                        "\"Item\".to_string()".to_owned()
-                    } else {
-                        w.props
-                            .items
-                            .iter()
-                            .map(|s| format!("\"{}\".to_string()", escape(s)))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    };
-
-                    out.push_str(&format!(
-						"    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{\n",
-						x = pos.x, y = pos.y, w = size.x, h = size.y
-					));
-                    out.push_str(&format!(
-                        "        let items = vec![{items}];\n",
-                        items = items_code
-                    ));
-                    out.push_str(&format!(
-                        "        egui::ComboBox::from_id_source({id})\n",
-                        id = w.id
-                    ));
-                    out.push_str(&format!("            .width({:.1})\n", size.x));
-                    out.push_str(&format!(
-						"            .selected_text(items.get(state.sel_{id}).cloned().unwrap_or_else(|| \"\".to_string()))\n",
-						id = w.id
-					));
-                    out.push_str("            .show_ui(ui, |ui| {\n");
-                    out.push_str(&format!(
-						"                for (i, it) in items.iter().enumerate() {{ ui.selectable_value(&mut state.sel_{id}, i, it.clone()); }}\n",
-						id = w.id
-					));
-                    out.push_str("            });\n");
-                    out.push_str("    });\n");
-                }
-                WidgetKind::Separator => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.separator(); }});\n",
-                        pos.x, pos.y, size.x, size.y
-                    ));
-                }
-                WidgetKind::CollapsingHeader => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ egui::CollapsingHeader::new(\"{}\").id_salt((\"collapsing_header\", {})).default_open(state.open_{}).show(ui, |ui| {{ ui.label(\"… place your inner content here …\"); }}); }});\n",
-                        pos.x, pos.y, size.x, size.y, escape(&w.props.text), w.id, w.id
-                    ));
-                }
-                WidgetKind::DatePicker => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{ ui.horizontal(|ui| {{ ui.label(\"{}\"); let date_picker_id = format!(\"date_picker_{}\", {}); ui.add(DatePickerButton::new(&mut state.date_{}).id_salt(&date_picker_id)); }}); }});\n",
-                        pos.x, pos.y, size.x, size.y, escape(&w.props.text), w.id, w.id, w.id
-                    ));
-                }
-                WidgetKind::Password => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-							{origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-							ui.add_sized(egui::vec2({w:.1},{h:.1}), \
-								egui::TextEdit::singleline(&mut state.pass_{id}).password(true).hint_text(\"password\") \
-							); \
-						}});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                    ));
-                }
-                WidgetKind::AngleSelector => {
-                    out.push_str(&format!(
-						"    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-							{origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-							ui.add_sized(egui::vec2({w:.1},{h:.1}), \
-								egui::Slider::new(&mut state.angle_{id}, {min:.3}..={max:.3}).suffix(\"°\").text(\"{label}\") \
-							); \
-						}});\n",
-						x=pos.x,y=pos.y,w=size.x,h=size.y,id=w.id,
-						min=w.props.min, max=w.props.max, label=escape(&w.props.text)
-					));
-                }
-                WidgetKind::Tree => {
-                    // Helpers live only in the generator (not emitted), so we can use any Rust we want here:
-                    #[derive(Clone)]
-                    struct Node {
-                        label: String,
-                        children: Vec<Node>,
-                    }
-
-                    fn parse_nodes(lines: &[String]) -> Vec<Node> {
-                        let items: Vec<(usize, String)> = lines
-                            .iter()
-                            .map(|s| {
-                                let indent = s.chars().take_while(|c| *c == ' ').count() / 2;
-                                (indent, s.trim().to_string())
-                            })
-                            .filter(|(_, s)| !s.is_empty())
-                            .collect();
-
-                        fn build<I: Iterator<Item = (usize, String)>>(
-                            it: &mut std::iter::Peekable<I>,
-                            level: usize,
-                        ) -> Vec<Node> {
-                            let mut out = Vec::new();
-                            while let Some((ind, _)) = it.peek().cloned() {
-                                if ind < level {
-                                    break;
-                                }
-                                if ind > level {
-                                    break;
-                                }
-                                let (_, label) = it.next().unwrap();
-                                let children = build(it, level + 1);
-                                out.push(Node { label, children });
-                            }
-                            out
-                        }
-
-                        let mut it = items.into_iter().peekable();
-                        build(&mut it, 0)
-                    }
-
-                    fn nodes_to_literal(nodes: &[Node]) -> String {
-                        fn one(n: &Node) -> String {
-                            let kids = if n.children.is_empty() {
-                                "vec![]".to_string()
-                            } else {
-                                format!(
-                                    "vec![{}]",
-                                    n.children.iter().map(one).collect::<Vec<_>>().join(", ")
-                                )
-                            };
-                            format!(
-                                "GenTreeNode {{ label: \"{}\".to_string(), children: {} }}",
-                                crate::widget::escape(&n.label),
-                                kids
-                            )
-                        }
-                        format!(
-                            "vec![{}]",
-                            nodes.iter().map(one).collect::<Vec<_>>().join(", ")
-                        )
-                    }
-
-                    let items = if w.props.items.is_empty() {
-                        vec!["Root".into(), "  Child".into()]
-                    } else {
-                        w.props.items.clone()
-                    };
-
-                    let nodes_literal = {
-                        let nodes = parse_nodes(&items);
-                        nodes_to_literal(&nodes)
-                    };
-
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-							{origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-							let nodes: Vec<GenTreeNode> = {nodes}; \
-							egui::ScrollArea::vertical().id_salt((\"tree_scroll\", {id})).auto_shrink([false,false]).show(ui, |ui| {{ \
-								let mut path = Vec::new(); \
-								gen_show_tree(ui, &nodes, &mut path); \
-							}}); \
-						}});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                        nodes = nodes_literal,
-                    ));
-                }
-                WidgetKind::TextArea => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.add_sized(egui::vec2({w:.1},{h:.1}), \
-                                egui::TextEdit::multiline(&mut state.textarea_{id}).desired_rows(5) \
-                            ); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                    ));
-                }
-                WidgetKind::DragValue => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.horizontal(|ui| {{ \
-                                ui.label(\"{label}\"); \
-                                ui.add(egui::DragValue::new(&mut state.drag_{id}).range({min:.3}..={max:.3})); \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                        label = escape(&w.props.text),
-                        min = w.props.min,
-                        max = w.props.max,
-                    ));
-                }
-                WidgetKind::Spinner => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.add(egui::Spinner::new()); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                    ));
-                }
-                WidgetKind::ColorPicker => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.horizontal(|ui| {{ \
-                                ui.label(\"{label}\"); \
-                                egui::color_picker::color_edit_button_srgba(ui, &mut state.color_{id}, egui::color_picker::Alpha::OnlyBlend); \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                        label = escape(&w.props.text),
-                    ));
-                }
-                WidgetKind::Code => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            egui::ScrollArea::vertical().id_salt((\"code_scroll\", {id})).auto_shrink([false,false]).show(ui, |ui| {{ \
-                                ui.add(egui::TextEdit::multiline(&mut state.code_{id}).code_editor().desired_width({w:.1}).desired_rows(8)); \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                    ));
-                }
-                WidgetKind::Heading => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.heading(\"{text}\"); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        text = escape(&w.props.text),
-                    ));
-                }
-                WidgetKind::Image => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.add(egui::Image::new(\"{uri}\").fit_to_exact_size(egui::vec2({w:.1},{h:.1}))); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        uri = escape(&w.props.url),
-                    ));
-                }
-                WidgetKind::Placeholder => {
-                    let c = w.props.color;
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            egui::Frame::NONE.fill(egui::Color32::from_rgba_unmultiplied({r},{g},{b},{a})).corner_radius(4.0).show(ui, |ui| {{ \
-                                ui.set_min_size(egui::vec2({w:.1},{h:.1})); \
-                                ui.centered_and_justified(|ui| ui.label(\"{text}\")); \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        r = c[0], g = c[1], b = c[2], a = c[3],
-                        text = escape(&w.props.text),
-                    ));
-                }
-                WidgetKind::Group => {
-                    let title_code = if w.props.text.is_empty() {
-                        String::new()
-                    } else {
-                        format!("ui.strong(\"{}\"); ui.separator(); ", escape(&w.props.text))
-                    };
-                    let layout_fn = if w.props.horizontal { "horizontal" } else { "vertical" };
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            egui::Frame::group(ui.style()).show(ui, |ui| {{ \
-                                ui.set_min_size(egui::vec2({iw:.1},{ih:.1})); \
-                                ui.{layout_fn}(|ui| {{ {title}/* group contents */ }}); \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        iw = size.x - 12.0,
-                        ih = size.y - 12.0,
-                        title = title_code,
-                        layout_fn = layout_fn,
-                    ));
-                }
-                WidgetKind::ScrollBox => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            egui::ScrollArea::both().id_salt((\"scroll_box\", {id})).max_width({sw:.1}).max_height({sh:.1}).auto_shrink([false,false]).show(ui, |ui| {{ \
-                                ui.label(\"{text}\"); \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                        sw = size.x - 4.0,
-                        sh = size.y - 4.0,
-                        text = escape(&w.props.text),
-                    ));
-                }
-                WidgetKind::TabBar => {
-                    let tabs_code: String = w.props.items.iter().enumerate().map(|(i, tab)| {
-                        format!("ui.selectable_value(&mut state.tab_{id}, {i}, \"{tab}\"); ",
-                            id = w.id, i = i, tab = escape(tab))
-                    }).collect();
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.horizontal(|ui| {{ {tabs} }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        tabs = tabs_code,
-                    ));
-                }
-                WidgetKind::Columns => {
-                    out.push_str(&format!(
-                        "    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(\
-                            {origin} + egui::vec2({x:.1},{y:.1}), egui::vec2({w:.1},{h:.1}))), |ui| {{ \
-                            ui.columns({cols}, |columns| {{ \
-                                for col in columns.iter_mut() {{ col.label(\"{text}\"); }} \
-                            }}); \
-                        }});\n",
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        cols = w.props.columns.max(1),
-                        text = escape(&w.props.text),
-                    ));
-                }
-                WidgetKind::Window => {
-                    let title = escape(&w.props.text);
-                    out.push_str(&format!(
-                        "    egui::Window::new(\"{title}\").default_pos({origin} + egui::vec2({x:.1},{y:.1})).default_size(egui::vec2({w:.1},{h:.1})).open(&mut state.window_{id}_open).show(ctx, |ui| {{ \
-                            /* window contents */ \
-                        }});\n",
-                        title = title,
-                        x = pos.x,
-                        y = pos.y,
-                        w = size.x,
-                        h = size.y,
-                        id = w.id,
-                    ));
-                }
-            }
-            out.push_str("    });\n");
-        };
-
-        let mut top = Vec::new();
-        let mut bottom = Vec::new();
-        let mut left = Vec::new();
-        let mut right = Vec::new();
-        let mut center = Vec::new();
-        let mut free = Vec::new();
-        for w in &self.project.widgets {
-            match w.area {
-                Top => top.push(w),
-                Bottom => bottom.push(w),
-                Left => left.push(w),
-                Right => right.push(w),
-                Center => center.push(w),
-                Free => free.push(w),
-            }
-        }
-
-        out.push_str("fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {\n");
-
-        // TOP
-        out.push_str("    if state.enable_top {\n");
-        out.push_str("        egui::TopBottomPanel::top(\"gen_top\")\n");
-        out.push_str("            .resizable(true)\n");
-        out.push_str("            .show(ctx, |ui| {\n");
-        for w in top {
-            emit_widget(w, &mut out, "ui.min_rect().min");
-        }
-        out.push_str("            });\n");
-        out.push_str("    }\n");
-
-        // BOTTOM
-        out.push_str("    if state.enable_bottom {\n");
-        out.push_str("        egui::TopBottomPanel::bottom(\"gen_bottom\")\n");
-        out.push_str("            .resizable(true)\n");
-        out.push_str("            .show(ctx, |ui| {\n");
-        for w in bottom {
-            emit_widget(w, &mut out, "ui.min_rect().min");
-        }
-        out.push_str("            });\n");
-        out.push_str("    }\n");
-
-        // LEFT
-        out.push_str("    if state.enable_left {\n");
-        out.push_str("        egui::SidePanel::left(\"gen_left\")\n");
-        out.push_str("            .resizable(true)\n");
-        out.push_str("            .show(ctx, |ui| {\n");
-        for w in left {
-            emit_widget(w, &mut out, "ui.min_rect().min");
-        }
-        out.push_str("            });\n");
-        out.push_str("    }\n");
-
-        // RIGHT
-        out.push_str("    if state.enable_right {\n");
-        out.push_str("        egui::SidePanel::right(\"gen_right\")\n");
-        out.push_str("            .resizable(true)\n");
-        out.push_str("            .show(ctx, |ui| {\n");
-        for w in right {
-            emit_widget(w, &mut out, "ui.min_rect().min");
-        }
-        out.push_str("            });\n");
-        out.push_str("    }\n");
-
-        // CENTER (+ FREE): use CentralPanel; widgets are placed absolutely within it.
-        out.push_str("    egui::CentralPanel::default().show(ctx, |ui| {\n");
-        // fixed logical canvas (keeps your designed size)
-        out.push_str(&format!(
-			"        let canvas = egui::Rect::from_min_size(ui.min_rect().min, egui::vec2({:.1}, {:.1}));\n",
-			self.project.canvas_size.x, self.project.canvas_size.y
-		));
-        out.push_str("        let _ = ui.allocate_painter(canvas.size(), egui::Sense::hover());\n");
-        for w in center {
-            emit_widget(w, &mut out, "canvas.min");
-        }
-        for w in free {
-            emit_widget(w, &mut out, "canvas.min");
-        }
-        out.push_str("    });\n");
-
-        out.push_str("}\n\n");
-
-        // ---------- Example eframe app (updated to call generated_ui with ctx) ----------
-        if self.codegen_comments {
+        // ---------- Example eframe app, calling generated_ui with ctx ----------
+        if self.comments {
             out.push_str("// =============================================================================\n");
             out.push_str("// Application entry point\n");
             out.push_str("// =============================================================================\n\n");
         }
-
-        out.push_str(
-            "pub struct GeneratedApp {\n\
-			     state: GeneratedState,\n\
-			 }\n\n\
-			 impl Default for GeneratedApp {\n\
-			     fn default() -> Self {\n\
-			         Self { state: Default::default() }\n\
-			     }\n\
-			 }\n\n\
-			 impl eframe::App for GeneratedApp {\n\
-			     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {\n\
-			         generated_ui(ctx, &mut self.state);\n\
-			     }\n\
-			 }\n\n\
-			 fn main() -> eframe::Result<()> {\n\
-			     let native_options = eframe::NativeOptions::default();\n\
-			     eframe::run_native(\n\
-			         \"Generated UI\",\n\
-			         native_options,\n\
-			         Box::new(|_cc| Ok(Box::new(GeneratedApp::default()))),\n\
-			     )\n\
-			 }\n",
-        );
-
+        out.push_str(APP_AND_MAIN);
         out
     }
 
@@ -909,93 +462,483 @@ impl Generator<'_> {
         out
     }
 
-    /// Generate only the UI function (for embedding in existing code)
+    /// Generate only the state and the UI function (for embedding in existing code).
+    ///
+    /// The output needs `egui` in scope; the date picker also needs the `egui_extras` (with its
+    /// `chrono` feature) and `chrono` crates.
     fn generate_ui_only(&self) -> String {
         let mut out = String::new();
 
-        if self.codegen_comments {
+        if self.comments {
             out.push_str("// UI function generated by egui RAD GUI Builder\n");
-            out.push_str("// Embed this in your existing application\n\n");
+            out.push_str("// Embed this in your existing application\n");
+            out.push_str("// Needs `egui` in scope (for example `use eframe::egui;`); a date picker also needs\n");
+            out.push_str("// the `egui_extras` (feature `chrono`) and `chrono` crates.\n\n");
         }
 
-        // We need to include the state struct since UI references it
+        // The UI function references the state, so the output carries it too.
         out.push_str("// Required state struct for the UI\n");
+        out.push_str(&self.helpers());
+        out.push_str(&self.state_items());
+        out.push_str("// Call this function from your eframe::App::update method:\n");
+        out.push_str("// generated_ui(ctx, &mut self.state);\n\n");
+        out.push_str(&self.ui_function());
+        out
+    }
 
-        // Generate just the state struct and the UI function
-        // We'll extract parts from generate_single_file
+    /// The support code the widgets need (each item followed by a blank line).
+    fn helpers(&self) -> String {
         let has_tree = self
             .project
             .widgets
             .iter()
             .any(|w| matches!(w.kind, WidgetKind::Tree));
         if has_tree {
-            out.push_str(
-                "#[derive(Clone)]\n\
-                 struct GenTreeNode { label: String, children: Vec<GenTreeNode> }\n\
-                 \n\
-                 fn gen_show_tree(ui: &mut egui::Ui, nodes: &[GenTreeNode], path: &mut Vec<usize>) {\n\
-                     for (idx, n) in nodes.iter().enumerate() {\n\
-                         if n.children.is_empty() { ui.label(&n.label); }\n\
-                         else {\n\
-                             path.push(idx);\n\
-                             egui::CollapsingHeader::new(&n.label).id_salt((\"tree_node\", path.clone())).show(ui, |ui| gen_show_tree(ui, &n.children, path));\n\
-                             path.pop();\n\
-                         }\n\
-                     }\n\
-                 }\n\n",
-            );
+            format!("{TREE_HELPERS}\n")
+        } else {
+            String::new()
         }
+    }
+
+    /// `struct GeneratedState` and its `Default`, followed by a blank line.
+    fn state_items(&self) -> String {
+        let fields: Vec<StateField> = self
+            .project
+            .widgets
+            .iter()
+            .filter_map(state_field)
+            .collect();
+        let flag = |on: bool| if on { "true" } else { "false" };
+        let mut out = String::new();
 
         out.push_str("struct GeneratedState {\n");
         out.push_str(
             "    enable_top: bool, enable_bottom: bool, enable_left: bool, enable_right: bool,\n",
         );
-        for w in &self.project.widgets {
-            match w.kind {
-                WidgetKind::TextEdit => out.push_str(&format!("    text_{}: String,\n", w.id)),
-                WidgetKind::Checkbox => out.push_str(&format!("    checked_{}: bool,\n", w.id)),
-                WidgetKind::Slider => out.push_str(&format!("    value_{}: f32,\n", w.id)),
-                WidgetKind::ProgressBar => out.push_str(&format!("    progress_{}: f32,\n", w.id)),
-                WidgetKind::SelectableLabel => out.push_str(&format!("    sel_{}: bool,\n", w.id)),
-                WidgetKind::RadioGroup | WidgetKind::ComboBox | WidgetKind::MenuButton => {
-                    out.push_str(&format!("    sel_{}: usize,\n", w.id))
-                }
-                WidgetKind::CollapsingHeader => {
-                    out.push_str(&format!("    open_{}: bool,\n", w.id))
-                }
-                WidgetKind::DatePicker => {
-                    out.push_str(&format!("    date_{}: chrono::NaiveDate,\n", w.id))
-                }
-                WidgetKind::Password => out.push_str(&format!("    pass_{}: String,\n", w.id)),
-                WidgetKind::AngleSelector => out.push_str(&format!("    angle_{}: f32,\n", w.id)),
-                WidgetKind::TextArea => out.push_str(&format!("    textarea_{}: String,\n", w.id)),
-                WidgetKind::DragValue => out.push_str(&format!("    drag_{}: f32,\n", w.id)),
-                WidgetKind::ColorPicker => {
-                    out.push_str(&format!("    color_{}: egui::Color32,\n", w.id))
-                }
-                WidgetKind::Code => out.push_str(&format!("    code_{}: String,\n", w.id)),
-                _ => {}
-            }
+        for f in &fields {
+            out.push_str(&format!("    {}: {},\n", f.name, f.ty));
         }
         out.push_str("}\n\n");
 
-        out.push_str("// Call this function from your eframe::App::update method:\n");
-        out.push_str("// generated_ui(ctx, &mut self.state);\n\n");
-
-        // Extract just the generated_ui function from single file output
-        let single = self.generate_single_file();
-        if let Some(start) = single.find("fn generated_ui(") {
-            // Find the end of the function (look for the closing brace followed by app struct)
-            if let Some(end) = single[start..].find("\npub struct GeneratedApp") {
-                out.push_str(&single[start..start + end]);
-            } else {
-                // Fallback: include from generated_ui to end
-                out.push_str(&single[start..]);
-            }
+        out.push_str("impl Default for GeneratedState {\n");
+        out.push_str("    fn default() -> Self {\n");
+        out.push_str("        Self {\n");
+        out.push_str(&format!(
+            "            enable_top: {}, enable_bottom: {}, enable_left: {}, enable_right: {},\n",
+            flag(self.project.panel_top_enabled),
+            flag(self.project.panel_bottom_enabled),
+            flag(self.project.panel_left_enabled),
+            flag(self.project.panel_right_enabled),
+        ));
+        for f in &fields {
+            out.push_str(&format!("            {}: {},\n", f.name, f.init));
         }
-
+        out.push_str("        }\n");
+        out.push_str("    }\n");
+        out.push_str("}\n\n");
         out
     }
+
+    /// `fn generated_ui`: the dock panels, then the central canvas.
+    fn ui_function(&self) -> String {
+        let mut out = String::new();
+        out.push_str("fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {\n");
+
+        for (area, flag, panel) in PANELS {
+            out.push_str(&format!("    if state.{flag} {{\n"));
+            out.push_str(&format!("        {panel}\n"));
+            out.push_str("            .resizable(true)\n");
+            out.push_str("            .show(ctx, |ui| {\n");
+            out.push_str(&indent(&self.area_widgets(&[area], "ui.min_rect().min"), 3));
+            out.push_str("            });\n");
+            out.push_str("    }\n");
+        }
+
+        // CENTER (+ FREE): use CentralPanel; widgets are placed absolutely within it.
+        out.push_str("    egui::CentralPanel::default().show(ctx, |ui| {\n");
+        // fixed logical canvas (keeps your designed size)
+        out.push_str(&format!(
+            "        let canvas = egui::Rect::from_min_size(ui.min_rect().min, egui::vec2({:.1}, {:.1}));\n",
+            self.project.canvas_size.x, self.project.canvas_size.y
+        ));
+        out.push_str("        let _ = ui.allocate_painter(canvas.size(), egui::Sense::hover());\n");
+        out.push_str(&indent(
+            &self.area_widgets(&[DockArea::Center, DockArea::Free], "canvas.min"),
+            2,
+        ));
+        out.push_str("    });\n");
+        out.push_str("}\n");
+        out
+    }
+
+    /// The code of the widgets of the given areas (in that order, each in project order), placed
+    /// absolutely from `origin`.
+    fn area_widgets(&self, areas: &[DockArea], origin: &str) -> String {
+        let placement = Placement::Absolute { origin };
+        areas
+            .iter()
+            .flat_map(|area| self.project.widgets.iter().filter(move |w| w.area == *area))
+            .map(|w| format!("{}\n", self.emit_widget(w, &placement)))
+            .collect()
+    }
+
+    /// The code of one widget: a block that does not end with a newline.
+    fn emit_widget(&self, w: &Widget, placement: &Placement) -> String {
+        let code = match self.body(w) {
+            Body::Widget(body) => self.place(w, placement, &decorate_widget(w, &body)),
+            Body::Block(statements) => self.place(w, placement, &decorate_block(w, &statements)),
+            Body::Window { contents } => self.window(w, placement, &contents),
+        };
+        closure_block(
+            &format!("ui.push_id((\"widget\", {}), |ui| {{", w.id),
+            &code,
+            "});",
+        )
+    }
+
+    /// Places `statements` at the widget's rect.
+    fn place(&self, w: &Widget, placement: &Placement, statements: &str) -> String {
+        let Placement::Absolute { origin } = placement;
+        let open = format!(
+            "ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{",
+            w.pos.x, w.pos.y, w.size.x, w.size.y
+        );
+        closure_inline_or_block(&open, statements, "});")
+    }
+
+    /// A window floats on its own: it is positioned with `default_pos`, not placed in a rect, and
+    /// its decorations go inside and around `show`.
+    fn window(&self, w: &Widget, placement: &Placement, contents: &str) -> String {
+        let Placement::Absolute { origin } = placement;
+        let contents = if w.props.enabled {
+            contents.to_owned()
+        } else {
+            closure_inline_or_block("ui.add_enabled_ui(false, |ui| {", contents, "});")
+        };
+        let show = format!(
+            "egui::Window::new(\"{}\").default_pos({origin} + egui::vec2({:.1},{:.1})).default_size(egui::vec2({:.1},{:.1})).open(&mut state.window_{}_open).show(ctx, |ui| {{ {contents} }})",
+            lit(&w.props.text),
+            w.pos.x,
+            w.pos.y,
+            w.size.x,
+            w.size.y,
+            w.id,
+        );
+        let tooltip = optional_call("on_hover_text", &w.props.tooltip);
+        if tooltip.is_empty() {
+            format!("{show};")
+        } else {
+            format!("if let Some(window) = {show} {{ window.response{tooltip}; }}")
+        }
+    }
+
+    /// The kind-specific code of a widget.
+    fn body(&self, w: &Widget) -> Body {
+        let p = &w.props;
+        let id = w.id;
+        let text = lit(&p.text);
+        let (width, height) = (w.size.x, w.size.y);
+        // `.on_hover_text(..)` for the kinds whose body attaches the tooltip itself (blocks).
+        let tip = optional_call("on_hover_text", &p.tooltip);
+        match w.kind {
+            WidgetKind::Label => Body::Widget(
+                WidgetBody::new(format!("egui::Label::new(\"{text}\")"))
+                    .shorthand(format!("ui.label(\"{text}\")")),
+            ),
+            WidgetKind::Small => Body::Widget(
+                WidgetBody::new(format!(
+                    "egui::Label::new(egui::RichText::new(\"{text}\").small())"
+                ))
+                .shorthand(format!("ui.small(\"{text}\")")),
+            ),
+            WidgetKind::Monospace => Body::Widget(
+                WidgetBody::new(format!(
+                    "egui::Label::new(egui::RichText::new(\"{text}\").monospace())"
+                ))
+                .shorthand(format!("ui.monospace(\"{text}\")")),
+            ),
+            WidgetKind::Heading => Body::Widget(
+                WidgetBody::new(format!(
+                    "egui::Label::new(egui::RichText::new(\"{text}\").heading())"
+                ))
+                .shorthand(format!("ui.heading(\"{text}\")")),
+            ),
+            WidgetKind::Button => Body::Widget(
+                WidgetBody::new(format!("egui::Button::new(\"{text}\")")).sized(),
+            ),
+            WidgetKind::ImageTextButton => Body::Widget(
+                WidgetBody::new(format!(
+                    "egui::Button::new(format!(\"{{}}  {{}}\", \"{}\", \"{text}\"))",
+                    lit(&p.icon)
+                ))
+                .sized(),
+            ),
+            WidgetKind::Checkbox => Body::Widget(
+                WidgetBody::new(format!(
+                    "egui::Checkbox::new(&mut state.checked_{id}, \"{text}\")"
+                ))
+                .shorthand(format!("ui.checkbox(&mut state.checked_{id}, \"{text}\")")),
+            ),
+            WidgetKind::TextEdit => Body::Widget(
+                WidgetBody::new(format!(
+                    "egui::TextEdit::singleline(&mut state.text_{id}){}",
+                    optional_call("hint_text", &p.hint)
+                ))
+                .sized(),
+            ),
+            WidgetKind::Password => Body::Widget(
+                WidgetBody::new(format!(
+                    "egui::TextEdit::singleline(&mut state.pass_{id}).password(true){}",
+                    optional_call("hint_text", &p.hint)
+                ))
+                .sized(),
+            ),
+            WidgetKind::TextArea => Body::Widget(
+                WidgetBody::new(format!(
+                    "egui::TextEdit::multiline(&mut state.textarea_{id}).desired_rows(5){}",
+                    optional_call("hint_text", &p.hint)
+                ))
+                .sized(),
+            ),
+            WidgetKind::Slider => Body::Widget(
+                WidgetBody::new(format!(
+                    "egui::Slider::new(&mut state.value_{id}, {:.3}..={:.3}).text(\"{text}\")",
+                    p.min, p.max
+                ))
+                .sized(),
+            ),
+            WidgetKind::AngleSelector => Body::Widget(
+                WidgetBody::new(format!(
+                    "egui::Slider::new(&mut state.angle_{id}, {:.3}..={:.3}).suffix(\"°\").text(\"{text}\")",
+                    p.min, p.max
+                ))
+                .sized(),
+            ),
+            WidgetKind::ProgressBar => Body::Widget(
+                WidgetBody::new(format!(
+                    "egui::ProgressBar::new(state.progress_{id}).show_percentage()"
+                ))
+                .sized(),
+            ),
+            WidgetKind::Link => {
+                Body::Widget(WidgetBody::new(format!("egui::Link::new(\"{text}\")")))
+            }
+            WidgetKind::Hyperlink => {
+                let url = lit(&p.url);
+                Body::Widget(
+                    WidgetBody::new(format!(
+                        "egui::Hyperlink::from_label_and_url(\"{text}\", \"{url}\")"
+                    ))
+                    .shorthand(format!("ui.hyperlink_to(\"{text}\", \"{url}\")")),
+                )
+            }
+            WidgetKind::SelectableLabel => Body::Widget(
+                WidgetBody::new(format!(
+                    "egui::Button::selectable(state.sel_{id}, \"{text}\")"
+                ))
+                .on_click(format!("state.sel_{id} = !state.sel_{id};")),
+            ),
+            WidgetKind::Separator => Body::Widget(
+                WidgetBody::new("egui::Separator::default()".to_owned())
+                    .shorthand("ui.separator()".to_owned()),
+            ),
+            WidgetKind::Spinner => {
+                Body::Widget(WidgetBody::new("egui::Spinner::new()".to_owned()))
+            }
+            WidgetKind::Image => Body::Widget(WidgetBody::new(format!(
+                "egui::Image::new(\"{}\").fit_to_exact_size(egui::vec2({width:.1},{height:.1}))",
+                lit(&p.url)
+            ))),
+            WidgetKind::DragValue => {
+                let drag = format!(
+                    "egui::DragValue::new(&mut state.drag_{id}).range({:.3}..={:.3}){}{}",
+                    p.min,
+                    p.max,
+                    optional_call("prefix", &p.prefix),
+                    optional_call("suffix", &p.suffix),
+                );
+                if p.text.is_empty() {
+                    Body::Widget(WidgetBody::new(drag))
+                } else {
+                    // The tooltip goes on the value, not on the label beside it.
+                    Body::Block(format!(
+                        "ui.horizontal(|ui| {{ ui.label(\"{text}\"); ui.add({drag}){tip}; }});"
+                    ))
+                }
+            }
+            WidgetKind::MenuButton => Body::Block(format!(
+                r#"let items = {items};
+ui.push_id(("menu_button", {id}), |ui| {{
+    ui.menu_button("{text}", |ui| {{
+        for (i, it) in items.iter().enumerate() {{ if ui.button(it).clicked() {{ state.sel_{id} = i; ui.close_kind(egui::UiKind::Menu); }} }}
+    }}){button};
+}});"#,
+                items = items_vec(&p.items),
+                button = response_tooltip("response", &tip),
+            )),
+            // Every radio button gets the tooltip.
+            WidgetKind::RadioGroup => Body::Block(format!(
+                r#"let items = {items};
+for (i, it) in items.iter().enumerate() {{ if ui.add(egui::RadioButton::new(state.sel_{id} == i, it)){tip}.clicked() {{ state.sel_{id} = i; }} }}"#,
+                items = items_vec(&p.items),
+            )),
+            WidgetKind::ComboBox => Body::Block(format!(
+                r#"let items = {items};
+egui::ComboBox::from_id_salt({id})
+    .width({width:.1})
+    .selected_text(items.get(state.sel_{id}).cloned().unwrap_or_else(|| "".to_string()))
+    .show_ui(ui, |ui| {{
+        for (i, it) in items.iter().enumerate() {{ ui.selectable_value(&mut state.sel_{id}, i, it.clone()); }}
+    }}){button};"#,
+                items = items_vec(&p.items),
+                button = response_tooltip("response", &tip),
+            )),
+            WidgetKind::CollapsingHeader => Body::Block(format!(
+                "egui::CollapsingHeader::new(\"{text}\").id_salt((\"collapsing_header\", {id})).default_open(state.open_{id}).show(ui, |ui| {{ ui.label(\"… place your inner content here …\"); }}){header};",
+                header = response_tooltip("header_response", &tip),
+            )),
+            WidgetKind::DatePicker => Body::Block(format!(
+                "ui.horizontal(|ui| {{ ui.label(\"{text}\"); ui.add(egui_extras::DatePickerButton::new(&mut state.date_{id}).id_salt(\"date_picker_{id}\")){tip}; }});"
+            )),
+            WidgetKind::ColorPicker => Body::Block(format!(
+                "ui.horizontal(|ui| {{ ui.label(\"{text}\"); egui::color_picker::color_edit_button_srgba(ui, &mut state.color_{id}, egui::color_picker::Alpha::OnlyBlend){tip}; }});"
+            )),
+            // The editor is the control; the scroll area around it has no response.
+            WidgetKind::Code => Body::Block(format!(
+                "egui::ScrollArea::vertical().id_salt((\"code_scroll\", {id})).auto_shrink([false,false]).show(ui, |ui| {{ ui.add(egui::TextEdit::multiline(&mut state.code_{id}).code_editor().desired_width({width:.1}).desired_rows(8)){tip}; }});"
+            )),
+            WidgetKind::Tree => {
+                let items = if p.items.is_empty() {
+                    vec!["Root".into(), "  Child".into()]
+                } else {
+                    p.items.clone()
+                };
+                let nodes = nodes_to_literal(&parse_nodes(&items));
+                let (bind, overlay) = scroll_area_tooltip(&tip);
+                Body::Block(format!(
+                    "let nodes: Vec<GenTreeNode> = {nodes}; {bind}egui::ScrollArea::vertical().id_salt((\"tree_scroll\", {id})).auto_shrink([false,false]).show(ui, |ui| {{ let mut path = Vec::new(); gen_show_tree(ui, &nodes, &mut path); }});{overlay}"
+                ))
+            }
+            // The frame's response is registered after its content, so it is hovered with it.
+            WidgetKind::Placeholder => {
+                let c = p.color;
+                Body::Block(format!(
+                    "egui::Frame::NONE.fill(egui::Color32::from_rgba_unmultiplied({},{},{},{})).corner_radius(4.0).show(ui, |ui| {{ ui.set_min_size(egui::vec2({width:.1},{height:.1})); ui.centered_and_justified(|ui| ui.label(\"{text}\")); }}){frame};",
+                    c[0], c[1], c[2], c[3],
+                    frame = response_tooltip("response", &tip),
+                ))
+            }
+            WidgetKind::Group => {
+                let title = if p.text.is_empty() {
+                    String::new()
+                } else {
+                    format!("ui.strong(\"{text}\"); ui.separator(); ")
+                };
+                let layout = if p.horizontal {
+                    "horizontal"
+                } else {
+                    "vertical"
+                };
+                Body::Block(format!(
+                    "egui::Frame::group(ui.style()).show(ui, |ui| {{ ui.set_min_size(egui::vec2({:.1},{:.1})); ui.{layout}(|ui| {{ {title}/* group contents */ }}); }}){frame};",
+                    width - 12.0,
+                    height - 12.0,
+                    frame = response_tooltip("response", &tip),
+                ))
+            }
+            WidgetKind::ScrollBox => {
+                let (bind, overlay) = scroll_area_tooltip(&tip);
+                Body::Block(format!(
+                    "{bind}egui::ScrollArea::both().id_salt((\"scroll_box\", {id})).max_width({:.1}).max_height({:.1}).auto_shrink([false,false]).show(ui, |ui| {{ ui.label(\"{text}\"); }});{overlay}",
+                    width - 4.0,
+                    height - 4.0,
+                ))
+            }
+            // Every tab gets the tooltip.
+            WidgetKind::TabBar => {
+                let tabs: String = p
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, tab)| {
+                        format!(
+                            "ui.selectable_value(&mut state.tab_{id}, {i}, \"{}\"){tip}; ",
+                            lit(tab)
+                        )
+                    })
+                    .collect();
+                Body::Block(format!("ui.horizontal(|ui| {{ {tabs}}});"))
+            }
+            // Every column's label gets the tooltip.
+            WidgetKind::Columns => Body::Block(format!(
+                "ui.columns({}, |columns| {{ for col in columns.iter_mut() {{ col.label(\"{text}\"){tip}; }} }});",
+                p.columns.max(1),
+            )),
+            WidgetKind::Window => Body::Window {
+                contents: "/* window contents */".to_owned(),
+            },
+        }
+    }
+}
+
+/// A node of the Tree widget's `items`, where two leading spaces mean one level of nesting.
+#[derive(Clone)]
+struct TreeNode {
+    label: String,
+    children: Vec<TreeNode>,
+}
+
+fn parse_nodes(lines: &[String]) -> Vec<TreeNode> {
+    let items: Vec<(usize, String)> = lines
+        .iter()
+        .map(|s| {
+            let indent = s.chars().take_while(|c| *c == ' ').count() / 2;
+            (indent, s.trim().to_string())
+        })
+        .filter(|(_, s)| !s.is_empty())
+        .collect();
+
+    fn build<I: Iterator<Item = (usize, String)>>(
+        it: &mut std::iter::Peekable<I>,
+        level: usize,
+    ) -> Vec<TreeNode> {
+        let mut out = Vec::new();
+        while let Some((ind, _)) = it.peek().cloned() {
+            if ind != level {
+                break;
+            }
+            let (_, label) = it.next().unwrap();
+            let children = build(it, level + 1);
+            out.push(TreeNode { label, children });
+        }
+        out
+    }
+
+    let mut it = items.into_iter().peekable();
+    build(&mut it, 0)
+}
+
+/// The `vec![GenTreeNode { .. }, ..]` literal of a node list.
+fn nodes_to_literal(nodes: &[TreeNode]) -> String {
+    fn one(n: &TreeNode) -> String {
+        let kids = if n.children.is_empty() {
+            "vec![]".to_string()
+        } else {
+            format!(
+                "vec![{}]",
+                n.children.iter().map(one).collect::<Vec<_>>().join(", ")
+            )
+        };
+        format!(
+            "GenTreeNode {{ label: \"{}\".to_string(), children: {} }}",
+            lit(&n.label),
+            kids
+        )
+    }
+    format!(
+        "vec![{}]",
+        nodes.iter().map(one).collect::<Vec<_>>().join(", ")
+    )
 }
 
 #[cfg(test)]
@@ -1004,7 +947,8 @@ mod tests {
     use crate::widget::WidgetId;
     use egui::pos2;
 
-    /// One widget of every kind, spread across dock areas, with two panels enabled.
+    /// One widget of every kind, spread across dock areas, with two panels enabled. Every
+    /// fourth widget has a tooltip and every fifth is disabled, so the snapshots show both.
     fn fixture_project() -> Project {
         let areas = [
             DockArea::Free,
@@ -1020,11 +964,11 @@ mod tests {
         for (i, k) in kinds.iter().enumerate() {
             let id = WidgetId::new(i as u64 + 1);
             let mut props = k.default_props();
-            // Codegen does not use `hint` yet: keep the v0.2.2 values so the snapshots hold.
-            match k {
-                WidgetKind::TextEdit => props.text = "Type here".into(),
-                WidgetKind::Password => props.text = "password".into(),
-                _ => {}
+            if i % 4 == 0 {
+                props.tooltip = format!("Tip {id}");
+            }
+            if i % 5 == 1 {
+                props.enabled = false;
             }
             project.widgets.push(Widget {
                 id,
@@ -1042,46 +986,477 @@ mod tests {
         project
     }
 
-    /// Snapshots may be checked out with CRLF line endings (Windows `core.autocrlf`).
-    fn snapshot(text: &str) -> String {
-        text.replace("\r\n", "\n")
+    /// A project with a single widget of `kind`, shaped by `edit`.
+    fn project_with(kind: WidgetKind, edit: impl FnOnce(&mut Widget)) -> Project {
+        let mut widget = Widget {
+            id: WidgetId::new(7),
+            kind,
+            pos: pos2(10.0, 20.0),
+            size: kind.default_size(),
+            z: 7,
+            area: DockArea::Free,
+            props: kind.default_props(),
+            parent: None,
+        };
+        edit(&mut widget);
+        Project {
+            widgets: vec![widget],
+            ..Project::default()
+        }
     }
 
     fn gen_with(format: CodeGenFormat, comments: bool) -> String {
         generate(&fixture_project(), &CodegenOptions { format, comments })
     }
 
+    fn single_file(project: &Project) -> String {
+        generate(
+            project,
+            &CodegenOptions {
+                format: CodeGenFormat::SingleFile,
+                comments: false,
+            },
+        )
+    }
+
+    /// The first line of `code` that contains `needle`, trimmed.
+    fn line_with<'a>(code: &'a str, needle: &str) -> &'a str {
+        code.lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no line contains {needle:?} in:\n{code}"))
+            .trim()
+    }
+
+    /// Compares `actual` with `src/codegen_snapshots/<name>`. Run the tests with
+    /// `UPDATE_SNAPSHOTS=1` to rewrite the snapshots, then review the diff.
+    fn assert_snapshot(name: &str, actual: &str) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("codegen_snapshots")
+            .join(name);
+        if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+            std::fs::write(&path, actual).unwrap();
+            return;
+        }
+        // Snapshots may be checked out with CRLF line endings (Windows `core.autocrlf`).
+        let expected = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+            .replace("\r\n", "\n");
+        if actual != expected {
+            let line = actual
+                .lines()
+                .zip(expected.lines())
+                .position(|(a, e)| a != e)
+                .unwrap_or_else(|| actual.lines().count().min(expected.lines().count()));
+            panic!(
+                "{name} differs from the generated code at line {}:\n  generated: {}\n  snapshot:  {}\n\
+                 Rerun with UPDATE_SNAPSHOTS=1 to rewrite the snapshots, then review the diff.",
+                line + 1,
+                actual.lines().nth(line).unwrap_or("<end of output>"),
+                expected.lines().nth(line).unwrap_or("<end of file>"),
+            );
+        }
+    }
+
     #[test]
     fn single_file_matches_snapshot() {
-        assert_eq!(
-            gen_with(CodeGenFormat::SingleFile, true),
-            snapshot(include_str!("codegen_snapshots/single_file.txt"))
+        assert_snapshot(
+            "single_file.txt",
+            &gen_with(CodeGenFormat::SingleFile, true),
         );
     }
 
     #[test]
     fn single_file_without_comments_matches_snapshot() {
-        assert_eq!(
-            gen_with(CodeGenFormat::SingleFile, false),
-            snapshot(include_str!(
-                "codegen_snapshots/single_file_no_comments.txt"
-            ))
+        assert_snapshot(
+            "single_file_no_comments.txt",
+            &gen_with(CodeGenFormat::SingleFile, false),
         );
     }
 
     #[test]
     fn separate_files_matches_snapshot() {
-        assert_eq!(
-            gen_with(CodeGenFormat::SeparateFiles, true),
-            snapshot(include_str!("codegen_snapshots/separate_files.txt"))
+        assert_snapshot(
+            "separate_files.txt",
+            &gen_with(CodeGenFormat::SeparateFiles, true),
         );
     }
 
     #[test]
     fn ui_only_matches_snapshot() {
-        assert_eq!(
-            gen_with(CodeGenFormat::UiOnly, true),
-            snapshot(include_str!("codegen_snapshots/ui_only.txt"))
+        assert_snapshot("ui_only.txt", &gen_with(CodeGenFormat::UiOnly, true));
+    }
+
+    #[test]
+    fn tab_bar_and_window_declare_their_state() {
+        let tabs = single_file(&project_with(WidgetKind::TabBar, |w| w.props.selected = 2));
+        assert!(tabs.contains("    tab_7: usize,\n"), "{tabs}");
+        assert!(tabs.contains("            tab_7: 2,\n"), "{tabs}");
+        assert!(tabs.contains("ui.selectable_value(&mut state.tab_7, 2, \"Tab 3\");"));
+
+        // A selection past the last tab is kept inside the list.
+        let past = single_file(&project_with(WidgetKind::TabBar, |w| w.props.selected = 9));
+        assert!(past.contains("            tab_7: 2,\n"), "{past}");
+
+        let window = single_file(&project_with(WidgetKind::Window, |_| {}));
+        assert!(window.contains("    window_7_open: bool,\n"), "{window}");
+        assert!(
+            window.contains("            window_7_open: true,\n"),
+            "{window}"
         );
+        assert!(window.contains(".open(&mut state.window_7_open)"));
+    }
+
+    #[test]
+    fn tooltip_generates_on_hover_text() {
+        let tip = |w: &mut Widget| w.props.tooltip = "Say \"hi\"\nnow".into();
+        let button = single_file(&project_with(WidgetKind::Button, tip));
+        assert!(
+            button.contains(
+                "ui.add_sized(egui::vec2(160.0,32.0), egui::Button::new(\"Button\")).on_hover_text(\"Say \\\"hi\\\"\\nnow\");"
+            ),
+            "{button}"
+        );
+        // A shorthand widget keeps its shorthand.
+        let label = single_file(&project_with(WidgetKind::Label, tip));
+        assert!(
+            label.contains("ui.label(\"Label\").on_hover_text(\"Say \\\"hi\\\"\\nnow\");"),
+            "{label}"
+        );
+        // A window decorates the response of `show`.
+        let window = single_file(&project_with(WidgetKind::Window, tip));
+        assert!(
+            window.contains("if let Some(window) = egui::Window::new(\"Window Title\")"),
+            "{window}"
+        );
+        assert!(
+            window.contains("window.response.on_hover_text(\"Say"),
+            "{window}"
+        );
+        // No tooltip, no call.
+        let plain = single_file(&project_with(WidgetKind::Button, |_| {}));
+        assert!(!plain.contains("on_hover_text"), "{plain}");
+    }
+
+    /// egui hovers a scope only while no interactive widget is under the pointer, so a tooltip on
+    /// the response of a scope around a block never shows over its controls: every block kind
+    /// puts it on the response of its own control.
+    #[test]
+    fn block_tooltips_go_on_the_interactive_control() {
+        let tip = |w: &mut Widget| w.props.tooltip = "tip".into();
+        let generated = |kind: WidgetKind| single_file(&project_with(kind, tip));
+        // (kind, the code that must be in the output, how often)
+        let cases: [(WidgetKind, &str, usize); 14] = [
+            (
+                WidgetKind::ComboBox,
+                "}).response.on_hover_text(\"tip\");",
+                1,
+            ),
+            (
+                WidgetKind::MenuButton,
+                "}).response.on_hover_text(\"tip\");",
+                1,
+            ),
+            (
+                WidgetKind::RadioGroup,
+                "egui::RadioButton::new(state.sel_7 == i, it)).on_hover_text(\"tip\").clicked()",
+                1,
+            ),
+            (
+                WidgetKind::CollapsingHeader,
+                "}).header_response.on_hover_text(\"tip\");",
+                1,
+            ),
+            (
+                WidgetKind::DatePicker,
+                ".id_salt(\"date_picker_7\")).on_hover_text(\"tip\");",
+                1,
+            ),
+            (
+                WidgetKind::ColorPicker,
+                "egui::color_picker::Alpha::OnlyBlend).on_hover_text(\"tip\");",
+                1,
+            ),
+            (
+                WidgetKind::DragValue,
+                "ui.add(egui::DragValue::new(&mut state.drag_7).range(0.000..=100.000)).on_hover_text(\"tip\");",
+                1,
+            ),
+            (WidgetKind::TabBar, "\").on_hover_text(\"tip\"); ", 3),
+            (
+                WidgetKind::Code,
+                ".desired_rows(8)).on_hover_text(\"tip\");",
+                1,
+            ),
+            (
+                WidgetKind::Columns,
+                "col.label(\"Column content\").on_hover_text(\"tip\");",
+                1,
+            ),
+            (
+                WidgetKind::Group,
+                "/* group contents */ }); }).response.on_hover_text(\"tip\");",
+                1,
+            ),
+            (
+                WidgetKind::Placeholder,
+                "ui.label(\"Placeholder\")); }).response.on_hover_text(\"tip\");",
+                1,
+            ),
+            (
+                WidgetKind::Tree,
+                "let scroll = egui::ScrollArea::vertical()",
+                1,
+            ),
+            (
+                WidgetKind::ScrollBox,
+                "let scroll = egui::ScrollArea::both()",
+                1,
+            ),
+        ];
+        for (kind, expected, count) in cases {
+            let code = generated(kind);
+            assert_eq!(code.matches(expected).count(), count, "{kind:?}\n{code}");
+            // The tooltip is not on a scope around the block ...
+            assert!(!code.contains("ui.scope(|ui|"), "{kind:?}\n{code}");
+            // ... and not on the label beside a labelled control.
+            assert!(
+                !code.contains("ui.label(\"Value\").on_hover_text"),
+                "{kind:?}"
+            );
+            assert!(
+                !code.contains("ui.label(\"Color\").on_hover_text"),
+                "{kind:?}"
+            );
+            assert!(
+                !code.contains("ui.label(\"Pick a date\").on_hover_text"),
+                "{kind:?}"
+            );
+        }
+        // A scroll area has no response: a hover-only widget over its visible area, registered
+        // after the content, carries the tooltip.
+        for kind in [WidgetKind::Tree, WidgetKind::ScrollBox] {
+            let code = generated(kind);
+            assert!(
+                code.contains(
+                    "ui.interact(scroll.inner_rect, scroll.id.with(\"tooltip\"), egui::Sense::hover()).on_hover_text(\"tip\");"
+                ),
+                "{kind:?}\n{code}"
+            );
+            // Without a tooltip the scroll area is left as it was.
+            let plain = single_file(&project_with(kind, |_| {}));
+            assert!(
+                !plain.contains("scroll.inner_rect") && !plain.contains("let scroll"),
+                "{kind:?}\n{plain}"
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_widgets_use_add_enabled() {
+        let off = |w: &mut Widget| w.props.enabled = false;
+        // A widget value goes through `add_enabled`; a sized one keeps its size.
+        let check = single_file(&project_with(WidgetKind::Checkbox, off));
+        assert!(
+            check.contains(
+                "ui.add_enabled(false, egui::Checkbox::new(&mut state.checked_7, \"Checkbox\"));"
+            ),
+            "{check}"
+        );
+        let slider = single_file(&project_with(WidgetKind::Slider, off));
+        assert!(
+            slider.contains("ui.add_sized(egui::vec2(220.0,24.0), |ui: &mut egui::Ui| ui.add_enabled(false, egui::Slider::new(&mut state.value_7, 0.000..=100.000).text(\"Value\")));"),
+            "{slider}"
+        );
+        // A clickable widget still reacts to clicks.
+        let selectable = single_file(&project_with(WidgetKind::SelectableLabel, off));
+        assert!(
+            selectable.contains("if ui.add_enabled(false, egui::Button::selectable(state.sel_7, \"Selectable\")).clicked() { state.sel_7 = !state.sel_7; }"),
+            "{selectable}"
+        );
+        // Compound kinds and containers are disabled as a whole.
+        for kind in [
+            WidgetKind::ComboBox,
+            WidgetKind::MenuButton,
+            WidgetKind::RadioGroup,
+            WidgetKind::CollapsingHeader,
+            WidgetKind::DatePicker,
+            WidgetKind::ColorPicker,
+            WidgetKind::Group,
+            WidgetKind::ScrollBox,
+            WidgetKind::Window,
+        ] {
+            let code = single_file(&project_with(kind, off));
+            assert!(
+                code.contains("ui.add_enabled_ui(false, |ui| {"),
+                "{kind:?}\n{code}"
+            );
+            assert!(!code.contains("ui.add_enabled(false"), "{kind:?}\n{code}");
+        }
+        // Disabled and tooltip together: the tooltip stays on the control, inside the disabled
+        // scope; egui then shows it only through `on_disabled_hover_text`, as for widget values.
+        let both = single_file(&project_with(WidgetKind::Group, |w| {
+            off(w);
+            w.props.tooltip = "tip".into();
+        }));
+        let open = both
+            .find("ui.add_enabled_ui(false, |ui| {")
+            .expect("disabled scope");
+        let tooltip = both.find(".on_hover_text(\"tip\")").expect("tooltip");
+        assert!(open < tooltip, "{both}");
+        assert!(
+            both.contains("}).response.on_hover_text(\"tip\"); });"),
+            "{both}"
+        );
+    }
+
+    #[test]
+    fn enabled_widgets_generate_no_extra_code() {
+        for kind in WidgetKind::all() {
+            let code = single_file(&project_with(*kind, |_| {}));
+            assert!(!code.contains("add_enabled"), "{kind:?}\n{code}");
+            assert!(!code.contains("on_hover_text"), "{kind:?}\n{code}");
+            assert!(!code.contains("ui.scope(|ui|"), "{kind:?}\n{code}");
+        }
+    }
+
+    #[test]
+    fn text_inputs_keep_their_value_apart_from_the_hint() {
+        for (kind, field, constructor) in [
+            (WidgetKind::TextEdit, "text_7", "singleline"),
+            (WidgetKind::Password, "pass_7", "singleline"),
+            (WidgetKind::TextArea, "textarea_7", "multiline"),
+        ] {
+            let set = |w: &mut Widget| {
+                w.props.text = "value".into();
+                w.props.hint = "Type \"here\"".into();
+            };
+            let with_hint = single_file(&project_with(kind, set));
+            assert!(
+                with_hint.contains(&format!("            {field}: \"value\".to_owned(),\n")),
+                "{kind:?}\n{with_hint}"
+            );
+            let edit = line_with(&with_hint, &format!("TextEdit::{constructor}"));
+            assert!(
+                edit.contains(".hint_text(\"Type \\\"here\\\"\")"),
+                "{kind:?}\n{edit}"
+            );
+            assert!(!edit.contains("\"value\""), "{kind:?}\n{edit}");
+
+            let no_hint = single_file(&project_with(kind, |w| {
+                w.props.text = "value".into();
+                w.props.hint.clear();
+            }));
+            assert!(!no_hint.contains("hint_text"), "{kind:?}\n{no_hint}");
+        }
+        // A TextEdit with only a hint starts empty.
+        let hint_only = single_file(&project_with(WidgetKind::TextEdit, |_| {}));
+        assert!(hint_only.contains("            text_7: \"\".to_owned(),\n"));
+        assert!(hint_only.contains(".hint_text(\"Type here\")"));
+    }
+
+    #[test]
+    fn drag_value_uses_prefix_suffix_and_an_optional_label() {
+        let set = |w: &mut Widget| {
+            w.props.prefix = "~".into();
+            w.props.suffix = " ms".into();
+        };
+        let labelled = single_file(&project_with(WidgetKind::DragValue, set));
+        let line = line_with(&labelled, "DragValue::new");
+        assert!(line.contains("ui.label(\"Value\");"), "{line}");
+        assert!(
+            line.contains(".range(0.000..=100.000).prefix(\"~\").suffix(\" ms\")"),
+            "{line}"
+        );
+
+        // An empty label is omitted: the value is a widget of its own.
+        let bare = single_file(&project_with(WidgetKind::DragValue, |w| {
+            set(w);
+            w.props.text.clear();
+        }));
+        let line = line_with(&bare, "DragValue::new");
+        assert!(!line.contains("ui.label"), "{line}");
+        assert!(!line.contains("horizontal"), "{line}");
+        assert!(
+            line.contains("ui.add(egui::DragValue::new(&mut state.drag_7)"),
+            "{line}"
+        );
+
+        // Without prefix and suffix the calls are left out.
+        let plain = single_file(&project_with(WidgetKind::DragValue, |_| {}));
+        assert!(
+            !plain.contains(".prefix(") && !plain.contains(".suffix("),
+            "{plain}"
+        );
+    }
+
+    #[test]
+    fn ui_only_is_self_contained() {
+        let project = fixture_project();
+        let code = generate(
+            &project,
+            &CodegenOptions {
+                format: CodeGenFormat::UiOnly,
+                comments: false,
+            },
+        );
+        assert!(code.contains("struct GeneratedState {"), "{code}");
+        assert!(code.contains("impl Default for GeneratedState {"), "{code}");
+        assert!(code.contains("fn generated_ui("), "{code}");
+        assert!(code.contains("struct GenTreeNode"), "{code}");
+        assert!(
+            code.contains("egui_extras::DatePickerButton::new("),
+            "{code}"
+        );
+        assert!(code.contains("chrono::NaiveDate"), "{code}");
+        // Nothing relies on an import the output does not carry.
+        for line in code.lines() {
+            assert!(!line.trim_start().starts_with("use "), "{line}");
+        }
+        assert_eq!(
+            code.matches("NaiveDate").count(),
+            code.matches("chrono::NaiveDate").count(),
+            "{code}"
+        );
+        assert_eq!(
+            code.matches("DatePickerButton").count(),
+            code.matches("egui_extras::DatePickerButton").count(),
+            "{code}"
+        );
+        assert!(!code.contains("eframe::Result"), "{code}");
+        // The deprecated constructor is gone everywhere.
+        for format in [
+            CodeGenFormat::SingleFile,
+            CodeGenFormat::SeparateFiles,
+            CodeGenFormat::UiOnly,
+        ] {
+            let code = generate(
+                &project,
+                &CodegenOptions {
+                    format,
+                    comments: true,
+                },
+            );
+            assert!(code.contains("ComboBox::from_id_salt("), "{format:?}");
+            assert!(!code.contains("from_id_source"), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn text_is_escaped_to_one_line() {
+        let code = single_file(&project_with(WidgetKind::Label, |w| {
+            w.props.text = "a\"b\\c\nd\te\r{}".into();
+        }));
+        assert!(
+            code.contains("ui.label(\"a\\\"b\\\\c\\nd\\te\\r{}\");"),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn date_picker_has_a_valid_id_salt() {
+        let code = single_file(&project_with(WidgetKind::DatePicker, |_| {}));
+        assert!(code.contains(".id_salt(\"date_picker_7\")"), "{code}");
+        assert!(!code.contains("format!(\"date_picker"), "{code}");
     }
 }

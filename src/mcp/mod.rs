@@ -1074,9 +1074,10 @@ struct MatchSizeArgs {
 struct GenerateCodeArgs {
     /// Name of the project.
     project: String,
-    /// single_file (default): one complete main.rs; separate_files: Cargo.toml, main.rs,
-    /// state.rs and ui.rs sections in one text; ui_only: the state struct and UI function to
-    /// embed in an existing app.
+    /// single_file (default): one complete main.rs; separate_files: a Cargo.toml and a
+    /// src/main.rs, each under a `// FILE:` header in one text; ui_only: the state struct with
+    /// its Default impl and the UI function, to embed in an existing app where `egui` is in
+    /// scope.
     format: Option<String>,
     /// Add explanatory comments to the code. Defaults to true.
     comments: Option<bool>,
@@ -1281,8 +1282,8 @@ impl RadBuilderMcp {
 
     #[tool(
         description = "Generate Rust egui source for a project, as plain text: a single \
-                       file, separate files (Cargo.toml, main.rs, state.rs, ui.rs) or just \
-                       the UI function. The project is not changed.",
+                       file, separate files (Cargo.toml and src/main.rs) or just the state \
+                       and UI function. The project is not changed.",
         annotations(read_only_hint = true)
     )]
     fn generate_code(&self, Parameters(a): Parameters<GenerateCodeArgs>) -> Result<String, String> {
@@ -1874,6 +1875,69 @@ mod tests {
         );
         assert!(ws.generate_code("nope", None, None).is_err());
         assert_eq!(ws.get_project("p").unwrap(), before);
+    }
+
+    #[test]
+    fn generate_code_carries_state_tooltips_disabled_and_hints() {
+        let mut ws = ws_with("p");
+        let tab_bar = ws.add_widget("p", "TabBar", 0.0, 0.0, None).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let window = ws.add_widget("p", "Window", 0.0, 0.0, None).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let checkbox = ws.add_widget("p", "Checkbox", 0.0, 0.0, None).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let text_edit = ws.add_widget("p", "TextEdit", 0.0, 0.0, None).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let set = |ws: &mut Workspace, id: u64, patch: Value| {
+            let changes = WidgetChanges {
+                props: props(patch),
+                ..Default::default()
+            };
+            ws.update_widget("p", id, &changes).unwrap();
+        };
+        set(
+            &mut ws,
+            checkbox,
+            json!({"tooltip": "Tick me", "enabled": false}),
+        );
+        set(
+            &mut ws,
+            text_edit,
+            json!({"text": "start", "hint": "Search"}),
+        );
+
+        let single = ws.generate_code("p", None, Some(false)).unwrap();
+        assert!(
+            single.contains(&format!("    tab_{tab_bar}: usize,\n")),
+            "{single}"
+        );
+        assert!(
+            single.contains(&format!("            window_{window}_open: true,\n")),
+            "{single}"
+        );
+        assert!(
+            single.contains(&format!(
+                "ui.add_enabled(false, egui::Checkbox::new(&mut state.checked_{checkbox}, \"Checkbox\")).on_hover_text(\"Tick me\");"
+            )),
+            "{single}"
+        );
+        assert!(
+            single.contains(&format!(
+                "            text_{text_edit}: \"start\".to_owned(),\n"
+            )),
+            "{single}"
+        );
+        assert!(single.contains(".hint_text(\"Search\")"), "{single}");
+
+        // The UI-only output carries its state, with a Default impl and no imports.
+        let ui = ws.generate_code("p", Some("ui_only"), Some(false)).unwrap();
+        assert!(ui.contains("impl Default for GeneratedState {"), "{ui}");
+        assert!(ui.contains(&format!("    tab_{tab_bar}: usize,\n")), "{ui}");
+        assert!(!ui.lines().any(|l| l.starts_with("use ")), "{ui}");
     }
 
     #[test]
