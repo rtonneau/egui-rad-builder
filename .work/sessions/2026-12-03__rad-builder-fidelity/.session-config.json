@@ -164,6 +164,30 @@
         "ticket": "04-nesting-model-ops-codegen",
         "commit": "c008123"
       }
+    },
+    {
+      "at": "2026-12-03T18:01:02.728Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/05-flow-layout-kinds.md",
+        "03-implement/05-flow-layout-kinds/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-flow-layout-kinds"
+      }
+    },
+    {
+      "at": "2026-12-03T18:31:59.763Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/05-flow-layout-kinds/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-flow-layout-kinds",
+        "commit": "2ce0982"
+      }
     }
   ],
   "current_phase": "ship",
