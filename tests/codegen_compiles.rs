@@ -1,7 +1,8 @@
 //! The generated code compiles.
 //!
-//! Generates code for the every-kind fixture and the grognon projects in every format and checks
-//! it all with one `cargo check`: a temporary crate under `CARGO_TARGET_TMPDIR` holds one module
+//! Generates code for the every-kind fixture, the nested fixture (every container with absolute
+//! children, containers inside containers, disabled containers) and the grognon projects in every
+//! format and checks it all with one `cargo check`: a temporary crate under `CARGO_TARGET_TMPDIR` holds one module
 //! per case and format. The crate gets its own target directory, because the build directory of
 //! the `cargo test` that runs this test is locked until the tests finish. The first run builds
 //! eframe there (a minute or two); later runs only check the generated modules.
@@ -24,10 +25,16 @@ struct Case {
 }
 
 fn cases() -> Vec<Case> {
-    let mut cases = vec![Case {
-        name: "every_kind".to_owned(),
-        project: support::every_kind_project(),
-    }];
+    let mut cases = vec![
+        Case {
+            name: "every_kind".to_owned(),
+            project: support::every_kind_project(),
+        },
+        Case {
+            name: "nested".to_owned(),
+            project: support::nested_project(),
+        },
+    ];
     for name in support::GROGNON {
         cases.push(Case {
             name: name.replace('-', "_"),
@@ -274,4 +281,78 @@ fn the_every_kind_fixture_reaches_the_rarely_used_paths() {
         }),
         "the fixture has no TextEdit without a hint"
     );
+}
+
+#[test]
+fn the_nested_fixture_reaches_every_container_path() {
+    let project = support::nested_project();
+    assert_eq!(
+        project.parent_problems(),
+        vec![],
+        "the fixture nests validly"
+    );
+    let code = generate_as(&project, CodeGenFormat::SingleFile);
+    for (path, needle) in [
+        (
+            "a Group with children",
+            "egui::Frame::group(ui.style()).show(ui, |ui| {\n",
+        ),
+        (
+            "a horizontal Group inside a CollapsingHeader inside a Group",
+            "ui.horizontal(|ui| { ui.strong(\"Inner group\"); ui.separator(); });",
+        ),
+        (
+            "a CollapsingHeader with children",
+            ".default_open(state.open_4).show(ui, |ui| {\n",
+        ),
+        (
+            "a ScrollBox that allocates the extent of its children",
+            "ui.set_min_size(egui::vec2(230.0,224.0));",
+        ),
+        (
+            "a ScrollBox with a tooltip overlay",
+            "}); ui.interact(scroll.inner_rect, scroll.id.with(\"tooltip\")",
+        ),
+        (
+            "a Window with children and a tooltip",
+            "}) { window.response.on_hover_text(\"A window\"); }",
+        ),
+        (
+            "a Window nested in a Group",
+            ".open(&mut state.window_33_open).show(ctx, |ui| {\n",
+        ),
+        ("a ScrollBox in a Window", ".id_salt((\"scroll_box\", 23))"),
+        (
+            "a disabled Group with children",
+            "ui.add_enabled_ui(false, |ui| {\n",
+        ),
+        (
+            "a disabled child",
+            "ui.add_enabled(false, egui::Checkbox::new(",
+        ),
+        (
+            "a disabled Window with children",
+            "ui.add_enabled_ui(false, |ui| {\n                    let origin = ui.min_rect().min;",
+        ),
+        (
+            "a child placed before the container's other children by z",
+            "ui.push_id((\"widget\", 8), |ui| {",
+        ),
+        (
+            "the origin of a dock panel, read once",
+            "            let origin = ui.min_rect().min;\n            ui.push_id((\"widget\", 50), |ui| {",
+        ),
+        ("a child left of the content origin", "origin + egui::vec2("),
+    ] {
+        assert!(code.contains(needle), "the fixture has no {path}:\n{code}");
+    }
+    // The child of a container is placed from the container's content origin.
+    assert!(
+        code.matches("let origin = ui.min_rect().min;").count() >= 10,
+        "every container with children opens its origin:\n{code}"
+    );
+    // The z order: widget 8 has the lowest z among the children of the Group 1, so it comes first.
+    let eight = code.find("(\"widget\", 8)").expect("widget 8");
+    let two = code.find("(\"widget\", 2)").expect("widget 2");
+    assert!(eight < two, "{code}");
 }

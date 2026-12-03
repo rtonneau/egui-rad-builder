@@ -12,6 +12,30 @@
 //! * the placement (`Generator::place`): where the result goes inside its container, given an
 //!   expression for the container's content origin.
 //!
+//! A container (Group, CollapsingHeader, Window, ScrollBox) with children emits them inside its
+//! body, each placed absolutely from `origin`, a `let` at the top of the body that holds the
+//! container's content origin (`ui.min_rect().min`). A dock panel reads its origin the same way,
+//! once, before its first widget: read in the `push_id` of each widget, `ui.min_rect().min` would
+//! be wherever the cursor of the panel has got to, and the second widget would lie below the
+//! first. A child keeps its canvas coordinates in the project; the generator subtracts the
+//! design-time content origin of the container, its own position plus
+//! [`crate::widget::Widget::content_inset`], so a child lands where the designer drew it. A
+//! ScrollBox also allocates the extent of its children, so that it scrolls to reach them. A
+//! container without children keeps its placeholder content. Siblings (and the widgets of a dock
+//! area) are emitted in `z` order, equal `z` in list order: later code paints over earlier code.
+//!
+//! The scope of a placed child takes the layout of the `ui` it is emitted in, so children are
+//! never emitted inside a horizontal layout: a scope in one is centred across, and an unsized
+//! child (a label) would sit in the middle of its rect instead of at its top-left corner. The
+//! `horizontal` layout of a Group arranges its title and the separator below it, and nothing
+//! else; the children are emitted after it, in the frame.
+//!
+//! The content inset is what egui lays out with its default style and fonts. The one part that
+//! depends on a prop, the header row of a CollapsingHeader that grows with the `text_size` of its
+//! title, is a linear fit to egui 0.33.3 that is within a point of it from size 15 to 64 (checked
+//! at 1, 1.5 and 2 pixels per point); other fonts or a different style move the body by more, and
+//! the children of such a header are off by as much.
+//!
 //! A tooltip is attached to the response of the control the user points at. For a widget value
 //! that is the response of `ui.add`, which `decorate_widget` knows. A block of statements
 //! (ComboBox, TabBar, ...) is the one place that knows which of its calls is the control, so its
@@ -19,6 +43,15 @@
 //! plain scope around the block would be no use: egui registers it before its children, and its
 //! hover search stops at the topmost interactive widget, so the scope is not hovered while the
 //! pointer is on any control inside it.
+//!
+//! The tooltip of a container with children is attached like the tooltip of one without. It was
+//! probed with egui 0.33.3 over a Label, a Button, a TextEdit, a Checkbox, a selectable Button and
+//! a Slider as children: a Group and a ScrollBox show it over their whole rect, children included
+//! (the frame registers its response after its content; the scroll area gets a hover-only
+//! overlay), and so does a Window, whose response is the window area (title bar, frame and body).
+//! A CollapsingHeader shows it over its header row only: the body is not part of the header's
+//! response, and the children in the body can carry tooltips of their own. Columns holds no
+//! children yet.
 //!
 //! The fields of the generated `GeneratedState` and their initial values come from one per-kind
 //! table, `state_field`.
@@ -28,6 +61,7 @@ use crate::{
     project::Project,
     widget::{DockArea, Widget, WidgetKind, WidgetProps, escape},
 };
+use egui::Vec2;
 
 /// Options controlling generated output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -125,12 +159,33 @@ struct Generator<'a> {
 
 /// Where the code of a widget goes inside its container.
 enum Placement<'a> {
-    /// At the widget's own x/y, in a `scope_builder` rect measured from `origin`, an expression
-    /// for the container's content origin (a `Pos2`).
+    /// At the widget's own x/y (canvas coordinates), in a `scope_builder` rect measured from
+    /// `origin`, an expression for the container's content origin (a `Pos2`). `offset` is the
+    /// canvas position of that origin: zero for a dock area, the container's position plus its
+    /// content inset for a container, so that the rect lies at `x/y - offset` from `origin`.
     ///
     /// Flow placement (children placed by egui's layout) emits no rect; it is a second variant
     /// of this enum.
-    Absolute { origin: &'a str },
+    Absolute { origin: &'a str, offset: Vec2 },
+}
+
+/// The code of the children of a container.
+struct Children {
+    /// One block per child, one after the other.
+    code: String,
+    /// Bottom-right corner of the union of the children's rects, from the content origin of the
+    /// container and never negative: the size the content needs to reach every child.
+    extent: Vec2,
+}
+
+/// `value` with one decimal, never `-0.0`.
+fn coord(value: f32) -> String {
+    let text = format!("{value:.1}");
+    if text == "-0.0" {
+        "0.0".to_owned()
+    } else {
+        text
+    }
 }
 
 /// What a widget draws, independent of where it is placed and how it is decorated.
@@ -611,7 +666,7 @@ impl Generator<'_> {
             out.push_str(&format!("        {panel}\n"));
             out.push_str("            .resizable(true)\n");
             out.push_str("            .show(ctx, |ui| {\n");
-            out.push_str(&indent(&self.area_widgets(&[area], "ui.min_rect().min"), 3));
+            out.push_str(&indent(&self.panel_widgets(area), 3));
             out.push_str("            });\n");
             out.push_str("    }\n");
         }
@@ -633,20 +688,68 @@ impl Generator<'_> {
         out
     }
 
+    /// The body of a dock panel: its widgets, placed from the origin of the panel, which is read
+    /// once before the first of them. Read in the `push_id` of each widget instead, it would be
+    /// where the cursor of the panel has got to, below everything placed before.
+    fn panel_widgets(&self, area: DockArea) -> String {
+        let widgets = self.area_widgets(&[area], "origin");
+        if widgets.is_empty() {
+            widgets
+        } else {
+            format!("let origin = ui.min_rect().min;\n{widgets}")
+        }
+    }
+
     /// The code of the widgets of the given areas (in that order, each in project order), placed
     /// absolutely from `origin`.
     fn area_widgets(&self, areas: &[DockArea], origin: &str) -> String {
-        let placement = Placement::Absolute { origin };
+        let placement = Placement::Absolute {
+            origin,
+            offset: Vec2::ZERO,
+        };
         areas
             .iter()
-            .flat_map(|area| self.project.widgets.iter().filter(move |w| w.area == *area))
+            .flat_map(|area| {
+                // Absolute siblings are painted in z order; equal z keeps list order.
+                let mut roots = self.project.roots(*area);
+                roots.sort_by_key(|w| w.z);
+                roots
+            })
             .map(|w| format!("{}\n", self.emit_widget(w, &placement)))
             .collect()
     }
 
+    /// The code of the children of the container `w`, placed from its content origin `origin`;
+    /// `None` when it has none.
+    fn children_of(&self, w: &Widget) -> Option<Children> {
+        if !w.kind.is_container() {
+            return None;
+        }
+        let mut children = self.project.children(w.id);
+        if children.is_empty() {
+            return None;
+        }
+        children.sort_by_key(|c| c.z);
+        let content_origin = w.pos.to_vec2() + w.content_inset();
+        let placement = Placement::Absolute {
+            origin: "origin",
+            offset: content_origin,
+        };
+        let extent = children.iter().fold(Vec2::ZERO, |extent, c| {
+            extent.max(c.pos.to_vec2() - content_origin + c.size)
+        });
+        let code = children
+            .iter()
+            .map(|c| self.emit_widget(c, &placement))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(Children { code, extent })
+    }
+
     /// The code of one widget: a block that does not end with a newline.
     fn emit_widget(&self, w: &Widget, placement: &Placement) -> String {
-        let code = match self.body(w) {
+        let children = self.children_of(w);
+        let code = match self.body(w, children.as_ref()) {
             Body::Widget(body) => self.place(w, placement, &decorate_widget(w, &body)),
             Body::Block(statements) => self.place(w, placement, &decorate_block(w, &statements)),
             Body::Window { contents } => self.window(w, placement, &contents),
@@ -660,10 +763,13 @@ impl Generator<'_> {
 
     /// Places `statements` at the widget's rect.
     fn place(&self, w: &Widget, placement: &Placement, statements: &str) -> String {
-        let Placement::Absolute { origin } = placement;
+        let Placement::Absolute { origin, offset } = placement;
         let open = format!(
-            "ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({:.1},{:.1}), egui::vec2({:.1},{:.1}))), |ui| {{",
-            w.pos.x, w.pos.y, w.size.x, w.size.y
+            "ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({},{}), egui::vec2({:.1},{:.1}))), |ui| {{",
+            coord(w.pos.x - offset.x),
+            coord(w.pos.y - offset.y),
+            w.size.x,
+            w.size.y
         );
         closure_inline_or_block(&open, statements, "});")
     }
@@ -671,21 +777,22 @@ impl Generator<'_> {
     /// A window floats on its own: it is positioned with `default_pos`, not placed in a rect, and
     /// its decorations go inside and around `show`.
     fn window(&self, w: &Widget, placement: &Placement, contents: &str) -> String {
-        let Placement::Absolute { origin } = placement;
+        let Placement::Absolute { origin, offset } = placement;
         let contents = if w.props.enabled {
             contents.to_owned()
         } else {
             closure_inline_or_block("ui.add_enabled_ui(false, |ui| {", contents, "});")
         };
-        let show = format!(
-            "egui::Window::new(\"{}\").default_pos({origin} + egui::vec2({:.1},{:.1})).default_size(egui::vec2({:.1},{:.1})).open(&mut state.window_{}_open).show(ctx, |ui| {{ {contents} }})",
+        let open = format!(
+            "egui::Window::new(\"{}\").default_pos({origin} + egui::vec2({},{})).default_size(egui::vec2({:.1},{:.1})).open(&mut state.window_{}_open).show(ctx, |ui| {{",
             lit(&w.props.text),
-            w.pos.x,
-            w.pos.y,
+            coord(w.pos.x - offset.x),
+            coord(w.pos.y - offset.y),
             w.size.x,
             w.size.y,
             w.id,
         );
+        let show = closure_inline_or_block(&open, &contents, "})");
         // The response of a window is never disabled (only its contents are), so its tooltip is
         // the disabled one while the window is disabled, when there is one.
         let shown = if !w.props.enabled && !w.props.disabled_tooltip.is_empty() {
@@ -701,8 +808,8 @@ impl Generator<'_> {
         }
     }
 
-    /// The kind-specific code of a widget.
-    fn body(&self, w: &Widget) -> Body {
+    /// The kind-specific code of a widget; `children` is the code of the children of a container.
+    fn body(&self, w: &Widget, children: Option<&Children>) -> Body {
         let p = &w.props;
         let id = w.id;
         let text = lit(&p.text);
@@ -888,11 +995,23 @@ egui::ComboBox::from_id_salt({id})
                 items = items_vec(&p.items),
                 button = response_tooltip("response", &tip),
             )),
-            WidgetKind::CollapsingHeader => Body::Block(format!(
-                "egui::CollapsingHeader::new({title}).id_salt((\"collapsing_header\", {id})).default_open(state.open_{id}).show(ui, |ui| {{ ui.label(\"… place your inner content here …\"); }}){header};",
-                title = styled(""),
-                header = response_tooltip("header_response", &tip),
-            )),
+            WidgetKind::CollapsingHeader => {
+                let open = format!(
+                    "egui::CollapsingHeader::new({title}).id_salt((\"collapsing_header\", {id})).default_open(state.open_{id}).show(ui, |ui| {{",
+                    title = styled(""),
+                );
+                let header = response_tooltip("header_response", &tip);
+                match children {
+                    None => Body::Block(format!(
+                        "{open} ui.label(\"… place your inner content here …\"); }}){header};"
+                    )),
+                    Some(children) => Body::Block(closure_block(
+                        &open,
+                        &format!("let origin = ui.min_rect().min;\n{}", children.code),
+                        &format!("}}){header};"),
+                    )),
+                }
+            }
             WidgetKind::DatePicker => Body::Block(format!(
                 "ui.horizontal(|ui| {{ ui.label(\"{text}\"); ui.add(egui_extras::DatePickerButton::new(&mut state.date_{id}).id_salt(\"date_picker_{id}\")){tip}; }});"
             )),
@@ -928,27 +1047,74 @@ egui::ComboBox::from_id_salt({id})
                 let title = if p.text.is_empty() {
                     String::new()
                 } else {
-                    format!("ui.strong({}); ui.separator(); ", styled(""))
+                    format!("ui.strong({}); ui.separator();", styled(""))
                 };
                 let layout = if p.horizontal {
                     "horizontal"
                 } else {
                     "vertical"
                 };
-                Body::Block(format!(
-                    "egui::Frame::group(ui.style()).show(ui, |ui| {{ ui.set_min_size(egui::vec2({:.1},{:.1})); ui.{layout}(|ui| {{ {title}/* group contents */ }}); }}){frame};",
-                    width - 12.0,
-                    height - 12.0,
-                    frame = response_tooltip("response", &tip),
-                ))
+                let frame = response_tooltip("response", &tip);
+                match children {
+                    None => Body::Block(format!(
+                        "egui::Frame::group(ui.style()).show(ui, |ui| {{ ui.set_min_size(egui::vec2({:.1},{:.1})); ui.{layout}(|ui| {{ {title}{}/* group contents */ }}); }}){frame};",
+                        width - 12.0,
+                        height - 12.0,
+                        if title.is_empty() { "" } else { " " },
+                    )),
+                    Some(children) => {
+                        // The layout of the group arranges its title and the separator below
+                        // it, and nothing else. The children are placed by rect and must not
+                        // run inside a horizontal layout: a scope in it would inherit the
+                        // centred cross alignment and put an unsized child (a label) in the
+                        // middle of its rect. A vertical layout is the frame's own.
+                        let title = match (title.is_empty(), p.horizontal) {
+                            (true, _) => String::new(),
+                            (false, false) => format!("{title}\n"),
+                            (false, true) => format!(
+                                "{}\n",
+                                closure_inline_or_block("ui.horizontal(|ui| {", &title, "});")
+                            ),
+                        };
+                        // The frame is as large as the widget: its content plus the margin on
+                        // both sides, which is what puts the content origin at the inset.
+                        let inset = w.content_inset();
+                        let content = format!(
+                            "ui.set_min_size(egui::vec2({},{}));\nlet origin = ui.min_rect().min;\n{title}{}",
+                            coord((width - 2.0 * inset.x).max(0.0)),
+                            coord((height - 2.0 * inset.y).max(0.0)),
+                            children.code,
+                        );
+                        Body::Block(closure_block(
+                            "egui::Frame::group(ui.style()).show(ui, |ui| {",
+                            &content,
+                            &format!("}}){frame};"),
+                        ))
+                    }
+                }
             }
             WidgetKind::ScrollBox => {
                 let (bind, overlay) = scroll_area_tooltip(&tip);
-                Body::Block(format!(
-                    "{bind}egui::ScrollArea::both().id_salt((\"scroll_box\", {id})).max_width({:.1}).max_height({:.1}).auto_shrink([false,false]).show(ui, |ui| {{ ui.label(\"{text}\"); }});{overlay}",
+                let open = format!(
+                    "{bind}egui::ScrollArea::both().id_salt((\"scroll_box\", {id})).max_width({:.1}).max_height({:.1}).auto_shrink([false,false]).show(ui, |ui| {{",
                     width - 4.0,
                     height - 4.0,
-                ))
+                );
+                match children {
+                    None => Body::Block(format!("{open} ui.label(\"{text}\"); }});{overlay}")),
+                    // The scroll area scrolls over what its content allocates: the extent of the
+                    // children, wherever their widgets end up using less.
+                    Some(children) => Body::Block(closure_block(
+                        &open,
+                        &format!(
+                            "let origin = ui.min_rect().min;\nui.set_min_size(egui::vec2({},{}));\n{}",
+                            coord(children.extent.x),
+                            coord(children.extent.y),
+                            children.code
+                        ),
+                        &format!("}});{overlay}"),
+                    )),
+                }
             }
             // Every tab gets the tooltip.
             WidgetKind::TabBar => {
@@ -971,7 +1137,12 @@ egui::ComboBox::from_id_salt({id})
                 p.columns.max(1),
             )),
             WidgetKind::Window => Body::Window {
-                contents: "/* window contents */".to_owned(),
+                contents: match children {
+                    None => "/* window contents */".to_owned(),
+                    Some(children) => {
+                        format!("let origin = ui.min_rect().min;\n{}", children.code)
+                    }
+                },
             },
         }
     }
@@ -1812,5 +1983,553 @@ mod tests {
         let code = single_file(&project_with(WidgetKind::DatePicker, |_| {}));
         assert!(code.contains(".id_salt(\"date_picker_7\")"), "{code}");
         assert!(!code.contains("format!(\"date_picker"), "{code}");
+    }
+
+    /// A widget of `kind` at `pos` in the Free area, nested in `parent`.
+    fn widget_at(id: u64, kind: WidgetKind, pos: (f32, f32), parent: Option<u64>) -> Widget {
+        Widget {
+            id: WidgetId::new(id),
+            kind,
+            pos: pos2(pos.0, pos.1),
+            size: kind.default_size(),
+            z: id as i32,
+            area: DockArea::Free,
+            props: kind.default_props(),
+            parent: parent.map(WidgetId::new),
+        }
+    }
+
+    fn project_of(widgets: Vec<Widget>) -> Project {
+        Project {
+            widgets,
+            ..Project::default()
+        }
+    }
+
+    /// A Group with a Label and a CollapsingHeader (with a Button), a Window with a ScrollBox
+    /// (with a Label), and a disabled Group with a Checkbox.
+    fn nested_fixture() -> Project {
+        use WidgetKind::*;
+        let mut tooltip = widget_at(1, Group, (20.0, 20.0), None);
+        tooltip.props.tooltip = "Outer".into();
+        tooltip.size = egui::vec2(300.0, 200.0);
+        let mut header = widget_at(3, CollapsingHeader, (40.0, 90.0), Some(1));
+        header.size = egui::vec2(250.0, 110.0);
+        let mut window = widget_at(5, Window, (400.0, 30.0), None);
+        window.props.tooltip = "A window".into();
+        let mut scroll = widget_at(6, ScrollBox, (420.0, 90.0), Some(5));
+        scroll.size = egui::vec2(180.0, 80.0);
+        let mut off = widget_at(8, Group, (20.0, 260.0), None);
+        off.props.enabled = false;
+        project_of(vec![
+            tooltip,
+            widget_at(2, Label, (35.0, 60.0), Some(1)),
+            header,
+            widget_at(4, Button, (70.0, 140.0), Some(3)),
+            window,
+            scroll,
+            widget_at(7, Label, (430.0, 100.0), Some(6)),
+            off,
+            widget_at(9, Checkbox, (35.0, 300.0), Some(8)),
+        ])
+    }
+
+    #[test]
+    fn nested_project_matches_snapshot() {
+        let code = single_file(&nested_fixture());
+        assert_snapshot("nested_single_file.txt", &code);
+    }
+
+    /// The arguments of the `Rect::from_min_size(..)` of the widget with the given id in `code`:
+    /// where it is placed and how large.
+    fn rect_of(code: &str, id: u64) -> String {
+        let at = code
+            .find(&format!("ui.push_id((\"widget\", {id}), |ui| {{"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "widget {id} is not in:
+{code}"
+                )
+            });
+        let rest = &code[at..];
+        let from = rest.find("Rect::from_min_size(").unwrap() + "Rect::from_min_size(".len();
+        let rest = &rest[from..];
+        // The size is the last `vec2(..)`; `)))` closes it, `from_min_size` and `max_rect`.
+        rest[..rest.find(")))").unwrap() + 1].to_owned()
+    }
+
+    #[test]
+    fn children_are_placed_from_the_content_origin_of_their_container() {
+        // (container kind, its content inset)
+        for (kind, inset) in [
+            (WidgetKind::Group, (7.0, 7.0)),
+            (WidgetKind::CollapsingHeader, (18.0, 21.0)),
+            (WidgetKind::Window, (7.0, 40.7)),
+            (WidgetKind::ScrollBox, (0.0, 0.0)),
+        ] {
+            assert_eq!(
+                kind.content_inset(),
+                egui::vec2(inset.0, inset.1),
+                "{kind:?}"
+            );
+            // The container is at (100, 50); the child 3 right and 4 down of the content origin.
+            let child = widget_at(
+                2,
+                WidgetKind::Label,
+                (100.0 + inset.0 + 3.0, 50.0 + inset.1 + 4.0),
+                Some(1),
+            );
+            let code = single_file(&project_of(vec![
+                widget_at(1, kind, (100.0, 50.0), None),
+                child,
+            ]));
+            assert!(
+                code.contains("origin + egui::vec2(3.0,4.0), egui::vec2(140.0,24.0))"),
+                "{kind:?}\n{code}"
+            );
+            // The container itself is placed in the canvas as before.
+            assert!(
+                code.contains("let origin = ui.min_rect().min;"),
+                "{kind:?}\n{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn children_of_children_use_the_content_origin_of_their_own_container() {
+        // Group (100, 50) > CollapsingHeader (120, 90) > Label (150, 130)
+        let code = single_file(&project_of(vec![
+            widget_at(1, WidgetKind::Group, (100.0, 50.0), None),
+            widget_at(2, WidgetKind::CollapsingHeader, (120.0, 90.0), Some(1)),
+            widget_at(3, WidgetKind::Label, (150.0, 130.0), Some(2)),
+        ]));
+        // The header from the Group's content origin (107, 57); the Label from the header's
+        // (138, 111). All coordinates are canvas coordinates.
+        assert!(
+            rect_of(&code, 1).contains("canvas.min + egui::vec2(100.0,50.0)"),
+            "{code}"
+        );
+        assert_eq!(
+            rect_of(&code, 2),
+            "origin + egui::vec2(13.0,33.0), egui::vec2(260.0,80.0)"
+        );
+        assert_eq!(
+            rect_of(&code, 3),
+            "origin + egui::vec2(12.0,19.0), egui::vec2(140.0,24.0)"
+        );
+        // Each container opens its own `origin`: the Label uses the nearest.
+        assert_eq!(
+            code.matches("let origin = ui.min_rect().min;").count(),
+            2,
+            "{code}"
+        );
+        let label_at = code.find("\"widget\", 3").unwrap();
+        let header_origin = code.rfind("let origin = ui.min_rect().min;").unwrap();
+        assert!(header_origin < label_at);
+    }
+
+    #[test]
+    fn a_child_up_and_left_of_the_content_origin_gets_negative_offsets() {
+        let code = single_file(&project_of(vec![
+            widget_at(1, WidgetKind::Group, (100.0, 100.0), None),
+            widget_at(2, WidgetKind::Label, (50.0, 60.0), Some(1)),
+            // Exactly at the content origin, and just short of it: never `-0.0`.
+            widget_at(3, WidgetKind::Label, (107.0, 107.0), Some(1)),
+            widget_at(4, WidgetKind::Label, (106.96, 107.0), Some(1)),
+        ]));
+        assert!(code.contains("origin + egui::vec2(-57.0,-47.0)"), "{code}");
+        assert!(code.contains("origin + egui::vec2(0.0,0.0)"), "{code}");
+        assert!(!code.contains("-0.0"), "{code}");
+        assert_eq!(coord(-0.04), "0.0");
+        assert_eq!(coord(-0.06), "-0.1");
+    }
+
+    #[test]
+    fn containers_without_children_keep_their_placeholder_content() {
+        for (kind, placeholder) in [
+            (WidgetKind::Group, "/* group contents */"),
+            (
+                WidgetKind::CollapsingHeader,
+                "place your inner content here",
+            ),
+            (WidgetKind::Window, "/* window contents */"),
+            (
+                WidgetKind::ScrollBox,
+                "ui.label(\"Scroll content here...\")",
+            ),
+        ] {
+            let code = single_file(&project_with(kind, |_| {}));
+            assert!(code.contains(placeholder), "{kind:?}\n{code}");
+            assert!(!code.contains("let origin"), "{kind:?}\n{code}");
+            // And a child takes the placeholder's place.
+            let nested = single_file(&project_of(vec![
+                widget_at(1, kind, (10.0, 20.0), None),
+                widget_at(2, WidgetKind::Label, (30.0, 90.0), Some(1)),
+            ]));
+            assert!(!nested.contains(placeholder), "{kind:?}\n{nested}");
+            assert!(
+                nested.contains("let origin = ui.min_rect().min;"),
+                "{kind:?}\n{nested}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_group_with_children_keeps_its_title_and_places_the_children_in_the_frame() {
+        let group = |horizontal: bool, title: &str| {
+            let mut group = widget_at(1, WidgetKind::Group, (10.0, 20.0), None);
+            group.props.horizontal = horizontal;
+            group.props.text = title.to_owned();
+            single_file(&project_of(vec![
+                group,
+                widget_at(2, WidgetKind::Label, (30.0, 90.0), Some(1)),
+            ]))
+        };
+        let at = |code: &str, needle: &str| {
+            code.find(needle)
+                .unwrap_or_else(|| panic!("no {needle:?} in:\n{code}"))
+        };
+        // The title of a horizontal group is a row: the title and the separator beside it.
+        let code = group(true, "Group");
+        let (frame, min_size, origin, row, child) = (
+            at(&code, "egui::Frame::group(ui.style()).show(ui, |ui| {"),
+            at(&code, "ui.set_min_size(egui::vec2(236.0,136.0));"),
+            at(&code, "let origin = ui.min_rect().min;"),
+            at(
+                &code,
+                "ui.horizontal(|ui| { ui.strong(\"Group\"); ui.separator(); });",
+            ),
+            at(&code, "(\"widget\", 2)"),
+        );
+        assert!(
+            frame < min_size && min_size < origin && origin < row && row < child,
+            "{code}"
+        );
+        // The child is not inside the row: a scope in a horizontal layout inherits its centred
+        // cross alignment and centres an unsized child (a label) in its rect. It is placed in
+        // the frame, at the indentation of the row.
+        let indentation = |needle: &str| {
+            let line_start = code[..at(&code, needle)].rfind('\n').unwrap() + 1;
+            code[line_start..].len() - code[line_start..].trim_start().len()
+        };
+        assert_eq!(
+            indentation("ui.horizontal(|ui| {"),
+            indentation("ui.push_id((\"widget\", 2)"),
+            "{code}"
+        );
+        assert!(!code.contains("ui.vertical"), "{code}");
+        // A vertical group puts the title in the frame, whose layout is vertical already.
+        let code = group(false, "Group");
+        assert!(
+            code.contains("ui.strong(\"Group\"); ui.separator();\n"),
+            "{code}"
+        );
+        assert!(
+            !code.contains("ui.vertical") && !code.contains("ui.horizontal"),
+            "{code}"
+        );
+        // Without a title there is no row at all.
+        for horizontal in [false, true] {
+            let untitled = group(horizontal, "");
+            assert!(
+                !untitled.contains("ui.strong")
+                    && !untitled.contains("ui.horizontal")
+                    && !untitled.contains("ui.vertical"),
+                "{untitled}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scroll_box_allocates_the_extent_of_its_children() {
+        // The container at (460, 20); children at 10 and 200 below its top, the lower one 220 wide.
+        let code = single_file(&project_of(vec![
+            widget_at(1, WidgetKind::ScrollBox, (460.0, 20.0), None),
+            widget_at(2, WidgetKind::Button, (470.0, 30.0), Some(1)),
+            widget_at(3, WidgetKind::Slider, (470.0, 220.0), Some(1)),
+        ]));
+        // Button 160 wide at x 10, Slider 220 wide at x 10 and 24 high at y 200.
+        assert!(
+            code.contains("ui.set_min_size(egui::vec2(230.0,224.0));"),
+            "{code}"
+        );
+        let origin = code.find("let origin = ui.min_rect().min;").unwrap();
+        let extent = code
+            .find("ui.set_min_size(egui::vec2(230.0,224.0));")
+            .unwrap();
+        let first_child = code.find("(\"widget\", 2)").unwrap();
+        assert!(origin < extent && extent < first_child, "{code}");
+        // A child left of and above the origin does not make the extent negative.
+        let code = single_file(&project_of(vec![
+            widget_at(1, WidgetKind::ScrollBox, (460.0, 20.0), None),
+            widget_at(2, WidgetKind::Label, (300.0, 10.0), Some(1)),
+        ]));
+        assert!(
+            code.contains("ui.set_min_size(egui::vec2(0.0,14.0));"),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn container_tooltips_stay_on_their_own_control_with_children() {
+        let tip = |kind: WidgetKind| {
+            let mut container = widget_at(1, kind, (10.0, 20.0), None);
+            container.props.tooltip = "tip".into();
+            single_file(&project_of(vec![
+                container,
+                widget_at(2, WidgetKind::Label, (30.0, 90.0), Some(1)),
+            ]))
+        };
+        // The frame of a Group is registered after its content, so it is hovered with it.
+        assert!(tip(WidgetKind::Group).contains("}).response.on_hover_text(\"tip\");"));
+        assert!(
+            tip(WidgetKind::CollapsingHeader)
+                .contains("}).header_response.on_hover_text(\"tip\");")
+        );
+        let scroll = tip(WidgetKind::ScrollBox);
+        assert!(
+            scroll.contains("let scroll = egui::ScrollArea::both()"),
+            "{scroll}"
+        );
+        assert!(
+            scroll.contains("}); ui.interact(scroll.inner_rect, scroll.id.with(\"tooltip\"), egui::Sense::hover()).on_hover_text(\"tip\");"),
+            "{scroll}"
+        );
+        // The window area answers for the window; the closing brace of `show` is followed by it.
+        let window = tip(WidgetKind::Window);
+        assert!(window.contains("if let Some(window) = egui::Window::new(\"Window Title\")"));
+        assert!(
+            window.contains("}) { window.response.on_hover_text(\"tip\"); }"),
+            "{window}"
+        );
+        // No scope around any of them.
+        for code in [
+            tip(WidgetKind::Group),
+            tip(WidgetKind::CollapsingHeader),
+            scroll,
+            window,
+        ] {
+            assert!(!code.contains("ui.scope(|ui|"), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_disabled_container_disables_its_children() {
+        for kind in [
+            WidgetKind::Group,
+            WidgetKind::CollapsingHeader,
+            WidgetKind::ScrollBox,
+            WidgetKind::Window,
+        ] {
+            let mut container = widget_at(1, kind, (10.0, 20.0), None);
+            container.props.enabled = false;
+            // The child itself is enabled; the disabled scope around the container covers it.
+            let code = single_file(&project_of(vec![
+                container,
+                widget_at(2, WidgetKind::Button, (50.0, 90.0), Some(1)),
+            ]));
+            let off = code
+                .find("ui.add_enabled_ui(false, |ui| {")
+                .unwrap_or_else(|| panic!("{kind:?}\n{code}"));
+            let child = code.find("(\"widget\", 2)").unwrap();
+            assert!(off < child, "{kind:?}\n{code}");
+            assert_eq!(code.matches("add_enabled").count(), 1, "{kind:?}\n{code}");
+            // The child's own `enabled` still counts.
+            let mut button = widget_at(2, WidgetKind::Button, (50.0, 90.0), Some(1));
+            button.props.enabled = false;
+            let code = single_file(&project_of(vec![
+                widget_at(1, kind, (10.0, 20.0), None),
+                button,
+            ]));
+            assert!(
+                code.contains("ui.add_enabled(false, egui::Button::new("),
+                "{kind:?}\n{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn siblings_are_emitted_in_z_order() {
+        let mut high = widget_at(2, WidgetKind::Label, (30.0, 90.0), Some(1));
+        high.z = 40;
+        let mut low = widget_at(3, WidgetKind::Label, (30.0, 120.0), Some(1));
+        low.z = -3;
+        let mut top_root = widget_at(4, WidgetKind::Label, (300.0, 0.0), None);
+        top_root.z = 100;
+        let mut bottom_root = widget_at(5, WidgetKind::Label, (300.0, 50.0), None);
+        bottom_root.z = -100;
+        let code = single_file(&project_of(vec![
+            widget_at(1, WidgetKind::Group, (10.0, 20.0), None),
+            high,
+            low,
+            top_root,
+            bottom_root,
+        ]));
+        let at = |id: u64| code.find(&format!("(\"widget\", {id})")).unwrap();
+        // Roots: 5 (-100), 1 (1), 4 (100); the Group's children: 3 (-3) before 2 (40).
+        assert!(
+            at(5) < at(1) && at(1) < at(3) && at(3) < at(2) && at(2) < at(4),
+            "{code}"
+        );
+        // Equal z keeps the list order.
+        let mut a = widget_at(2, WidgetKind::Label, (30.0, 90.0), Some(1));
+        let mut b = widget_at(3, WidgetKind::Label, (30.0, 120.0), Some(1));
+        a.z = 9;
+        b.z = 9;
+        let code = single_file(&project_of(vec![
+            widget_at(1, WidgetKind::Group, (10.0, 20.0), None),
+            b,
+            a,
+        ]));
+        let at = |id: u64| code.find(&format!("(\"widget\", {id})")).unwrap();
+        assert!(at(3) < at(2), "{code}");
+    }
+
+    #[test]
+    fn a_widget_with_a_bad_parent_link_is_still_generated_once() {
+        use WidgetKind::*;
+        let mut elsewhere = widget_at(14, Label, (30.0, 90.0), Some(1));
+        elsewhere.area = DockArea::Left;
+        let project = Project {
+            panel_left_enabled: true,
+            ..project_of(vec![
+                widget_at(1, Group, (10.0, 20.0), None),
+                widget_at(2, Label, (30.0, 90.0), Some(99)), // unknown parent
+                widget_at(3, Label, (30.0, 90.0), Some(2)),  // parent is not a container
+                widget_at(4, Label, (30.0, 90.0), Some(1)),  // fine
+                widget_at(5, Group, (30.0, 90.0), Some(6)),  // 5 and 6 are each other's parents
+                widget_at(6, Group, (30.0, 90.0), Some(5)),
+                widget_at(7, Group, (30.0, 90.0), Some(7)), // its own parent
+                widget_at(8, Label, (30.0, 90.0), Some(5)), // below the cycle
+                elsewhere,                                  // parent in another area
+            ])
+        };
+        assert!(!project.parent_problems().is_empty());
+        for format in [CodeGenFormat::SingleFile, CodeGenFormat::UiOnly] {
+            let code = generate(
+                &project,
+                &CodegenOptions {
+                    format,
+                    comments: false,
+                },
+            );
+            for w in &project.widgets {
+                assert_eq!(
+                    code.matches(&format!("ui.push_id((\"widget\", {}), |ui| {{", w.id))
+                        .count(),
+                    1,
+                    "widget {} in {format:?}\n{code}",
+                    w.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn children_in_a_dock_panel_are_placed_from_their_container_there() {
+        let mut group = widget_at(1, WidgetKind::Group, (10.0, 10.0), None);
+        group.area = DockArea::Left;
+        let mut label = widget_at(2, WidgetKind::Label, (20.0, 40.0), Some(1));
+        label.area = DockArea::Left;
+        let project = Project {
+            panel_left_enabled: true,
+            ..project_of(vec![group, label])
+        };
+        let code = single_file(&project);
+        // The Group is placed from the panel, the Label from the Group's content origin; the
+        // central panel has neither.
+        assert!(code.contains("origin + egui::vec2(10.0,10.0)"), "{code}");
+        assert!(code.contains("origin + egui::vec2(3.0,23.0)"), "{code}");
+        let central = code.find("egui::CentralPanel").unwrap();
+        assert!(!code[central..].contains("(\"widget\", 2)"), "{code}");
+        assert!(!code[central..].contains("(\"widget\", 1)"), "{code}");
+    }
+
+    #[test]
+    fn the_roots_of_a_dock_panel_share_the_origin_of_the_panel() {
+        // Read in the push_id of a widget, `ui.min_rect().min` is where the cursor of the panel
+        // has got to: the second root would be placed below the first one (measured with egui
+        // 0.33.3: 28 points down for a label).
+        let panel_widget = |id: u64, area: DockArea, x: f32| {
+            let mut w = widget_at(id, WidgetKind::Label, (x, 10.0), None);
+            w.area = area;
+            w
+        };
+        let project = Project {
+            panel_top_enabled: true,
+            panel_left_enabled: true,
+            ..project_of(vec![
+                panel_widget(1, DockArea::Top, 10.0),
+                panel_widget(2, DockArea::Top, 200.0),
+                panel_widget(3, DockArea::Left, 10.0),
+                panel_widget(4, DockArea::Right, 10.0),
+            ])
+        };
+        let code = single_file(&project);
+        // One origin per panel that has widgets, read first thing in the panel.
+        assert_eq!(code.matches("let origin = ui.min_rect().min;").count(), 3);
+        for panel in ["gen_top", "gen_left", "gen_right"] {
+            let from = code.find(panel).unwrap();
+            let body = &code[from..];
+            let origin = body.find("let origin = ui.min_rect().min;").unwrap();
+            let first = body.find("ui.push_id").unwrap();
+            assert!(origin < first, "{panel}\n{code}");
+        }
+        // A panel without widgets has none, and no widget reads the origin on its own.
+        let bottom = code.find("gen_bottom").unwrap();
+        let next = code[bottom..].find("if state.enable_left").unwrap();
+        assert!(!code[bottom..bottom + next].contains("origin"), "{code}");
+        assert!(!code.contains("ui.min_rect().min +"), "{code}");
+        for x in ["10.0", "200.0"] {
+            assert!(
+                code.contains(&format!("origin + egui::vec2({x},10.0)")),
+                "{x}\n{code}"
+            );
+        }
+        // The canvas of the central panel keeps its own origin.
+        let central = code.find("egui::CentralPanel").unwrap();
+        assert!(code[central..].contains("let canvas = "), "{code}");
+    }
+
+    #[test]
+    fn children_of_a_collapsing_header_with_a_large_title_are_placed_below_it() {
+        let mut header = widget_at(1, WidgetKind::CollapsingHeader, (100.0, 50.0), None);
+        header.props.text_size = Some(32.0);
+        let inset = header.content_inset();
+        // The header row is as tall as the title, so the body starts lower than by default.
+        assert!(inset.y > WidgetKind::CollapsingHeader.content_inset().y + 15.0);
+        let child = widget_at(
+            2,
+            WidgetKind::Label,
+            (100.0 + inset.x + 3.0, 50.0 + inset.y + 4.0),
+            Some(1),
+        );
+        let code = single_file(&project_of(vec![header, child]));
+        assert!(code.contains("origin + egui::vec2(3.0,4.0)"), "{code}");
+        assert!(code.contains(".size(32.0)"), "{code}");
+    }
+
+    #[test]
+    fn nested_widgets_declare_their_state_once() {
+        use WidgetKind::*;
+        let code = single_file(&project_of(vec![
+            widget_at(1, Group, (10.0, 20.0), None),
+            widget_at(2, TabBar, (30.0, 90.0), Some(1)),
+            widget_at(3, Window, (30.0, 140.0), Some(1)),
+            widget_at(4, Checkbox, (60.0, 200.0), Some(3)),
+            widget_at(5, CollapsingHeader, (30.0, 300.0), None),
+        ]));
+        for field in [
+            "tab_2: usize,",
+            "window_3_open: bool,",
+            "checked_4: bool,",
+            "open_5: bool,",
+        ] {
+            assert_eq!(
+                code.matches(&format!("    {field}\n")).count(),
+                1,
+                "{field}\n{code}"
+            );
+        }
     }
 }

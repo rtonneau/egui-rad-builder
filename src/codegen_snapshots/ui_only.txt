@@ -76,14 +76,15 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
         egui::TopBottomPanel::top("gen_top")
             .resizable(true)
             .show(ctx, |ui| {
+            let origin = ui.min_rect().min;
             ui.push_id(("widget", 2), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(11.0,20.0), egui::vec2(160.0,32.0))), |ui| { ui.add_sized(egui::vec2(160.0,32.0), |ui: &mut egui::Ui| ui.add_enabled(false, egui::Button::new(egui::RichText::new("Button").color(egui::Color32::from_rgba_unmultiplied(0, 128, 0, 200))))).on_disabled_hover_text("Off 2"); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(11.0,20.0), egui::vec2(160.0,32.0))), |ui| { ui.add_sized(egui::vec2(160.0,32.0), |ui: &mut egui::Ui| ui.add_enabled(false, egui::Button::new(egui::RichText::new("Button").color(egui::Color32::from_rgba_unmultiplied(0, 128, 0, 200))))).on_disabled_hover_text("Off 2"); });
             });
             ui.push_id(("widget", 8), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(17.0,20.0), egui::vec2(8.0,120.0))), |ui| { ui.add(egui::Separator::default().vertical()); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(17.0,20.0), egui::vec2(8.0,120.0))), |ui| { ui.add(egui::Separator::default().vertical()); });
             });
             ui.push_id(("widget", 14), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(23.0,20.0), egui::vec2(220.0,28.0))), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(23.0,20.0), egui::vec2(220.0,28.0))), |ui| {
                     let items = vec!["Red".to_string(), "Green".to_string(), "Blue".to_string()];
                     egui::ComboBox::from_id_salt(14)
                         .width(220.0)
@@ -94,13 +95,13 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
                 });
             });
             ui.push_id(("widget", 20), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(29.0,20.0), egui::vec2(120.0,20.0))), |ui| { ui.small(egui::RichText::new("Small text").weak()); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(29.0,20.0), egui::vec2(120.0,20.0))), |ui| { ui.small(egui::RichText::new("Small text").weak()); });
             });
             ui.push_id(("widget", 26), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(35.0,20.0), egui::vec2(250.0,150.0))), |ui| { egui::Frame::group(ui.style()).show(ui, |ui| { ui.set_min_size(egui::vec2(238.0,138.0)); ui.vertical(|ui| { ui.strong(egui::RichText::new("Group").size(18.5)); ui.separator(); /* group contents */ }); }); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(35.0,20.0), egui::vec2(250.0,150.0))), |ui| { egui::Frame::group(ui.style()).show(ui, |ui| { ui.set_min_size(egui::vec2(238.0,138.0)); ui.vertical(|ui| { ui.strong(egui::RichText::new("Group").size(18.5)); ui.separator(); /* group contents */ }); }); });
             });
             ui.push_id(("widget", 32), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(41.0,20.0), egui::vec2(180.0,28.0))), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(41.0,20.0), egui::vec2(180.0,28.0))), |ui| {
                     ui.add_enabled_ui(false, |ui| {
                         let items = vec!["First".to_string(), "Second".to_string(), "Third".to_string()];
                         ui.push_id(("menu_button", 32), |ui| {
@@ -117,26 +118,27 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
         egui::TopBottomPanel::bottom("gen_bottom")
             .resizable(true)
             .show(ctx, |ui| {
+            let origin = ui.min_rect().min;
             ui.push_id(("widget", 3), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(12.0,20.0), egui::vec2(200.0,36.0))), |ui| { ui.add_sized(egui::vec2(200.0,36.0), egui::Button::new(format!("{}  {}", "🖼️", "Button"))); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(12.0,20.0), egui::vec2(200.0,36.0))), |ui| { ui.add_sized(egui::vec2(200.0,36.0), egui::Button::new(format!("{}  {}", "🖼️", "Button"))); });
             });
             ui.push_id(("widget", 9), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(18.0,20.0), egui::vec2(220.0,36.0))), |ui| { ui.add_sized(egui::vec2(220.0,36.0), egui::TextEdit::singleline(&mut state.text_9).hint_text("Type here")).on_hover_text("Tip 9"); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(18.0,20.0), egui::vec2(220.0,36.0))), |ui| { ui.add_sized(egui::vec2(220.0,36.0), egui::TextEdit::singleline(&mut state.text_9).hint_text("Type here")).on_hover_text("Tip 9"); });
             });
             ui.push_id(("widget", 15), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(24.0,20.0), egui::vec2(200.0,80.0))), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(24.0,20.0), egui::vec2(200.0,80.0))), |ui| {
                     let items = vec!["Option A".to_string(), "Option B".to_string(), "Option C".to_string()];
                     for (i, it) in items.iter().enumerate() { if ui.add(egui::RadioButton::new(state.sel_15 == i, it)).clicked() { state.sel_15 = i; } }
                 });
             });
             ui.push_id(("widget", 21), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(30.0,20.0), egui::vec2(140.0,20.0))), |ui| { ui.monospace("code_value").on_hover_text("Tip 21"); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(30.0,20.0), egui::vec2(140.0,20.0))), |ui| { ui.monospace("code_value").on_hover_text("Tip 21"); });
             });
             ui.push_id(("widget", 27), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(36.0,20.0), egui::vec2(200.0,150.0))), |ui| { ui.add_enabled_ui(false, |ui| { let scroll = egui::ScrollArea::both().id_salt(("scroll_box", 27)).max_width(196.0).max_height(146.0).auto_shrink([false,false]).show(ui, |ui| { ui.label("Scroll content here..."); }); ui.interact(scroll.inner_rect, scroll.id.with("tooltip"), egui::Sense::hover()).on_disabled_hover_text("Off 27"); }); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(36.0,20.0), egui::vec2(200.0,150.0))), |ui| { ui.add_enabled_ui(false, |ui| { let scroll = egui::ScrollArea::both().id_salt(("scroll_box", 27)).max_width(196.0).max_height(146.0).auto_shrink([false,false]).show(ui, |ui| { ui.label("Scroll content here..."); }); ui.interact(scroll.inner_rect, scroll.id.with("tooltip"), egui::Sense::hover()).on_disabled_hover_text("Off 27"); }); });
             });
             ui.push_id(("widget", 33), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(42.0,20.0), egui::vec2(260.0,200.0))), |ui| { let nodes: Vec<GenTreeNode> = vec![GenTreeNode { label: "Animals".to_string(), children: vec![GenTreeNode { label: "Mammals".to_string(), children: vec![GenTreeNode { label: "Dogs".to_string(), children: vec![] }, GenTreeNode { label: "Cats".to_string(), children: vec![] }] }, GenTreeNode { label: "Birds".to_string(), children: vec![] }] }, GenTreeNode { label: "Plants".to_string(), children: vec![GenTreeNode { label: "Trees".to_string(), children: vec![] }, GenTreeNode { label: "Flowers".to_string(), children: vec![] }] }]; let scroll = egui::ScrollArea::vertical().id_salt(("tree_scroll", 33)).auto_shrink([false,false]).show(ui, |ui| { let mut path = Vec::new(); gen_show_tree(ui, &nodes, &mut path); }); ui.interact(scroll.inner_rect, scroll.id.with("tooltip"), egui::Sense::hover()).on_hover_text("Tip 33"); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(42.0,20.0), egui::vec2(260.0,200.0))), |ui| { let nodes: Vec<GenTreeNode> = vec![GenTreeNode { label: "Animals".to_string(), children: vec![GenTreeNode { label: "Mammals".to_string(), children: vec![GenTreeNode { label: "Dogs".to_string(), children: vec![] }, GenTreeNode { label: "Cats".to_string(), children: vec![] }] }, GenTreeNode { label: "Birds".to_string(), children: vec![] }] }, GenTreeNode { label: "Plants".to_string(), children: vec![GenTreeNode { label: "Trees".to_string(), children: vec![] }, GenTreeNode { label: "Flowers".to_string(), children: vec![] }] }]; let scroll = egui::ScrollArea::vertical().id_salt(("tree_scroll", 33)).auto_shrink([false,false]).show(ui, |ui| { let mut path = Vec::new(); gen_show_tree(ui, &nodes, &mut path); }); ui.interact(scroll.inner_rect, scroll.id.with("tooltip"), egui::Sense::hover()).on_hover_text("Tip 33"); });
             });
             });
     }
@@ -144,23 +146,24 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
         egui::SidePanel::left("gen_left")
             .resizable(true)
             .show(ctx, |ui| {
+            let origin = ui.min_rect().min;
             ui.push_id(("widget", 4), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(13.0,20.0), egui::vec2(160.0,28.0))), |ui| { ui.checkbox(&mut state.checked_4, egui::RichText::new("Checkbox").weak()); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(13.0,20.0), egui::vec2(160.0,28.0))), |ui| { ui.checkbox(&mut state.checked_4, egui::RichText::new("Checkbox").weak()); });
             });
             ui.push_id(("widget", 10), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(19.0,20.0), egui::vec2(280.0,120.0))), |ui| { ui.add_sized(egui::vec2(280.0,120.0), egui::TextEdit::multiline(&mut state.textarea_10).desired_rows(5)); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(19.0,20.0), egui::vec2(280.0,120.0))), |ui| { ui.add_sized(egui::vec2(280.0,120.0), egui::TextEdit::multiline(&mut state.textarea_10).desired_rows(5)); });
             });
             ui.push_id(("widget", 16), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(25.0,20.0), egui::vec2(200.0,28.0))), |ui| { ui.horizontal(|ui| { ui.label("Pick a date"); ui.add(egui_extras::DatePickerButton::new(&mut state.date_16).id_salt("date_picker_16")); }); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(25.0,20.0), egui::vec2(200.0,28.0))), |ui| { ui.horizontal(|ui| { ui.label("Pick a date"); ui.add(egui_extras::DatePickerButton::new(&mut state.date_16).id_salt("date_picker_16")); }); });
             });
             ui.push_id(("widget", 22), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(31.0,20.0), egui::vec2(220.0,20.0))), |ui| { ui.add_sized(egui::vec2(220.0,20.0), |ui: &mut egui::Ui| ui.add_enabled(false, egui::ProgressBar::new(state.progress_22).show_percentage())).on_disabled_hover_text("Off 22"); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(31.0,20.0), egui::vec2(220.0,20.0))), |ui| { ui.add_sized(egui::vec2(220.0,20.0), |ui: &mut egui::Ui| ui.add_enabled(false, egui::ProgressBar::new(state.progress_22).show_percentage())).on_disabled_hover_text("Off 22"); });
             });
             ui.push_id(("widget", 28), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(37.0,20.0), egui::vec2(300.0,120.0))), |ui| { ui.columns(2, |columns| { for col in columns.iter_mut() { col.label("Column content"); } }); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(37.0,20.0), egui::vec2(300.0,120.0))), |ui| { ui.columns(2, |columns| { for col in columns.iter_mut() { col.label("Column content"); } }); });
             });
             ui.push_id(("widget", 34), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(43.0,20.0), egui::vec2(300.0,150.0))), |ui| { egui::ScrollArea::vertical().id_salt(("code_scroll", 34)).auto_shrink([false,false]).show(ui, |ui| { ui.add(egui::TextEdit::multiline(&mut state.code_34).code_editor().desired_width(300.0).desired_rows(8)); }); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(43.0,20.0), egui::vec2(300.0,150.0))), |ui| { egui::ScrollArea::vertical().id_salt(("code_scroll", 34)).auto_shrink([false,false]).show(ui, |ui| { ui.add(egui::TextEdit::multiline(&mut state.code_34).code_editor().desired_width(300.0).desired_rows(8)); }); });
             });
             });
     }
@@ -168,23 +171,24 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
         egui::SidePanel::right("gen_right")
             .resizable(true)
             .show(ctx, |ui| {
+            let origin = ui.min_rect().min;
             ui.push_id(("widget", 5), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(14.0,20.0), egui::vec2(160.0,20.0))), |ui| { ui.add(egui::Link::new("Link text")).on_hover_text("Tip 5"); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(14.0,20.0), egui::vec2(160.0,20.0))), |ui| { ui.add(egui::Link::new("Link text")).on_hover_text("Tip 5"); });
             });
             ui.push_id(("widget", 11), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(20.0,20.0), egui::vec2(220.0,36.0))), |ui| { ui.add_sized(egui::vec2(220.0,36.0), egui::TextEdit::singleline(&mut state.pass_11).password(true).hint_text("password")); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(20.0,20.0), egui::vec2(220.0,36.0))), |ui| { ui.add_sized(egui::vec2(220.0,36.0), egui::TextEdit::singleline(&mut state.pass_11).password(true).hint_text("password")); });
             });
             ui.push_id(("widget", 17), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(26.0,20.0), egui::vec2(220.0,28.0))), |ui| { ui.add_sized(egui::vec2(220.0,28.0), |ui: &mut egui::Ui| ui.add_enabled(false, egui::Slider::new(&mut state.angle_17, 0.000..=360.000).suffix("°").text("Angle (deg)"))).on_hover_text("Tip 17").on_disabled_hover_text("Off 17"); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(26.0,20.0), egui::vec2(220.0,28.0))), |ui| { ui.add_sized(egui::vec2(220.0,28.0), |ui: &mut egui::Ui| ui.add_enabled(false, egui::Slider::new(&mut state.angle_17, 0.000..=360.000).suffix("°").text("Angle (deg)"))).on_hover_text("Tip 17").on_disabled_hover_text("Off 17"); });
             });
             ui.push_id(("widget", 23), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(32.0,20.0), egui::vec2(32.0,32.0))), |ui| { ui.horizontal(|ui| { ui.add(egui::Spinner::new()); ui.label("Loading"); }); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(32.0,20.0), egui::vec2(32.0,32.0))), |ui| { ui.horizontal(|ui| { ui.add(egui::Spinner::new()); ui.label("Loading"); }); });
             });
             ui.push_id(("widget", 29), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(38.0,20.0), egui::vec2(300.0,32.0))), |ui| { ui.horizontal(|ui| { ui.selectable_value(&mut state.tab_29, 0, "Tab 1").on_hover_text("Tip 29"); ui.selectable_value(&mut state.tab_29, 1, "Tab 2").on_hover_text("Tip 29"); ui.selectable_value(&mut state.tab_29, 2, "Tab 3").on_hover_text("Tip 29"); }); });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(38.0,20.0), egui::vec2(300.0,32.0))), |ui| { ui.horizontal(|ui| { ui.selectable_value(&mut state.tab_29, 0, "Tab 1").on_hover_text("Tip 29"); ui.selectable_value(&mut state.tab_29, 1, "Tab 2").on_hover_text("Tip 29"); ui.selectable_value(&mut state.tab_29, 2, "Tab 3").on_hover_text("Tip 29"); }); });
             });
             ui.push_id(("widget", 35), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.min_rect().min + egui::vec2(44.0,20.0), egui::vec2(180.0,28.0))), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(44.0,20.0), egui::vec2(180.0,28.0))), |ui| {
                     let items = vec!["First".to_string(), "Second".to_string(), "Third".to_string()];
                     ui.push_id(("menu_button", 35), |ui| {
                         ui.menu_button("Menu", |ui| {

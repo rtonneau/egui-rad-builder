@@ -7,7 +7,7 @@ use crate::widget::{DockArea, Widget, WidgetId, WidgetKind};
 use egui::{Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 
@@ -28,7 +28,8 @@ pub struct Project {
     /// file means version 1.
     #[serde(default = "current_format_version")]
     pub format_version: u32,
-    /// Widgets placed on the canvas, in insertion order.
+    /// Widgets placed on the canvas, in list order. The list order is the order of the children
+    /// of a container; `z` only orders the drawing of children placed absolutely.
     pub widgets: Vec<Widget>,
     /// Size of the design canvas.
     pub canvas_size: Vec2,
@@ -121,6 +122,108 @@ pub struct IdNormalization {
     pub had_duplicates: bool,
 }
 
+/// A problem with the `parent` link of a widget, see [`Project::parent_problems`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParentProblem {
+    /// The parent id is not the id of any widget.
+    UnknownParent {
+        /// The widget with the link.
+        widget: WidgetId,
+        /// The missing parent.
+        parent: WidgetId,
+    },
+    /// The parent exists but is not a container.
+    NotContainer {
+        /// The widget with the link.
+        widget: WidgetId,
+        /// The parent.
+        parent: WidgetId,
+        /// The kind of the parent.
+        kind: WidgetKind,
+    },
+    /// The parent lies in another dock area. A child takes the area of its parent.
+    AreaMismatch {
+        /// The widget with the link.
+        widget: WidgetId,
+        /// The parent.
+        parent: WidgetId,
+        /// The area of the widget.
+        area: DockArea,
+        /// The area of the parent.
+        parent_area: DockArea,
+    },
+    /// The widget is its own ancestor.
+    Cycle {
+        /// A widget on the cycle.
+        widget: WidgetId,
+    },
+}
+
+impl ParentProblem {
+    /// The widget whose link has the problem.
+    pub fn widget(&self) -> WidgetId {
+        match self {
+            ParentProblem::UnknownParent { widget, .. }
+            | ParentProblem::NotContainer { widget, .. }
+            | ParentProblem::AreaMismatch { widget, .. }
+            | ParentProblem::Cycle { widget } => *widget,
+        }
+    }
+}
+
+impl fmt::Display for ParentProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ParentProblem::UnknownParent { widget, parent } => {
+                write!(f, "widget {widget}: parent {parent} does not exist")
+            }
+            ParentProblem::NotContainer {
+                widget,
+                parent,
+                kind,
+            } => write!(
+                f,
+                "widget {widget}: parent {parent} is a {}, not a container",
+                kind.display_name()
+            ),
+            ParentProblem::AreaMismatch {
+                widget,
+                parent,
+                area,
+                parent_area,
+            } => write!(
+                f,
+                "widget {widget}: area {} differs from the area {} of its parent {parent}",
+                area.name(),
+                parent_area.name()
+            ),
+            ParentProblem::Cycle { widget } => {
+                write!(f, "widget {widget}: it is its own ancestor (parent cycle)")
+            }
+        }
+    }
+}
+
+/// The nesting of a project: which widget is nested in which, as indices into the widget list.
+struct Nesting {
+    /// Index of the first widget with each id.
+    index: HashMap<WidgetId, usize>,
+    /// The container each widget is nested in; `None` for roots.
+    parent: Vec<Option<usize>>,
+    /// The children of each widget, in list order.
+    kids: Vec<Vec<usize>>,
+}
+
+impl Nesting {
+    /// Appends the descendants of `at` to `out`: each child followed by its own descendants.
+    fn collect_descendants(&self, at: usize, out: &mut Vec<usize>) {
+        for &child in &self.kids[at] {
+            out.push(child);
+            self.collect_descendants(child, out);
+        }
+    }
+}
+
 impl Project {
     /// Serializes the project as pretty-printed JSON (the format the GUI saves).
     pub fn to_json(&self) -> Result<String, ProjectError> {
@@ -141,7 +244,8 @@ impl Project {
     /// version; a newer version is refused with [`ProjectError::UnsupportedVersion`]. Every
     /// widget field except `kind` may be omitted: id, pos, size, z, area and props are filled
     /// from the kind's defaults, and a partial `props` object is merged over the kind's default
-    /// props. Nothing is written back to any file.
+    /// props. A widget with a `parent` and no `area` takes the area of its parent (or of the
+    /// nearest ancestor that gives one). Nothing is written back to any file.
     pub fn from_value(mut value: Value) -> Result<Self, ProjectError> {
         let Some(root) = value.as_object_mut() else {
             // Not an object: let serde report the type mismatch.
@@ -151,12 +255,17 @@ impl Project {
         root.insert("format_version".to_owned(), Value::from(FORMAT_VERSION));
 
         let mut widgets = Vec::new();
+        let mut area_given = Vec::new();
         let mut problems = Vec::new();
         if let Some(Value::Array(list)) = root.get_mut("widgets") {
             let mut next_id = next_free_raw_id(list);
             for (i, raw) in std::mem::take(list).into_iter().enumerate() {
+                let has_area = raw.get("area").is_some();
                 match build_widget(raw, version, &mut next_id) {
-                    Ok(w) => widgets.push(w),
+                    Ok(w) => {
+                        widgets.push(w);
+                        area_given.push(has_area);
+                    }
                     Err(e) => problems.push(format!("widgets[{i}]: {e}")),
                 }
             }
@@ -164,6 +273,7 @@ impl Project {
         if !problems.is_empty() {
             return Err(ProjectError::Invalid(problems));
         }
+        inherit_missing_areas(&mut widgets, &area_given);
         let mut project: Project = serde_json::from_value(value)?;
         project.widgets = widgets;
         Ok(project)
@@ -218,6 +328,178 @@ impl Project {
         IdNormalization {
             next_id,
             had_duplicates,
+        }
+    }
+
+    /// The widgets nested directly in the container `id`, in list order.
+    ///
+    /// Only valid parent links count (see [`Widget::parent`]); a widget whose link is not valid is
+    /// a root, so every widget is a root or the child of exactly one container, and the nesting is
+    /// a forest even when the project holds parent errors ([`Project::parent_problems`]).
+    pub fn children(&self, id: WidgetId) -> Vec<&Widget> {
+        let nesting = self.nesting();
+        let Some(&at) = nesting.index.get(&id) else {
+            return Vec::new();
+        };
+        nesting.kids[at].iter().map(|&i| &self.widgets[i]).collect()
+    }
+
+    /// Every widget nested in the container `id`, at any depth, as ids: the children in list
+    /// order, each followed by its own descendants.
+    pub fn descendants(&self, id: WidgetId) -> Vec<WidgetId> {
+        let nesting = self.nesting();
+        let mut out = Vec::new();
+        if let Some(&at) = nesting.index.get(&id) {
+            nesting.collect_descendants(at, &mut out);
+        }
+        out.into_iter().map(|i| self.widgets[i].id).collect()
+    }
+
+    /// The widgets of dock area `area` that are not nested in a container, in list order.
+    pub fn roots(&self, area: DockArea) -> Vec<&Widget> {
+        let nesting = self.nesting();
+        self.widgets
+            .iter()
+            .enumerate()
+            .filter(|(i, w)| w.area == area && nesting.parent[*i].is_none())
+            .map(|(_, w)| w)
+            .collect()
+    }
+
+    /// The container widget `id` is nested in, if it is nested.
+    pub fn parent_of(&self, id: WidgetId) -> Option<&Widget> {
+        let nesting = self.nesting();
+        let at = *nesting.index.get(&id)?;
+        nesting.parent[at].map(|p| &self.widgets[p])
+    }
+
+    /// For each widget of the list, the index of the container it is nested in; the nesting of
+    /// [`Project::children`].
+    pub(crate) fn parent_indices(&self) -> Vec<Option<usize>> {
+        self.nesting().parent
+    }
+
+    /// Whether the widget `id` exists and is a container (see [`WidgetKind::is_container`]).
+    pub fn is_container(&self, id: WidgetId) -> bool {
+        self.widget(id).is_some_and(|w| w.kind.is_container())
+    }
+
+    /// Indices into [`Project::widgets`] in the order the canvas draws them: a container comes
+    /// before its children, and siblings (and roots) are ordered by `z`, equal `z` keeping list
+    /// order. The list itself is never reordered.
+    pub fn draw_order(&self) -> Vec<usize> {
+        let nesting = self.nesting();
+        let by_z = |ids: &mut Vec<usize>| ids.sort_by_key(|&i| self.widgets[i].z);
+        let mut roots: Vec<usize> = (0..self.widgets.len())
+            .filter(|&i| nesting.parent[i].is_none())
+            .collect();
+        by_z(&mut roots);
+        let mut order = Vec::with_capacity(self.widgets.len());
+        let mut stack: Vec<usize> = roots.into_iter().rev().collect();
+        while let Some(i) = stack.pop() {
+            order.push(i);
+            let mut kids = nesting.kids[i].clone();
+            by_z(&mut kids);
+            stack.extend(kids.into_iter().rev());
+        }
+        order
+    }
+
+    /// Every problem with the `parent` links of the widgets, in list order: a parent that does not
+    /// exist, a parent that is not a container, a parent in another dock area, and widgets that
+    /// are their own ancestor (each widget on a cycle is reported). The widgets with a problem are
+    /// drawn and generated as roots.
+    pub fn parent_problems(&self) -> Vec<ParentProblem> {
+        let mut problems = Vec::new();
+        for w in &self.widgets {
+            let Some(parent_id) = w.parent else {
+                continue;
+            };
+            match self.widget(parent_id) {
+                None => problems.push(ParentProblem::UnknownParent {
+                    widget: w.id,
+                    parent: parent_id,
+                }),
+                Some(parent) if !parent.kind.is_container() => {
+                    problems.push(ParentProblem::NotContainer {
+                        widget: w.id,
+                        parent: parent_id,
+                        kind: parent.kind,
+                    })
+                }
+                Some(parent) if parent.area != w.area => {
+                    problems.push(ParentProblem::AreaMismatch {
+                        widget: w.id,
+                        parent: parent_id,
+                        area: w.area,
+                        parent_area: parent.area,
+                    })
+                }
+                Some(_) => {}
+            }
+            if self.is_own_ancestor(w) {
+                problems.push(ParentProblem::Cycle { widget: w.id });
+            }
+        }
+        problems
+    }
+
+    /// Whether following the parent links up from `w` leads back to `w`.
+    fn is_own_ancestor(&self, w: &Widget) -> bool {
+        let mut current = w;
+        for _ in 0..self.widgets.len() {
+            let Some(parent) = current.parent.and_then(|id| self.widget(id)) else {
+                return false;
+            };
+            if parent.id == w.id {
+                return true;
+            }
+            current = parent;
+        }
+        false
+    }
+
+    /// The nesting forest: the parent link of every widget that counts, and the children of every
+    /// widget. A link counts when the parent exists, is another container of the same dock area
+    /// and the link does not close a cycle.
+    fn nesting(&self) -> Nesting {
+        let mut index = HashMap::new();
+        for (i, w) in self.widgets.iter().enumerate() {
+            index.entry(w.id).or_insert(i);
+        }
+        let link = |i: usize| -> Option<usize> {
+            let w = &self.widgets[i];
+            let parent = *index.get(&w.parent?)?;
+            let p = &self.widgets[parent];
+            (p.id != w.id && p.kind.is_container() && p.area == w.area).then_some(parent)
+        };
+        let parent: Vec<Option<usize>> = (0..self.widgets.len())
+            .map(|i| {
+                let first = link(i)?;
+                // Walking up from the parent must not come back to this widget; if it does, the
+                // link closes a cycle and does not count. A walk longer than the list loops
+                // above this widget without including it.
+                let mut current = first;
+                for _ in 0..self.widgets.len() {
+                    match link(current) {
+                        Some(next) if next == i => return None,
+                        Some(next) => current = next,
+                        None => break,
+                    }
+                }
+                Some(first)
+            })
+            .collect();
+        let mut kids = vec![Vec::new(); self.widgets.len()];
+        for (child, parent) in parent.iter().enumerate() {
+            if let Some(parent) = parent {
+                kids[*parent].push(child);
+            }
+        }
+        Nesting {
+            index,
+            parent,
+            kids,
         }
     }
 
@@ -297,6 +579,37 @@ fn migrate_v1_props(kind: WidgetKind, widget: &mut Map<String, Value>) {
             props.insert("text".to_owned(), Value::String(String::new()));
         }
         _ => {}
+    }
+}
+
+/// A widget that has a `parent` and no `area` in the file takes the area of its parent, or of the
+/// nearest ancestor that has one; an ancestor chain without any stays in the default area.
+fn inherit_missing_areas(widgets: &mut [Widget], area_given: &[bool]) {
+    let mut index = HashMap::new();
+    for (i, w) in widgets.iter().enumerate() {
+        index.entry(w.id).or_insert(i);
+    }
+    let inherited: Vec<Option<DockArea>> = (0..widgets.len())
+        .map(|i| {
+            if area_given[i] {
+                return None;
+            }
+            let mut current = i;
+            // A chain longer than the list is a cycle without an ancestor that gives an area.
+            for _ in 0..widgets.len() {
+                let parent = *index.get(&widgets[current].parent?)?;
+                if area_given[parent] {
+                    return Some(widgets[parent].area);
+                }
+                current = parent;
+            }
+            None
+        })
+        .collect();
+    for (w, area) in widgets.iter_mut().zip(inherited) {
+        if let Some(area) = area {
+            w.area = area;
+        }
     }
 }
 
@@ -435,5 +748,289 @@ mod tests {
         assert!(p.widget(WidgetId::new(2)).is_none());
         p.widget_mut(WidgetId::new(1)).unwrap().pos.x = 5.0;
         assert_eq!(p.widgets[0].pos.x, 5.0);
+    }
+
+    /// A widget of `kind` in `area`, nested in `parent`.
+    fn node(id: u64, kind: WidgetKind, area: DockArea, parent: Option<u64>) -> Widget {
+        Widget {
+            id: WidgetId::new(id),
+            kind,
+            pos: pos2(0.0, 0.0),
+            size: kind.default_size(),
+            z: id as i32,
+            area,
+            props: kind.default_props(),
+            parent: parent.map(WidgetId::new),
+        }
+    }
+
+    fn project_of(widgets: Vec<Widget>) -> Project {
+        Project {
+            widgets,
+            ..Project::default()
+        }
+    }
+
+    fn ids(widgets: &[&Widget]) -> Vec<u64> {
+        widgets.iter().map(|w| w.id.get()).collect()
+    }
+
+    fn raw_ids(ids: Vec<WidgetId>) -> Vec<u64> {
+        ids.into_iter().map(|id| id.get()).collect()
+    }
+
+    /// 1 Group (Free) > [2 Button, 3 CollapsingHeader > [4 Label, 5 Group > 6 Label], 7 Label];
+    /// 8 Label (Free root); 9 Window (Top) > 10 Label (Top); 11 Label (Top root).
+    fn tree() -> Project {
+        use DockArea::{Free, Top};
+        project_of(vec![
+            node(1, WidgetKind::Group, Free, None),
+            node(2, WidgetKind::Button, Free, Some(1)),
+            node(3, WidgetKind::CollapsingHeader, Free, Some(1)),
+            node(4, WidgetKind::Label, Free, Some(3)),
+            node(5, WidgetKind::Group, Free, Some(3)),
+            node(6, WidgetKind::Label, Free, Some(5)),
+            node(7, WidgetKind::Label, Free, Some(1)),
+            node(8, WidgetKind::Label, Free, None),
+            node(9, WidgetKind::Window, Top, None),
+            node(10, WidgetKind::Label, Top, Some(9)),
+            node(11, WidgetKind::Label, Top, None),
+        ])
+    }
+
+    #[test]
+    fn children_descendants_and_roots_follow_the_list() {
+        let p = tree();
+        assert_eq!(ids(&p.children(WidgetId::new(1))), vec![2, 3, 7]);
+        assert_eq!(ids(&p.children(WidgetId::new(3))), vec![4, 5]);
+        assert!(p.children(WidgetId::new(2)).is_empty());
+        assert!(p.children(WidgetId::new(99)).is_empty());
+        // Each child is followed by its own descendants.
+        assert_eq!(
+            raw_ids(p.descendants(WidgetId::new(1))),
+            vec![2, 3, 4, 5, 6, 7]
+        );
+        assert_eq!(raw_ids(p.descendants(WidgetId::new(5))), vec![6]);
+        assert!(p.descendants(WidgetId::new(6)).is_empty());
+        assert!(p.descendants(WidgetId::new(99)).is_empty());
+        assert_eq!(ids(&p.roots(DockArea::Free)), vec![1, 8]);
+        assert_eq!(ids(&p.roots(DockArea::Top)), vec![9, 11]);
+        assert!(p.roots(DockArea::Left).is_empty());
+        assert_eq!(p.parent_of(WidgetId::new(6)).map(|w| w.id.get()), Some(5));
+        assert!(p.parent_of(WidgetId::new(1)).is_none());
+        assert!(p.parent_of(WidgetId::new(99)).is_none());
+        assert!(p.parent_problems().is_empty());
+    }
+
+    #[test]
+    fn children_keep_list_order_not_id_or_z_order() {
+        let mut p = tree();
+        // Reorder the list and the z values: the children of the Group in list order.
+        p.widgets.swap(1, 6);
+        p.widgets[1].z = 50;
+        assert_eq!(ids(&p.children(WidgetId::new(1))), vec![7, 3, 2]);
+        assert_eq!(p.widgets[1].id.get(), 7);
+    }
+
+    #[test]
+    fn is_container_by_id() {
+        let p = tree();
+        assert!(p.is_container(WidgetId::new(1)));
+        assert!(p.is_container(WidgetId::new(3)));
+        assert!(p.is_container(WidgetId::new(9)));
+        assert!(!p.is_container(WidgetId::new(2)));
+        assert!(!p.is_container(WidgetId::new(99)));
+    }
+
+    #[test]
+    fn parent_problems_report_every_kind_of_bad_link() {
+        use DockArea::{Free, Left};
+        let mut p = tree();
+        assert!(p.parent_problems().is_empty());
+        // 12: parent does not exist. 13: parent is a Label. 14: parent in another area.
+        p.widgets.push(node(12, WidgetKind::Label, Free, Some(99)));
+        p.widgets.push(node(13, WidgetKind::Label, Free, Some(8)));
+        p.widgets.push(node(14, WidgetKind::Label, Left, Some(1)));
+        // 15 and 16 are each other's parents; 17 is its own parent.
+        p.widgets.push(node(15, WidgetKind::Group, Free, Some(16)));
+        p.widgets.push(node(16, WidgetKind::Group, Free, Some(15)));
+        p.widgets.push(node(17, WidgetKind::Group, Free, Some(17)));
+        // 18 hangs off the cycle without being part of it.
+        p.widgets.push(node(18, WidgetKind::Label, Free, Some(15)));
+        assert_eq!(
+            p.parent_problems(),
+            vec![
+                ParentProblem::UnknownParent {
+                    widget: WidgetId::new(12),
+                    parent: WidgetId::new(99)
+                },
+                ParentProblem::NotContainer {
+                    widget: WidgetId::new(13),
+                    parent: WidgetId::new(8),
+                    kind: WidgetKind::Label
+                },
+                ParentProblem::AreaMismatch {
+                    widget: WidgetId::new(14),
+                    parent: WidgetId::new(1),
+                    area: Left,
+                    parent_area: Free
+                },
+                ParentProblem::Cycle {
+                    widget: WidgetId::new(15)
+                },
+                ParentProblem::Cycle {
+                    widget: WidgetId::new(16)
+                },
+                ParentProblem::Cycle {
+                    widget: WidgetId::new(17)
+                },
+            ]
+        );
+        let messages: Vec<String> = p.parent_problems().iter().map(|e| e.to_string()).collect();
+        assert_eq!(messages[0], "widget 12: parent 99 does not exist");
+        assert_eq!(
+            messages[1],
+            "widget 13: parent 8 is a Label, not a container"
+        );
+        assert_eq!(
+            messages[2],
+            "widget 14: area Left differs from the area Free of its parent 1"
+        );
+        assert!(messages[3].starts_with("widget 15: "));
+        assert_eq!(p.parent_problems()[3].widget(), WidgetId::new(15));
+    }
+
+    #[test]
+    fn a_widget_with_a_bad_link_is_a_root_so_nothing_is_lost() {
+        use DockArea::{Free, Left};
+        let mut p = tree();
+        p.widgets.push(node(12, WidgetKind::Label, Free, Some(99)));
+        p.widgets.push(node(13, WidgetKind::Label, Free, Some(8)));
+        p.widgets.push(node(14, WidgetKind::Label, Left, Some(1)));
+        p.widgets.push(node(15, WidgetKind::Group, Free, Some(16)));
+        p.widgets.push(node(16, WidgetKind::Group, Free, Some(15)));
+        p.widgets.push(node(17, WidgetKind::Group, Free, Some(17)));
+        p.widgets.push(node(18, WidgetKind::Label, Free, Some(15)));
+        assert_eq!(ids(&p.roots(Free)), vec![1, 8, 12, 13, 15, 16, 17]);
+        assert_eq!(ids(&p.roots(Left)), vec![14]);
+        // The cycle is cut: both members are roots and the widget below one is its child.
+        assert_eq!(ids(&p.children(WidgetId::new(15))), vec![18]);
+        assert!(p.children(WidgetId::new(16)).is_empty());
+        assert!(p.children(WidgetId::new(17)).is_empty());
+        // Every widget is in the draw order once.
+        let mut order = p.draw_order();
+        order.sort_unstable();
+        assert_eq!(order, (0..p.widgets.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn draw_order_puts_parents_first_and_sorts_siblings_by_z() {
+        let mut p = tree();
+        // Raise the Group above the other roots, push its first child above its later ones, and
+        // lower the root 8 below everything: the list does not change.
+        p.widgets[0].z = 30; // 1
+        p.widgets[1].z = 9; // 2
+        p.widgets[2].z = 5; // 3
+        p.widgets[6].z = 7; // 7
+        p.widgets[7].z = -4; // 8
+        let list_before: Vec<u64> = p.widgets.iter().map(|w| w.id.get()).collect();
+        let order: Vec<u64> = p
+            .draw_order()
+            .into_iter()
+            .map(|i| p.widgets[i].id.get())
+            .collect();
+        // Roots by z: 8 (-4), 9 (9), 11 (11), 1 (30); each followed by its subtree, siblings by
+        // z: 3 (5), 7 (7), 2 (9); 3's children 4, 5 (z 4 and 5).
+        assert_eq!(order, vec![8, 9, 10, 11, 1, 3, 4, 5, 6, 7, 2]);
+        let list_after: Vec<u64> = p.widgets.iter().map(|w| w.id.get()).collect();
+        assert_eq!(list_before, list_after);
+        // A parent always precedes its children.
+        for (at, id) in order.iter().enumerate() {
+            if let Some(parent) = p.parent_of(WidgetId::new(*id)) {
+                let parent_at = order.iter().position(|o| *o == parent.id.get()).unwrap();
+                assert!(parent_at < at, "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn equal_z_keeps_list_order() {
+        let mut p = tree();
+        for w in &mut p.widgets {
+            w.z = 0;
+        }
+        let order: Vec<u64> = p
+            .draw_order()
+            .into_iter()
+            .map(|i| p.widgets[i].id.get())
+            .collect();
+        assert_eq!(order, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    }
+
+    fn load(json: &str) -> Project {
+        Project::from_json(json).unwrap()
+    }
+
+    #[test]
+    fn a_child_without_area_inherits_the_area_of_its_parent() {
+        let p = load(
+            r#"{"widgets": [
+                {"id": 3, "kind": {"t": "Label"}, "parent": 2},
+                {"id": 2, "kind": {"t": "Group"}, "parent": 1},
+                {"id": 1, "kind": {"t": "Window"}, "area": "Left"},
+                {"id": 4, "kind": {"t": "Label"}, "parent": 1, "area": "Top"},
+                {"id": 5, "kind": {"t": "Label"}, "parent": 9},
+                {"id": 6, "kind": {"t": "Label"}}
+            ], "canvas_size": [700.0, 600.0], "panel_top_enabled": false,
+            "panel_bottom_enabled": false, "panel_left_enabled": false,
+            "panel_right_enabled": false}"#,
+        );
+        let area = |id: u64| p.widget(WidgetId::new(id)).unwrap().area;
+        // Through the parent that omits its own area as well, whatever the list order.
+        assert_eq!(area(3), DockArea::Left);
+        assert_eq!(area(2), DockArea::Left);
+        assert_eq!(area(1), DockArea::Left);
+        // An area that is given is kept, even when it differs from the parent's.
+        assert_eq!(area(4), DockArea::Top);
+        // No parent to inherit from: the default area.
+        assert_eq!(area(5), DockArea::Free);
+        assert_eq!(area(6), DockArea::Free);
+        // The inherited areas make the links valid; the explicit mismatch is reported.
+        assert_eq!(
+            p.parent_problems(),
+            vec![
+                ParentProblem::AreaMismatch {
+                    widget: WidgetId::new(4),
+                    parent: WidgetId::new(1),
+                    area: DockArea::Top,
+                    parent_area: DockArea::Left
+                },
+                ParentProblem::UnknownParent {
+                    widget: WidgetId::new(5),
+                    parent: WidgetId::new(9)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn area_inheritance_survives_parent_cycles() {
+        let p = load(
+            r#"{"widgets": [
+                {"id": 1, "kind": {"t": "Group"}, "parent": 2},
+                {"id": 2, "kind": {"t": "Group"}, "parent": 1}
+            ], "canvas_size": [10.0, 10.0], "panel_top_enabled": false,
+            "panel_bottom_enabled": false, "panel_left_enabled": false,
+            "panel_right_enabled": false}"#,
+        );
+        assert!(p.widgets.iter().all(|w| w.area == DockArea::Free));
+        assert_eq!(p.parent_problems().len(), 2);
+    }
+
+    #[test]
+    fn parent_links_round_trip_through_json() {
+        let p = tree();
+        let again = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!(again, p);
     }
 }

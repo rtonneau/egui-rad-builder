@@ -191,3 +191,178 @@ pub fn every_kind_project() -> Project {
     project.panel_right_enabled = true;
     project
 }
+
+/// Adds a widget of `kind` at canvas position `pos` to `project`, nested in `parent` (which must
+/// be added before it; the child lies in the area of its parent), then shapes it with `edit`.
+fn put(
+    project: &mut Project,
+    id: u64,
+    kind: WidgetKind,
+    pos: (f32, f32),
+    parent: Option<u64>,
+    edit: impl FnOnce(&mut Widget),
+) {
+    let area = parent
+        .and_then(|parent| project.widget(WidgetId::new(parent)))
+        .map_or(DockArea::Free, |parent| parent.area);
+    let mut widget = Widget {
+        id: WidgetId::new(id),
+        kind,
+        pos: pos2(pos.0, pos.1),
+        size: kind.default_size(),
+        z: id as i32,
+        area,
+        props: kind.default_props(),
+        parent: parent.map(WidgetId::new),
+    };
+    edit(&mut widget);
+    project.widgets.push(widget);
+}
+
+/// Nested containers: every container kind with absolute children, containers inside containers
+/// (a Group in a CollapsingHeader in a Group, a ScrollBox in a Window, a Window in a Group), a
+/// disabled container with a tooltip, a child that is disabled itself, a child with a lower `z`
+/// than its earlier siblings (painted, and so generated, first), and a container in a dock panel.
+///
+/// Child positions are canvas coordinates: the children lie where the designer draws them, not
+/// at an offset from the container.
+pub fn nested_project() -> Project {
+    let mut project = Project::default();
+    let p = &mut project;
+    let size = |w: &mut Widget, width: f32, height: f32| w.size = egui::vec2(width, height);
+
+    // A Group holding a CollapsingHeader that holds a Group.
+    put(p, 1, WidgetKind::Group, (20.0, 20.0), None, |w| {
+        w.props.text = "Outer group".to_owned();
+        w.props.tooltip = "The outer group".to_owned();
+        size(w, 400.0, 330.0);
+    });
+    put(p, 2, WidgetKind::Label, (35.0, 60.0), Some(1), |_| {});
+    put(p, 3, WidgetKind::TextEdit, (35.0, 90.0), Some(1), |w| {
+        w.props.text = "typed".to_owned();
+    });
+    put(
+        p,
+        4,
+        WidgetKind::CollapsingHeader,
+        (35.0, 140.0),
+        Some(1),
+        |w| {
+            w.props.text = "Nested header".to_owned();
+            w.props.tooltip = "The header".to_owned();
+            size(w, 340.0, 170.0);
+        },
+    );
+    put(p, 5, WidgetKind::Button, (60.0, 190.0), Some(4), |w| {
+        w.props.tooltip = "Inside the header".to_owned();
+    });
+    put(p, 6, WidgetKind::Group, (60.0, 230.0), Some(4), |w| {
+        w.props.text = "Inner group".to_owned();
+        w.props.horizontal = true;
+        size(w, 280.0, 70.0);
+    });
+    put(p, 7, WidgetKind::Checkbox, (75.0, 262.0), Some(6), |_| {});
+    // Lower z than its earlier sibling: painted first, so emitted first.
+    put(p, 8, WidgetKind::ComboBox, (35.0, 115.0), Some(1), |w| {
+        w.z = -1
+    });
+
+    // A ScrollBox with a child far below its visible area, and a Group inside it.
+    put(p, 10, WidgetKind::ScrollBox, (460.0, 20.0), None, |w| {
+        size(w, 220.0, 160.0);
+        w.props.tooltip = "Scrolls".to_owned();
+    });
+    put(p, 11, WidgetKind::Label, (470.0, 30.0), Some(10), |_| {});
+    put(p, 12, WidgetKind::Button, (470.0, 60.0), Some(10), |_| {});
+    put(p, 13, WidgetKind::Slider, (470.0, 220.0), Some(10), |_| {});
+    put(p, 14, WidgetKind::Group, (470.0, 120.0), Some(10), |w| {
+        size(w, 150.0, 70.0)
+    });
+    put(p, 15, WidgetKind::Label, (480.0, 150.0), Some(14), |w| {
+        w.props.text = "In a scroll box".to_owned();
+    });
+
+    // A Window with children, one of them a ScrollBox with a child, and a Tree and a TabBar.
+    put(p, 20, WidgetKind::Window, (460.0, 260.0), None, |w| {
+        w.props.text = "Tools".to_owned();
+        w.props.tooltip = "A window".to_owned();
+        size(w, 280.0, 260.0);
+    });
+    put(p, 21, WidgetKind::Label, (480.0, 330.0), Some(20), |_| {});
+    put(
+        p,
+        22,
+        WidgetKind::DragValue,
+        (480.0, 360.0),
+        Some(20),
+        |_| {},
+    );
+    put(
+        p,
+        23,
+        WidgetKind::ScrollBox,
+        (480.0, 395.0),
+        Some(20),
+        |w| size(w, 200.0, 70.0),
+    );
+    put(p, 24, WidgetKind::Label, (490.0, 405.0), Some(23), |w| {
+        w.props.text = "In a window scroll box".to_owned();
+    });
+    put(p, 25, WidgetKind::TabBar, (480.0, 470.0), Some(20), |_| {});
+    put(p, 26, WidgetKind::Tree, (700.0, 330.0), Some(20), |w| {
+        size(w, 30.0, 40.0)
+    });
+
+    // A disabled Group with a tooltip, holding enabled children and a disabled child.
+    put(p, 30, WidgetKind::Group, (20.0, 380.0), None, |w| {
+        w.props.text = "Disabled group".to_owned();
+        w.props.enabled = false;
+        w.props.tooltip = "Off".to_owned();
+        w.props.disabled_tooltip = "Disabled group".to_owned();
+        size(w, 300.0, 130.0);
+    });
+    put(p, 31, WidgetKind::Button, (35.0, 420.0), Some(30), |_| {});
+    put(p, 32, WidgetKind::Checkbox, (35.0, 460.0), Some(30), |w| {
+        w.props.enabled = false
+    });
+    // A Window nested in the Group: floats at the position it is given.
+    put(p, 33, WidgetKind::Window, (200.0, 420.0), Some(30), |w| {
+        size(w, 100.0, 60.0)
+    });
+    put(p, 34, WidgetKind::Label, (210.0, 480.0), Some(33), |_| {});
+
+    // A disabled CollapsingHeader and a disabled ScrollBox and Window, with children.
+    put(
+        p,
+        40,
+        WidgetKind::CollapsingHeader,
+        (340.0, 380.0),
+        None,
+        |w| {
+            w.props.enabled = false;
+            size(w, 100.0, 130.0);
+        },
+    );
+    put(p, 41, WidgetKind::Label, (370.0, 420.0), Some(40), |_| {});
+    put(p, 42, WidgetKind::ScrollBox, (20.0, 530.0), None, |w| {
+        w.props.enabled = false;
+        size(w, 200.0, 60.0);
+    });
+    put(p, 43, WidgetKind::Label, (30.0, 540.0), Some(42), |_| {});
+    put(p, 44, WidgetKind::Window, (240.0, 530.0), None, |w| {
+        w.props.enabled = false;
+        w.props.text = "Disabled window".to_owned();
+        size(w, 200.0, 100.0);
+    });
+    put(p, 45, WidgetKind::Button, (260.0, 600.0), Some(44), |_| {});
+
+    // A container of a dock panel, with a child in the panel.
+    put(p, 50, WidgetKind::Group, (10.0, 10.0), None, |w| {
+        w.area = DockArea::Left;
+        size(w, 160.0, 90.0);
+    });
+    put(p, 51, WidgetKind::Label, (20.0, 40.0), Some(50), |_| {});
+
+    project.panel_left_enabled = true;
+    project
+}

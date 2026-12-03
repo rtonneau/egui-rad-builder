@@ -156,9 +156,40 @@ pub struct Widget {
     pub area: DockArea,
     /// Kind-specific properties.
     pub props: WidgetProps,
-    /// Container this widget is nested in, if any (stored and round-tripped; not used yet).
+    /// Container this widget is nested in, if any. The link only counts while it is valid: the
+    /// parent exists, is a container, lies in the same dock area and does not close a cycle (see
+    /// [`crate::project::Project::parent_problems`]). `pos` stays in canvas coordinates, not
+    /// relative to the parent.
     #[serde(default)]
     pub parent: Option<WidgetId>,
+}
+
+impl Widget {
+    /// Design-time content origin of this widget as a container: the offset from the top-left
+    /// corner of its rect to the origin of its content, in canvas units (see
+    /// [`WidgetKind::content_inset`], which this refines). The generated code and the designer
+    /// read it to place the children of the container.
+    ///
+    /// A CollapsingHeader's body starts below its header row, and the row grows with the title
+    /// `text_size`: egui's row is the title's height (about 1.16 times the size plus 1.5 points,
+    /// measured against egui 0.33.3 from size 15 to 64, within a point) and at least 18, then
+    /// 3 points of spacing. The other kinds do not depend on their props.
+    pub fn content_inset(&self) -> Vec2 {
+        match self.kind {
+            WidgetKind::CollapsingHeader => {
+                let title = self
+                    .props
+                    .text_size
+                    .filter(|size| size.is_finite() && *size > 0.0)
+                    .map_or(0.0, |size| 1.163 * size + 1.55);
+                Vec2::new(
+                    COLLAPSING_HEADER_CONTENT_INSET.x,
+                    title.max(COLLAPSING_HEADER_MIN_ROW) + COLLAPSING_HEADER_SPACING,
+                )
+            }
+            kind => kind.content_inset(),
+        }
+    }
 }
 
 /// The egui control a [`Widget`] represents.
@@ -235,7 +266,62 @@ pub enum WidgetKind {
     Window,
 }
 
+/// Content origin of a [`WidgetKind::Group`] frame: the inner margin (6) and the stroke (1) of
+/// `egui::Frame::group`.
+const GROUP_CONTENT_INSET: Vec2 = Vec2::new(7.0, 7.0);
+
+/// Content origin of a [`WidgetKind::CollapsingHeader`] body with the default title size: the
+/// indent of the body (`spacing.indent`, 18) and the header row (18) plus `item_spacing.y` (3).
+const COLLAPSING_HEADER_CONTENT_INSET: Vec2 = Vec2::new(18.0, 21.0);
+
+/// Height of the header row of a collapsing header, at least this (`interact_size.y`).
+const COLLAPSING_HEADER_MIN_ROW: f32 = 18.0;
+
+/// Vertical space between the header row and the body of a collapsing header
+/// (`item_spacing.y`).
+const COLLAPSING_HEADER_SPACING: f32 = 3.0;
+
+/// Content origin of a [`WidgetKind::Window`]: the window margin (6) and the stroke (1) on the
+/// left, and the title bar (the heading font height plus the window margin) and the stroke
+/// below it on top.
+const WINDOW_CONTENT_INSET: Vec2 = Vec2::new(7.0, 40.7);
+
 impl WidgetKind {
+    /// Whether widgets of this kind are containers: they can hold other widgets as children (see
+    /// [`Widget::parent`]).
+    pub const fn is_container(&self) -> bool {
+        matches!(
+            self,
+            WidgetKind::Group
+                | WidgetKind::CollapsingHeader
+                | WidgetKind::Window
+                | WidgetKind::ScrollBox
+        )
+    }
+
+    /// Design-time content origin of a container: the offset, in canvas units, from the top-left
+    /// corner of its rect to the origin of its content. A child at canvas position `pos` of a
+    /// container at `container.pos` is placed at `pos - container.pos - inset` from the origin of
+    /// the container's content in the generated code. The designer and the generator both read
+    /// these constants, so they agree on where the children are.
+    ///
+    /// The values are what egui 0.33 lays out with its default style and fonts: a `Frame::group`
+    /// (Group), the indented body below the header row of a `CollapsingHeader`, and the content
+    /// below the title bar of a `Window`. A `ScrollArea` (ScrollBox) starts its content at its own
+    /// corner. Every other kind has no content and returns zero.
+    ///
+    /// This is the inset of a widget with the default styling. The header row of a
+    /// CollapsingHeader grows with the size of its title, so use [`Widget::content_inset`], which
+    /// knows the props, for a widget at hand.
+    pub const fn content_inset(&self) -> Vec2 {
+        match self {
+            WidgetKind::Group => GROUP_CONTENT_INSET,
+            WidgetKind::CollapsingHeader => COLLAPSING_HEADER_CONTENT_INSET,
+            WidgetKind::Window => WINDOW_CONTENT_INSET,
+            _ => Vec2::ZERO,
+        }
+    }
+
     /// Returns the category this widget belongs to (for palette organization)
     #[allow(dead_code)]
     pub const fn category(&self) -> WidgetCategory {
@@ -1027,6 +1113,211 @@ mod tests {
         ] {
             assert!(kind.description().contains(props), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn container_kinds_are_the_ones_that_hold_children() {
+        let containers: Vec<WidgetKind> = WidgetKind::all()
+            .iter()
+            .copied()
+            .filter(WidgetKind::is_container)
+            .collect();
+        assert_eq!(containers.len(), 4, "{containers:?}");
+        for kind in [
+            WidgetKind::Group,
+            WidgetKind::CollapsingHeader,
+            WidgetKind::Window,
+            WidgetKind::ScrollBox,
+        ] {
+            assert!(kind.is_container(), "{kind:?}");
+        }
+        // Only a container has a content origin of its own.
+        for kind in WidgetKind::all() {
+            if !kind.is_container() {
+                assert_eq!(kind.content_inset(), Vec2::ZERO, "{kind:?}");
+            }
+        }
+    }
+
+    /// Runs `show` for a few frames of a headless egui context (a window needs two to get through
+    /// its sizing pass) at `pixels_per_point`; only the last frame's measurements matter.
+    fn run_frames_at(pixels_per_point: f32, mut show: impl FnMut(&egui::Context)) {
+        let ctx = egui::Context::default();
+        for frame in 0..4 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 900.0),
+                )),
+                time: Some(f64::from(frame) * 0.1),
+                predicted_dt: 0.1,
+                ..Default::default()
+            };
+            if let Some(viewport) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+                viewport.native_pixels_per_point = Some(pixels_per_point);
+            }
+            let _ = ctx.run(input, |ctx| show(ctx));
+        }
+    }
+
+    fn run_frames(show: impl FnMut(&egui::Context)) {
+        run_frames_at(1.0, show);
+    }
+
+    /// The designer and the generator place the children of a container from
+    /// `WidgetKind::content_inset`; this is where egui really starts the content of each
+    /// container, measured the way the generated code measures it (`ui.min_rect().min` first
+    /// thing in the body). It fails when an egui update moves the content.
+    #[test]
+    fn content_insets_match_the_egui_layout() {
+        // For each container: where its rect starts and where its content starts.
+        let mut starts: Vec<(WidgetKind, Pos2, Pos2)> = Vec::new();
+        let mut scroll_content = None;
+        run_frames(|ctx| {
+            starts.clear();
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let canvas = ui.min_rect().min;
+                let rect_at = |x: f32, y: f32| {
+                    egui::Rect::from_min_size(canvas + egui::vec2(x, y), egui::vec2(250.0, 150.0))
+                };
+                let rect = rect_at(50.0, 40.0);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        starts.push((WidgetKind::Group, rect.min, ui.min_rect().min));
+                    });
+                });
+                let rect = rect_at(50.0, 240.0);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    egui::CollapsingHeader::new("Section")
+                        .id_salt("measure")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            starts.push((
+                                WidgetKind::CollapsingHeader,
+                                rect.min,
+                                ui.min_rect().min,
+                            ));
+                            ui.label("child");
+                        });
+                });
+                let rect = rect_at(400.0, 40.0);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    let output = egui::ScrollArea::both()
+                        .id_salt("measure")
+                        .max_width(196.0)
+                        .max_height(146.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            starts.push((WidgetKind::ScrollBox, rect.min, ui.min_rect().min));
+                            ui.set_min_size(egui::vec2(400.0, 300.0));
+                        });
+                    scroll_content = Some(output.content_size);
+                });
+                let at = canvas + egui::vec2(400.0, 300.0);
+                egui::Window::new("Title")
+                    .default_pos(at)
+                    .default_size(egui::vec2(280.0, 180.0))
+                    .show(ctx, |ui| {
+                        starts.push((WidgetKind::Window, at, ui.min_rect().min));
+                        ui.label("child");
+                    });
+            });
+        });
+        assert_eq!(starts.len(), 4, "{starts:?}");
+        for (kind, rect_min, content_min) in starts {
+            let measured = content_min - rect_min;
+            let inset = kind.content_inset();
+            assert!(
+                (measured - inset).abs().max_elem() < 0.05,
+                "{kind:?}: egui starts the content at {measured:?}, content_inset is {inset:?}"
+            );
+        }
+        // A scroll area scrolls over what its content ui allocates: `set_min_size` of the
+        // children's extent, as a generated ScrollBox does, is the content size.
+        assert_eq!(scroll_content, Some(egui::vec2(400.0, 300.0)));
+    }
+
+    /// A collapsing header whose title has `text_size`: its widget, and where egui starts the body
+    /// relative to the top of the header, at `pixels_per_point`.
+    fn header_with_title_size(text_size: Option<f32>, pixels_per_point: f32) -> (Widget, Vec2) {
+        let mut widget = Widget {
+            id: WidgetId::new(1),
+            kind: WidgetKind::CollapsingHeader,
+            pos: pos2(0.0, 0.0),
+            size: WidgetKind::CollapsingHeader.default_size(),
+            z: 1,
+            area: DockArea::Free,
+            props: WidgetKind::CollapsingHeader.default_props(),
+            parent: None,
+        };
+        widget.props.text_size = text_size;
+        let mut measured = None;
+        run_frames_at(pixels_per_point, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let rect = egui::Rect::from_min_size(
+                    ui.min_rect().min + egui::vec2(50.0, 40.0),
+                    egui::vec2(250.0, 150.0),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    egui::CollapsingHeader::new(widget.props.rich_text("Section"))
+                        .id_salt("measure")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            measured = Some(ui.min_rect().min - rect.min);
+                            ui.label("child");
+                        });
+                });
+            });
+        });
+        (widget, measured.expect("the body ran"))
+    }
+
+    /// The body of a collapsing header starts below a header row that grows with the title size;
+    /// `Widget::content_inset` follows it, within a point, so that children stay where the
+    /// designer drew them when the title is large.
+    #[test]
+    fn collapsing_header_inset_follows_the_title_size() {
+        let sizes = [
+            None,
+            Some(8.0),
+            Some(14.0),
+            Some(15.0),
+            Some(16.0),
+            Some(18.0),
+            Some(24.0),
+            Some(32.0),
+            Some(48.0),
+            Some(64.0),
+        ];
+        for pixels_per_point in [1.0, 1.5, 2.0] {
+            for text_size in sizes {
+                let (widget, measured) = header_with_title_size(text_size, pixels_per_point);
+                let inset = widget.content_inset();
+                assert!(
+                    (measured - inset).abs().max_elem() < 1.0,
+                    "title size {text_size:?} at {pixels_per_point} px per point: egui starts the                      body at {measured:?}, content_inset is {inset:?}"
+                );
+            }
+        }
+        // The default and the kind constant agree; an unusable size is ignored.
+        let (plain, _) = header_with_title_size(None, 1.0);
+        assert_eq!(
+            plain.content_inset(),
+            WidgetKind::CollapsingHeader.content_inset()
+        );
+        for text_size in [Some(f32::NAN), Some(-4.0), Some(0.0), Some(f32::INFINITY)] {
+            let (mut widget, _) = header_with_title_size(None, 1.0);
+            widget.props.text_size = text_size;
+            assert_eq!(
+                widget.content_inset(),
+                WidgetKind::CollapsingHeader.content_inset(),
+                "{text_size:?}"
+            );
+        }
+        // Only the header depends on its props.
+        let (mut group, _) = header_with_title_size(Some(40.0), 1.0);
+        group.kind = WidgetKind::Group;
+        assert_eq!(group.content_inset(), WidgetKind::Group.content_inset());
     }
 
     #[test]

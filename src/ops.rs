@@ -4,11 +4,17 @@
 //! know nothing about selection, the canvas or undo. [`crate::ops::Editor`] bundles a
 //! project, its id counter and an undo/redo history so callers without a GUI
 //! (such as an MCP server) get the same snapshot semantics as the desktop app.
+//!
+//! Containers carry their children: deleting or duplicating a container takes its whole subtree,
+//! and moving a container (translate, align, distribute) moves everything nested in it by the
+//! same delta, because children keep canvas coordinates.
 
 use crate::history::{History, HistorySnapshot};
 use crate::project::{Project, ProjectError};
 use crate::widget::{DockArea, Widget, WidgetId, WidgetKind};
-use egui::Pos2;
+use egui::{Pos2, Vec2};
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::Path;
 
 /// Offset (in canvas units, on both axes) applied to duplicated and pasted widgets.
@@ -69,17 +75,342 @@ fn resolve(project: &Project, ids: &[WidgetId]) -> Vec<usize> {
 /// Reads one scalar (a position or length) from a widget.
 type Metric = fn(&Widget) -> f32;
 
-/// Removes the widgets with the given ids. Returns how many were removed.
+/// The positions of the widgets at the indices `idx`.
+fn positions(project: &Project, idx: &[usize]) -> Vec<Pos2> {
+    idx.iter().map(|&i| project.widgets[i].pos).collect()
+}
+
+/// How far each widget at the indices `idx` has moved from the positions `before`.
+fn moves_since(project: &Project, idx: &[usize], before: &[Pos2]) -> Vec<(WidgetId, Vec2)> {
+    idx.iter()
+        .zip(before)
+        .map(|(&i, from)| (project.widgets[i].id, project.widgets[i].pos - *from))
+        .collect()
+}
+
+/// Moves the widgets nested in the widgets of `moved` along with them, each by the delta of its
+/// nearest ancestor in `moved`. A widget in `moved` itself is not touched: its position was set
+/// by whoever moved it.
+fn shift_followers(project: &mut Project, moved: &[(WidgetId, Vec2)]) {
+    let parent = project.parent_indices();
+    let mut delta_at: Vec<Option<Vec2>> = vec![None; project.widgets.len()];
+    for (id, delta) in moved {
+        if let Some(i) = project.widgets.iter().position(|w| w.id == *id) {
+            delta_at[i] = Some(*delta);
+        }
+    }
+    let shifts: Vec<Option<Vec2>> = (0..project.widgets.len())
+        .map(|i| {
+            if delta_at[i].is_some() {
+                return None;
+            }
+            let mut current = i;
+            while let Some(up) = parent[current] {
+                if delta_at[up].is_some() {
+                    return delta_at[up];
+                }
+                current = up;
+            }
+            None
+        })
+        .collect();
+    for (w, shift) in project.widgets.iter_mut().zip(shifts) {
+        if let Some(delta) = shift {
+            w.pos += delta;
+        }
+    }
+}
+
+/// Moves the widgets with the given ids by `delta`, and everything nested in them with them
+/// (children keep their canvas coordinates relative to the container). A listed widget nested in
+/// another listed widget moves once. Returns `false` and changes nothing when `delta` is zero or
+/// no widget exists.
+pub fn translate_widgets(project: &mut Project, ids: &[WidgetId], delta: Vec2) -> bool {
+    if delta == Vec2::ZERO {
+        return false;
+    }
+    let idx = resolve(project, ids);
+    if idx.is_empty() {
+        return false;
+    }
+    let moved: Vec<(WidgetId, Vec2)> = idx
+        .iter()
+        .map(|&i| {
+            project.widgets[i].pos += delta;
+            (project.widgets[i].id, delta)
+        })
+        .collect();
+    shift_followers(project, &moved);
+    true
+}
+
+/// Moves the widgets nested in the container `id` by `delta`, leaving the container where it is:
+/// for a caller that has moved the container itself. Returns `false` when `delta` is zero or
+/// nothing is nested in it.
+pub fn translate_descendants(project: &mut Project, id: WidgetId, delta: Vec2) -> bool {
+    if delta == Vec2::ZERO {
+        return false;
+    }
+    let nested = project.descendants(id);
+    if nested.is_empty() {
+        return false;
+    }
+    translate_widgets(project, &nested, delta)
+}
+
+/// Moves the widget `id` to `pos` (canvas coordinates), taking everything nested in it along.
+/// Returns `false` and changes nothing when the widget does not exist or is already there.
+pub fn move_widget_to(project: &mut Project, id: WidgetId, pos: Pos2) -> bool {
+    match project.widget(id) {
+        Some(w) => translate_widgets(project, &[id], pos - w.pos),
+        None => false,
+    }
+}
+
+/// Why a widget could not be nested in a container, see [`set_parent`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParentError {
+    /// The widget to nest does not exist.
+    UnknownWidget(WidgetId),
+    /// The container does not exist.
+    UnknownParent(WidgetId),
+    /// The would-be parent exists but is not a container.
+    NotContainer {
+        /// The would-be parent.
+        parent: WidgetId,
+        /// Its kind.
+        kind: WidgetKind,
+    },
+    /// The would-be parent is the widget itself or nested in it.
+    Cycle {
+        /// The widget to nest.
+        widget: WidgetId,
+        /// The would-be parent.
+        parent: WidgetId,
+    },
+}
+
+impl fmt::Display for ParentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ParentError::UnknownWidget(id) => write!(f, "widget {id} does not exist"),
+            ParentError::UnknownParent(id) => write!(f, "parent {id} does not exist"),
+            ParentError::NotContainer { parent, kind } => write!(
+                f,
+                "widget {parent} is a {}, not a container, so it cannot hold children",
+                kind.display_name()
+            ),
+            ParentError::Cycle { widget, parent } => write!(
+                f,
+                "widget {widget} cannot be nested in {parent}: {parent} is the widget itself or nested in it"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ParentError {}
+
+/// Whether `ancestor` is reached by following the parent links up from `of` (`of` itself does
+/// not count). Follows the links as stored, valid or not.
+fn is_ancestor(project: &Project, ancestor: WidgetId, of: WidgetId) -> bool {
+    let mut current = of;
+    for _ in 0..=project.widgets.len() {
+        let Some(parent) = project.widget(current).and_then(|w| w.parent) else {
+            return false;
+        };
+        if parent == ancestor {
+            return true;
+        }
+        current = parent;
+    }
+    false
+}
+
+/// The ids of the siblings of `id`, itself included, in list order: the children of its
+/// container, or the roots of its dock area.
+fn sibling_ids(project: &Project, id: WidgetId) -> Vec<WidgetId> {
+    match project.parent_of(id) {
+        Some(parent) => project.children(parent.id),
+        None => match project.widget(id) {
+            Some(w) => project.roots(w.area),
+            None => Vec::new(),
+        },
+    }
+    .into_iter()
+    .map(|w| w.id)
+    .collect()
+}
+
+/// Moves the widget `id` in the widgets list so that it is the sibling number `index` (counted
+/// without itself; `None` or past the end is the last sibling). The list is left alone when the
+/// order of the siblings is already that. Returns whether the list changed.
+fn place_among_siblings(project: &mut Project, id: WidgetId, index: Option<usize>) -> bool {
+    let siblings = sibling_ids(project, id);
+    let others: Vec<WidgetId> = siblings.iter().copied().filter(|s| *s != id).collect();
+    let target = index.map_or(others.len(), |i| i.min(others.len()));
+    if siblings.iter().position(|s| *s == id) == Some(target) {
+        return false;
+    }
+    let Some(from) = project.widgets.iter().position(|w| w.id == id) else {
+        return false;
+    };
+    let widget = project.widgets.remove(from);
+    let position_of =
+        |project: &Project, id: WidgetId| project.widgets.iter().position(|w| w.id == id);
+    let at = if let Some(next) = others.get(target) {
+        position_of(project, *next)
+    } else if let Some(last) = others.last() {
+        position_of(project, *last).map(|p| p + 1)
+    } else {
+        // No sibling to go by: right after the container, else at the end.
+        widget
+            .parent
+            .and_then(|parent| position_of(project, parent))
+            .map(|p| p + 1)
+    }
+    .unwrap_or(project.widgets.len());
+    project.widgets.insert(at, widget);
+    true
+}
+
+/// Nests the widget `id` in the container `parent`, or makes it a root with `None`.
+///
+/// `index` is the position among the new siblings (the children of `parent`, or the roots of the
+/// widget's dock area), counted without the widget itself and in list order, which is the order
+/// of flow children; `None` or an index past the end makes it the last one. The widget and
+/// everything nested in it take the dock area of the new parent; positions are not changed. When
+/// the parent and the order of the siblings are already as asked, nothing changes.
+///
+/// Fails, changing nothing, when the widget or the parent does not exist, the parent is not a
+/// container, or the parent is the widget itself or nested in it.
+pub fn set_parent(
+    project: &mut Project,
+    id: WidgetId,
+    parent: Option<WidgetId>,
+    index: Option<usize>,
+) -> Result<(), ParentError> {
+    let widget = project.widget(id).ok_or(ParentError::UnknownWidget(id))?;
+    let area = match parent {
+        None => widget.area,
+        Some(parent_id) => {
+            let p = project
+                .widget(parent_id)
+                .ok_or(ParentError::UnknownParent(parent_id))?;
+            if !p.kind.is_container() {
+                return Err(ParentError::NotContainer {
+                    parent: parent_id,
+                    kind: p.kind,
+                });
+            }
+            if parent_id == id || is_ancestor(project, id, parent_id) {
+                return Err(ParentError::Cycle {
+                    widget: id,
+                    parent: parent_id,
+                });
+            }
+            p.area
+        }
+    };
+    let subtree = with_descendants(project, &[id]);
+    for w in &mut project.widgets {
+        if w.id == id {
+            w.parent = parent;
+        }
+        if subtree.contains(&w.id) {
+            w.area = area;
+        }
+    }
+    place_among_siblings(project, id, index);
+    Ok(())
+}
+
+/// Moves the widget `id` by `delta` places among its siblings (the children of its container,
+/// or the roots of its dock area): negative towards the first, positive towards the last, stopping
+/// at the ends. The order of the children of a flow container is the order of the list, so this
+/// moves a flow child. Returns `false` and changes nothing when the widget does not exist or is
+/// already at that end.
+pub fn move_among_siblings(project: &mut Project, id: WidgetId, delta: isize) -> bool {
+    let siblings = sibling_ids(project, id);
+    let Some(current) = siblings.iter().position(|s| *s == id) else {
+        return false;
+    };
+    let last = siblings.len() as isize - 1;
+    let target = (current as isize).saturating_add(delta).clamp(0, last) as usize;
+    target != current && place_among_siblings(project, id, Some(target))
+}
+
+/// Moves the widget `id` to the dock area `area`, with everything nested in it. A widget nested
+/// in a container of another area leaves the container (a child lies in the area of its parent).
+/// Returns whether anything changed.
+pub fn set_area(project: &mut Project, id: WidgetId, area: DockArea) -> bool {
+    if project.widget(id).is_none() {
+        return false;
+    }
+    let leaves_parent = project.parent_of(id).is_some_and(|p| p.area != area);
+    let subtree = with_descendants(project, &[id]);
+    let mut changed = false;
+    for w in &mut project.widgets {
+        if subtree.contains(&w.id) && w.area != area {
+            w.area = area;
+            changed = true;
+        }
+        if leaves_parent && w.id == id {
+            w.parent = None;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// `ids` (unknown ones skipped) and every widget nested in them.
+fn with_descendants(project: &Project, ids: &[WidgetId]) -> HashSet<WidgetId> {
+    let mut set = HashSet::new();
+    for id in ids {
+        if project.widget(*id).is_some() {
+            set.insert(*id);
+            set.extend(project.descendants(*id));
+        }
+    }
+    set
+}
+
+/// The widgets of `ids` that exist and are not nested in another widget of `ids`, in `ids` order
+/// without repeats: what an operation that carries subtrees acts on.
+pub fn outermost(project: &Project, ids: &[WidgetId]) -> Vec<WidgetId> {
+    let mut covered = HashSet::new();
+    for id in ids {
+        covered.extend(project.descendants(*id));
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        if project.widget(*id).is_some() && !covered.contains(id) && !out.contains(id) {
+            out.push(*id);
+        }
+    }
+    out
+}
+
+/// Removes the widgets with the given ids and everything nested in them. Returns how many
+/// widgets were removed, descendants included.
 pub fn delete_widgets(project: &mut Project, ids: &[WidgetId]) -> usize {
+    let doomed = with_descendants(project, ids);
     let before = project.widgets.len();
-    project.widgets.retain(|w| !ids.contains(&w.id));
+    project.widgets.retain(|w| !doomed.contains(&w.id));
+    // A link to a removed widget that never counted as nesting (another area, say) must not
+    // dangle.
+    for w in &mut project.widgets {
+        if w.parent.is_some_and(|p| doomed.contains(&p)) {
+            w.parent = None;
+        }
+    }
     before - project.widgets.len()
 }
 
 /// Appends a copy of `widget` with a fresh id taken from `next_id`.
 ///
 /// The copy is offset by [`DUPLICATE_OFFSET`] and gets its id as z-order. Used
-/// for both duplicate and paste.
+/// for both duplicate and paste. The copy stays in the container of the original; a parent that
+/// no longer exists, or is no longer a container of the same dock area, is dropped.
 pub fn insert_copy(project: &mut Project, next_id: &mut u64, widget: &Widget) -> WidgetId {
     let new_id = WidgetId::new(*next_id);
     *next_id += 1;
@@ -88,25 +419,65 @@ pub fn insert_copy(project: &mut Project, next_id: &mut u64, widget: &Widget) ->
     copy.z = new_id.as_z();
     copy.pos.x += DUPLICATE_OFFSET;
     copy.pos.y += DUPLICATE_OFFSET;
+    // The copy stays in its container while that is a container of the same area.
+    copy.parent = copy.parent.filter(|p| {
+        project
+            .widget(*p)
+            .is_some_and(|parent| parent.kind.is_container() && parent.area == copy.area)
+    });
     project.widgets.push(copy);
     new_id
 }
 
-/// Duplicates the widgets with the given ids (unknown ids are skipped).
+/// Duplicates the widgets with the given ids and everything nested in them (unknown ids are
+/// skipped, and a widget listed together with one of its ancestors is copied with the ancestor).
 ///
-/// Returns the ids of the new widgets, in the order of `ids`.
+/// Every copy gets a fresh id and is offset by [`DUPLICATE_OFFSET`], so the children stay where
+/// they were in their copied container. The copy of a listed widget stays in the container of the
+/// original; the copies of its descendants are nested in the copies. Returns the ids of the
+/// copies of the listed widgets, in the order of `ids`.
 pub fn duplicate_widgets(
     project: &mut Project,
     next_id: &mut u64,
     ids: &[WidgetId],
 ) -> Vec<WidgetId> {
-    let mut new_ids = Vec::new();
-    for id in ids {
-        if let Some(w) = project.widgets.iter().find(|w| w.id == *id).cloned() {
-            new_ids.push(insert_copy(project, next_id, &w));
-        }
+    outermost(project, ids)
+        .into_iter()
+        .map(|id| copy_subtree(project, next_id, id))
+        .collect()
+}
+
+/// Appends a copy of the widget `root` and of its descendants; returns the id of the copy of
+/// `root`.
+fn copy_subtree(project: &mut Project, next_id: &mut u64, root: WidgetId) -> WidgetId {
+    // Root first, then the descendants with the children of each container in list order, which
+    // is the order of the copies in the list.
+    let mut members = vec![root];
+    members.extend(project.descendants(root));
+    // Ids are given out in paint order, so the copies keep the z order of the originals (a copy's
+    // z is its id).
+    let z_of = |id: &WidgetId| project.widget(*id).map_or(0, |w| w.z);
+    let mut by_z = members[1..].to_vec();
+    by_z.sort_by_key(z_of);
+    let mut new_ids = HashMap::new();
+    for old in std::iter::once(root).chain(by_z) {
+        new_ids.insert(old, WidgetId::new(*next_id));
+        *next_id += 1;
     }
-    new_ids
+    for old in members {
+        let Some(mut copy) = project.widget(old).cloned() else {
+            continue;
+        };
+        copy.id = new_ids[&old];
+        copy.z = copy.id.as_z();
+        copy.pos.x += DUPLICATE_OFFSET;
+        copy.pos.y += DUPLICATE_OFFSET;
+        if old != root {
+            copy.parent = copy.parent.map(|p| new_ids.get(&p).copied().unwrap_or(p));
+        }
+        project.widgets.push(copy);
+    }
+    new_ids[&root]
 }
 
 /// Appends a new widget of `kind` with its default size and properties.
@@ -134,7 +505,9 @@ pub fn spawn_widget(
     id
 }
 
-/// Aligns the widgets with the given ids.
+/// Aligns the widgets with the given ids. A container takes everything nested in it along (a
+/// widget nested in an aligned container but not listed itself moves with its nearest listed
+/// ancestor).
 ///
 /// Needs at least two existing widgets; returns `false` and changes nothing otherwise.
 pub fn align_widgets(project: &mut Project, ids: &[WidgetId], how: Align) -> bool {
@@ -142,6 +515,7 @@ pub fn align_widgets(project: &mut Project, ids: &[WidgetId], how: Align) -> boo
     if idx.len() < 2 {
         return false;
     }
+    let before = positions(project, &idx);
     let ws = &mut project.widgets;
     match how {
         Align::Left => {
@@ -201,10 +575,12 @@ pub fn align_widgets(project: &mut Project, ids: &[WidgetId], how: Align) -> boo
             }
         }
     }
+    shift_followers(project, &moves_since(project, &idx, &before));
     true
 }
 
-/// Spreads the widgets with the given ids evenly between the outermost two.
+/// Spreads the widgets with the given ids evenly between the outermost two. A container takes
+/// everything nested in it along, as in [`align_widgets`].
 ///
 /// Needs at least three existing widgets; returns `false` and changes nothing otherwise.
 pub fn distribute_widgets(project: &mut Project, ids: &[WidgetId], axis: Axis) -> bool {
@@ -212,6 +588,7 @@ pub fn distribute_widgets(project: &mut Project, ids: &[WidgetId], axis: Axis) -
     if idx.len() < 3 {
         return false;
     }
+    let before = positions(project, &idx);
     let ws = &mut project.widgets;
     let (start, length): (Metric, Metric) = match axis {
         Axis::Horizontal => (|w| w.pos.x, |w| w.size.x),
@@ -236,6 +613,7 @@ pub fn distribute_widgets(project: &mut Project, ids: &[WidgetId], axis: Axis) -
         }
         cursor += len + spacing;
     }
+    shift_followers(project, &moves_since(project, &idx, &before));
     true
 }
 
@@ -360,7 +738,7 @@ impl Editor {
         id
     }
 
-    /// Deletes widgets; returns how many were removed.
+    /// Deletes widgets and everything nested in them; returns how many were removed.
     pub fn delete(&mut self, ids: &[WidgetId]) -> usize {
         let before = self.snapshot();
         let removed = delete_widgets(&mut self.project, ids);
@@ -370,7 +748,8 @@ impl Editor {
         removed
     }
 
-    /// Duplicates widgets; returns the new ids.
+    /// Duplicates widgets with everything nested in them; returns the ids of the copies of the
+    /// given widgets.
     pub fn duplicate(&mut self, ids: &[WidgetId]) -> Vec<WidgetId> {
         let before = self.snapshot();
         let new_ids = duplicate_widgets(&mut self.project, &mut self.next_id, ids);
@@ -378,6 +757,63 @@ impl Editor {
             self.history.push(before);
         }
         new_ids
+    }
+
+    /// Moves widgets (and everything nested in them) by `delta`; returns whether anything moved.
+    pub fn translate(&mut self, ids: &[WidgetId], delta: Vec2) -> bool {
+        let before = self.snapshot();
+        let applied = translate_widgets(&mut self.project, ids, delta);
+        if applied {
+            self.history.push(before);
+        }
+        applied
+    }
+
+    /// Moves a widget (and everything nested in it) to `pos`; returns whether anything moved.
+    pub fn move_to(&mut self, id: WidgetId, pos: Pos2) -> bool {
+        let before = self.snapshot();
+        let applied = move_widget_to(&mut self.project, id, pos);
+        if applied {
+            self.history.push(before);
+        }
+        applied
+    }
+
+    /// Nests a widget in a container, or makes it a root with `None`; see [`set_parent`]. Nothing
+    /// is recorded when it fails or changes nothing.
+    pub fn set_parent(
+        &mut self,
+        id: WidgetId,
+        parent: Option<WidgetId>,
+        index: Option<usize>,
+    ) -> Result<(), ParentError> {
+        let before = self.snapshot();
+        set_parent(&mut self.project, id, parent, index)?;
+        if self.project != before.project {
+            self.history.push(before);
+        }
+        Ok(())
+    }
+
+    /// Moves a widget among its siblings; see [`move_among_siblings`]. Returns whether it moved.
+    pub fn move_among_siblings(&mut self, id: WidgetId, delta: isize) -> bool {
+        let before = self.snapshot();
+        let applied = move_among_siblings(&mut self.project, id, delta);
+        if applied {
+            self.history.push(before);
+        }
+        applied
+    }
+
+    /// Moves a widget, with everything nested in it, to a dock area; see [`set_area`]. Returns
+    /// whether anything changed.
+    pub fn set_area(&mut self, id: WidgetId, area: DockArea) -> bool {
+        let before = self.snapshot();
+        let applied = set_area(&mut self.project, id, area);
+        if applied {
+            self.history.push(before);
+        }
+        applied
     }
 
     /// Aligns widgets; returns whether the operation applied.
@@ -767,5 +1203,657 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert_eq!(opened.project(), e.project());
         assert!(Editor::from_json("{").is_err());
+    }
+
+    /// A widget of `kind` at `pos`, 40 by 20, nested in `parent`, in the Free area.
+    fn node(id: u64, kind: WidgetKind, pos: (f32, f32), parent: Option<u64>) -> Widget {
+        Widget {
+            id: WidgetId::new(id),
+            kind,
+            pos: pos2(pos.0, pos.1),
+            size: vec2(40.0, 20.0),
+            z: id as i32,
+            area: DockArea::Free,
+            props: kind.default_props(),
+            parent: parent.map(WidgetId::new),
+        }
+    }
+
+    /// 1 Group at (100, 100) > [2 Button (110, 110), 3 Window (150, 150) > 4 Label (160, 160),
+    /// 5 Label (120, 130)]; 6 Group at (300, 100) > 7 Label (310, 110); 8 Label (500, 50).
+    fn nested() -> Project {
+        Project {
+            widgets: vec![
+                node(1, WidgetKind::Group, (100.0, 100.0), None),
+                node(2, WidgetKind::Button, (110.0, 110.0), Some(1)),
+                node(3, WidgetKind::Window, (150.0, 150.0), Some(1)),
+                node(4, WidgetKind::Label, (160.0, 160.0), Some(3)),
+                node(5, WidgetKind::Label, (120.0, 130.0), Some(1)),
+                node(6, WidgetKind::Group, (300.0, 100.0), None),
+                node(7, WidgetKind::Label, (310.0, 110.0), Some(6)),
+                node(8, WidgetKind::Label, (500.0, 50.0), None),
+            ],
+            ..Project::default()
+        }
+    }
+
+    fn id_list(p: &Project) -> Vec<u64> {
+        p.widgets.iter().map(|w| w.id.get()).collect()
+    }
+
+    fn parent_of(p: &Project, id: u64) -> Option<u64> {
+        p.widget(WidgetId::new(id))
+            .unwrap()
+            .parent
+            .map(|parent| parent.get())
+    }
+
+    #[test]
+    fn delete_removes_the_whole_subtree() {
+        let mut p = nested();
+        // The Group, its Window and everything nested: 1, 2, 3, 4, 5.
+        assert_eq!(delete_widgets(&mut p, &ids(&[1])), 5);
+        assert_eq!(id_list(&p), vec![6, 7, 8]);
+        assert!(p.parent_problems().is_empty());
+
+        // A nested widget alone leaves its container and its siblings.
+        let mut p = nested();
+        assert_eq!(delete_widgets(&mut p, &ids(&[3])), 2);
+        assert_eq!(id_list(&p), vec![1, 2, 5, 6, 7, 8]);
+
+        // A widget listed with an ancestor is counted once.
+        let mut p = nested();
+        assert_eq!(delete_widgets(&mut p, &ids(&[4, 1, 99, 1])), 5);
+        assert_eq!(id_list(&p), vec![6, 7, 8]);
+
+        // A link to a deleted widget that never counted as nesting does not dangle.
+        let mut p = nested();
+        p.widgets[7].parent = Some(WidgetId::new(1)); // widget 8, a Label in the same area
+        p.widgets[7].area = DockArea::Top; // another area: not nested in 1
+        assert_eq!(delete_widgets(&mut p, &ids(&[1])), 5);
+        assert_eq!(p.widget(WidgetId::new(8)).unwrap().parent, None);
+        assert!(p.parent_problems().is_empty());
+    }
+
+    #[test]
+    fn duplicate_copies_the_subtree_with_new_ids_and_parent_links() {
+        let mut p = nested();
+        let mut next = 9;
+        let new = duplicate_widgets(&mut p, &mut next, &ids(&[1]));
+        assert_eq!(new, ids(&[9]));
+        assert_eq!(next, 14);
+        assert_eq!(p.widgets.len(), 8 + 5);
+        // The copy of the container comes first, then its descendants, children in list order.
+        assert_eq!(id_list(&p)[8..], [9, 10, 11, 12, 13]);
+        // Ids follow the paint order (z is the id); the list follows the list order of the
+        // originals: 2, 3, 4, 5 -> children of 1 in list order 2, 3, 5.
+        let copy = |id: u64| p.widget(WidgetId::new(id)).unwrap();
+        assert_eq!(copy(9).kind, WidgetKind::Group);
+        assert_eq!(copy(10).kind, WidgetKind::Button);
+        assert_eq!(copy(11).kind, WidgetKind::Window);
+        assert_eq!(copy(12).kind, WidgetKind::Label); // 4, the Window's child
+        assert_eq!(copy(13).kind, WidgetKind::Label); // 5
+        // Parent links point into the copy, never at the originals.
+        assert_eq!(parent_of(&p, 9), None);
+        assert_eq!(parent_of(&p, 10), Some(9));
+        assert_eq!(parent_of(&p, 11), Some(9));
+        assert_eq!(parent_of(&p, 12), Some(11));
+        assert_eq!(parent_of(&p, 13), Some(9));
+        // The originals are untouched.
+        assert_eq!(parent_of(&p, 2), Some(1));
+        assert_eq!(parent_of(&p, 4), Some(3));
+        // Every widget of the copy moved by the duplicate offset, so the children are still
+        // where they were in their container; z is the new id.
+        for (old, new) in [(1, 9), (2, 10), (3, 11), (4, 12), (5, 13)] {
+            let (old, new) = (copy(old), copy(new));
+            assert_eq!(new.pos, old.pos + vec2(DUPLICATE_OFFSET, DUPLICATE_OFFSET));
+            assert_eq!(new.size, old.size);
+            assert_eq!(new.z, new.id.as_z());
+        }
+        assert!(p.parent_problems().is_empty());
+    }
+
+    #[test]
+    fn duplicate_keeps_the_z_order_of_the_children() {
+        let mut p = nested();
+        // The Button is painted above the Label in the original: z 40 against 5.
+        p.widgets[1].z = 40;
+        let mut next = 9;
+        duplicate_widgets(&mut p, &mut next, &ids(&[1]));
+        let z_of = |kind: WidgetKind| {
+            p.widgets
+                .iter()
+                .filter(|w| w.id.get() > 8 && w.kind == kind && w.parent.is_some())
+                .map(|w| w.z)
+                .next()
+                .unwrap()
+        };
+        assert!(z_of(WidgetKind::Button) > z_of(WidgetKind::Label));
+    }
+
+    #[test]
+    fn duplicate_of_a_child_stays_in_its_container() {
+        let mut p = nested();
+        let mut next = 9;
+        let new = duplicate_widgets(&mut p, &mut next, &ids(&[5]));
+        assert_eq!(new, ids(&[9]));
+        assert_eq!(parent_of(&p, 9), Some(1));
+        assert_eq!(p.widget(WidgetId::new(9)).unwrap().area, DockArea::Free);
+        assert_eq!(p.children(WidgetId::new(1)).len(), 4);
+    }
+
+    #[test]
+    fn duplicate_copies_a_widget_once_when_its_container_is_listed() {
+        let mut p = nested();
+        let mut next = 9;
+        // The Label (4) and the Group (1) that holds it: the Label comes with the Group only.
+        let new = duplicate_widgets(&mut p, &mut next, &ids(&[4, 1, 8]));
+        assert_eq!(new, ids(&[9, 14]));
+        assert_eq!(p.widgets.len(), 8 + 5 + 1);
+        assert_eq!(parent_of(&p, 14), None);
+    }
+
+    #[test]
+    fn paste_drops_a_parent_that_is_gone_or_in_another_area() {
+        let mut p = nested();
+        let clipboard = p.widgets[3].clone(); // 4, in the Window 3
+        delete_widgets(&mut p, &ids(&[1]));
+        let mut next = 9;
+        let id = insert_copy(&mut p, &mut next, &clipboard);
+        assert_eq!(p.widget(id).unwrap().parent, None);
+        // A parent that still exists is kept.
+        let mut p = nested();
+        let id = insert_copy(&mut p, &mut next, &clipboard);
+        assert_eq!(p.widget(id).unwrap().parent, Some(WidgetId::new(3)));
+        // The container moved to another area since the copy: the paste is a root there.
+        let mut p = nested();
+        set_area(&mut p, WidgetId::new(3), DockArea::Left);
+        let mut stale = clipboard.clone();
+        stale.area = DockArea::Free;
+        let id = insert_copy(&mut p, &mut next, &stale);
+        assert_eq!(p.widget(id).unwrap().parent, None);
+        assert!(p.parent_problems().is_empty());
+    }
+
+    fn pos_at(p: &Project, id: u64) -> Pos2 {
+        p.widget(WidgetId::new(id)).unwrap().pos
+    }
+
+    #[test]
+    fn translate_moves_a_container_with_its_descendants() {
+        let mut p = nested();
+        assert!(translate_widgets(&mut p, &ids(&[1]), vec2(10.0, -5.0)));
+        for (id, (x, y)) in [
+            (1, (110.0, 95.0)),
+            (2, (120.0, 105.0)),
+            (3, (160.0, 145.0)),
+            (4, (170.0, 155.0)),
+            (5, (130.0, 125.0)),
+            // Everything else stays.
+            (6, (300.0, 100.0)),
+            (7, (310.0, 110.0)),
+            (8, (500.0, 50.0)),
+        ] {
+            assert_eq!(pos_at(&p, id), pos2(x, y), "widget {id}");
+        }
+        // A widget listed together with its container moves once.
+        let mut p = nested();
+        assert!(translate_widgets(&mut p, &ids(&[4, 1, 3]), vec2(1.0, 2.0)));
+        assert_eq!(pos_at(&p, 4), pos2(161.0, 162.0));
+        assert_eq!(pos_at(&p, 3), pos2(151.0, 152.0));
+        assert_eq!(pos_at(&p, 2), pos2(111.0, 112.0));
+        // Nothing to do: no change, no success.
+        let before = p.clone();
+        assert!(!translate_widgets(&mut p, &ids(&[1]), Vec2::ZERO));
+        assert!(!translate_widgets(&mut p, &ids(&[98, 99]), vec2(1.0, 1.0)));
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn move_to_and_translate_descendants() {
+        let mut p = nested();
+        assert!(move_widget_to(&mut p, WidgetId::new(3), pos2(0.0, 0.0)));
+        assert_eq!(pos_at(&p, 3), pos2(0.0, 0.0));
+        assert_eq!(pos_at(&p, 4), pos2(10.0, 10.0));
+        assert_eq!(pos_at(&p, 1), pos2(100.0, 100.0));
+        // Already there, or no such widget.
+        assert!(!move_widget_to(&mut p, WidgetId::new(3), pos2(0.0, 0.0)));
+        assert!(!move_widget_to(&mut p, WidgetId::new(99), pos2(0.0, 0.0)));
+
+        // Only what is nested follows when the container was moved by hand.
+        let mut p = nested();
+        assert!(translate_descendants(
+            &mut p,
+            WidgetId::new(1),
+            vec2(5.0, 5.0)
+        ));
+        assert_eq!(pos_at(&p, 1), pos2(100.0, 100.0));
+        assert_eq!(pos_at(&p, 4), pos2(165.0, 165.0));
+        assert!(!translate_descendants(
+            &mut p,
+            WidgetId::new(8),
+            vec2(5.0, 5.0)
+        ));
+    }
+
+    #[test]
+    fn align_and_distribute_take_the_descendants_along() {
+        // Align the two Groups and the loose Label to the left edge: 100.
+        let mut p = nested();
+        assert!(align_widgets(&mut p, &ids(&[1, 6, 8]), Align::Left));
+        assert_eq!(pos_at(&p, 6), pos2(100.0, 100.0));
+        assert_eq!(pos_at(&p, 7), pos2(110.0, 110.0)); // moved by -200 with its Group
+        assert_eq!(pos_at(&p, 8), pos2(100.0, 50.0));
+        // The first Group did not move, nor did its children.
+        assert_eq!(pos_at(&p, 2), pos2(110.0, 110.0));
+        assert_eq!(pos_at(&p, 4), pos2(160.0, 160.0));
+
+        // A widget nested in a listed container and listed itself is aligned by the rule, not
+        // carried: the Label 4 (in the Window 3 in the Group 1) and the Group 6 align left.
+        let mut p = nested();
+        assert!(align_widgets(&mut p, &ids(&[1, 4, 6]), Align::Left));
+        // min x is 100 (Group 1): Group 1 stays, Label 4 goes to 100, Group 6 to 100.
+        assert_eq!(pos_at(&p, 1), pos2(100.0, 100.0));
+        assert_eq!(pos_at(&p, 4), pos2(100.0, 160.0));
+        assert_eq!(pos_at(&p, 7), pos2(110.0, 110.0));
+        // Label 4 was the only thing below the Window, which is not listed and stays.
+        assert_eq!(pos_at(&p, 3), pos2(150.0, 150.0));
+
+        // Distribute the Group 1 (y 100), the Group 6 (y 150) and the Label 8 (y 400) vertically.
+        let mut p = nested();
+        p.widgets[7].pos = pos2(500.0, 400.0);
+        p.widgets[5].pos = pos2(300.0, 150.0);
+        let before_label = pos_at(&p, 7);
+        assert!(distribute_widgets(&mut p, &ids(&[1, 6, 8]), Axis::Vertical));
+        // The three span y 100 .. 420 with heights of 20: a gap of 130 puts the Group 6 at 250,
+        // 100 further down, and its Label with it. The Group 1 stays, and so do its children.
+        assert_eq!(pos_at(&p, 6).y, 250.0);
+        assert_eq!(pos_at(&p, 7).y, before_label.y + 100.0);
+        assert_eq!(pos_at(&p, 2).y, 110.0);
+    }
+
+    #[test]
+    fn match_size_leaves_positions_alone() {
+        let mut p = nested();
+        p.widgets[0].size = vec2(300.0, 200.0);
+        assert!(match_widget_size(&mut p, &ids(&[1, 6]), MatchSize::Width));
+        assert_eq!(p.widget(WidgetId::new(6)).unwrap().size.x, 300.0);
+        assert_eq!(pos_at(&p, 7), pos2(310.0, 110.0));
+    }
+
+    #[test]
+    fn set_parent_nests_and_inherits_the_area() {
+        let mut p = nested();
+        p.widgets[5].area = DockArea::Left; // Group 6 and its Label 7 are in the Left panel
+        p.widgets[6].area = DockArea::Left;
+        // Nest the Label 8 (Free) in the Left Group 6: it takes the area; the position stays.
+        assert_eq!(
+            set_parent(&mut p, WidgetId::new(8), Some(WidgetId::new(6)), None),
+            Ok(())
+        );
+        let label = p.widget(WidgetId::new(8)).unwrap();
+        assert_eq!(label.parent, Some(WidgetId::new(6)));
+        assert_eq!(label.area, DockArea::Left);
+        assert_eq!(label.pos, pos2(500.0, 50.0));
+        assert!(p.parent_problems().is_empty());
+        // Last child, after Label 7.
+        assert_eq!(
+            p.children(WidgetId::new(6))
+                .iter()
+                .map(|w| w.id.get())
+                .collect::<Vec<_>>(),
+            vec![7, 8]
+        );
+
+        // A container takes its whole subtree to the new area.
+        let mut p = nested();
+        p.widgets[5].area = DockArea::Left;
+        p.widgets[6].area = DockArea::Left;
+        assert_eq!(
+            set_parent(&mut p, WidgetId::new(3), Some(WidgetId::new(6)), Some(0)),
+            Ok(())
+        );
+        for id in [3, 4] {
+            assert_eq!(
+                p.widget(WidgetId::new(id)).unwrap().area,
+                DockArea::Left,
+                "{id}"
+            );
+        }
+        // Other children of the old container did not move.
+        assert_eq!(p.widget(WidgetId::new(2)).unwrap().area, DockArea::Free);
+        assert!(p.parent_problems().is_empty());
+        // Index 0: before Label 7.
+        assert_eq!(
+            p.children(WidgetId::new(6))
+                .iter()
+                .map(|w| w.id.get())
+                .collect::<Vec<_>>(),
+            vec![3, 7]
+        );
+    }
+
+    #[test]
+    fn set_parent_refuses_cycles_non_containers_and_unknown_ids() {
+        let mut p = nested();
+        let before = p.clone();
+        let nest = |p: &mut Project, id: u64, parent: u64| {
+            set_parent(p, WidgetId::new(id), Some(WidgetId::new(parent)), None)
+        };
+        // A container in its own descendant, in itself, in a grandchild.
+        assert_eq!(
+            nest(&mut p, 1, 3),
+            Err(ParentError::Cycle {
+                widget: WidgetId::new(1),
+                parent: WidgetId::new(3)
+            })
+        );
+        assert_eq!(
+            nest(&mut p, 1, 4),
+            Err(ParentError::NotContainer {
+                parent: WidgetId::new(4),
+                kind: WidgetKind::Label
+            })
+        );
+        assert_eq!(
+            nest(&mut p, 3, 3),
+            Err(ParentError::Cycle {
+                widget: WidgetId::new(3),
+                parent: WidgetId::new(3)
+            })
+        );
+        // The cycle check is by the stored links: the Window 3 under the Group 1 under... itself.
+        p.widgets[0].parent = Some(WidgetId::new(6));
+        assert_eq!(
+            nest(&mut p, 6, 3),
+            Err(ParentError::Cycle {
+                widget: WidgetId::new(6),
+                parent: WidgetId::new(3)
+            })
+        );
+        p.widgets[0].parent = None;
+        // A Button cannot hold children.
+        assert_eq!(
+            nest(&mut p, 8, 2),
+            Err(ParentError::NotContainer {
+                parent: WidgetId::new(2),
+                kind: WidgetKind::Button
+            })
+        );
+        assert_eq!(
+            nest(&mut p, 99, 1),
+            Err(ParentError::UnknownWidget(WidgetId::new(99)))
+        );
+        assert_eq!(
+            nest(&mut p, 8, 99),
+            Err(ParentError::UnknownParent(WidgetId::new(99)))
+        );
+        assert_eq!(p, before);
+        // The messages say what is wrong.
+        assert_eq!(
+            ParentError::NotContainer {
+                parent: WidgetId::new(2),
+                kind: WidgetKind::Button
+            }
+            .to_string(),
+            "widget 2 is a Button, not a container, so it cannot hold children"
+        );
+        assert!(
+            ParentError::Cycle {
+                widget: WidgetId::new(1),
+                parent: WidgetId::new(3)
+            }
+            .to_string()
+            .contains("itself or nested in it")
+        );
+    }
+
+    #[test]
+    fn set_parent_with_none_unnests_and_keeps_the_area() {
+        let mut p = nested();
+        assert_eq!(set_parent(&mut p, WidgetId::new(3), None, None), Ok(()));
+        assert_eq!(parent_of(&p, 3), None);
+        // Still the child of nothing, with its own children.
+        assert_eq!(parent_of(&p, 4), Some(3));
+        assert_eq!(p.widget(WidgetId::new(3)).unwrap().pos, pos2(150.0, 150.0));
+        // The last root of its area.
+        let roots: Vec<u64> = p.roots(DockArea::Free).iter().map(|w| w.id.get()).collect();
+        assert_eq!(roots, vec![1, 6, 8, 3]);
+        assert!(p.parent_problems().is_empty());
+    }
+
+    #[test]
+    fn set_parent_places_the_widget_among_the_siblings() {
+        let children = |p: &Project| -> Vec<u64> {
+            p.children(WidgetId::new(1))
+                .iter()
+                .map(|w| w.id.get())
+                .collect()
+        };
+        // Children of the Group 1 are 2, 3, 5.
+        let mut p = nested();
+        assert_eq!(children(&p), vec![2, 3, 5]);
+        // The Label 8 into the Group 1 at every index; past the end is the last.
+        for (index, expected) in [
+            (Some(0), vec![8, 2, 3, 5]),
+            (Some(1), vec![2, 8, 3, 5]),
+            (Some(2), vec![2, 3, 8, 5]),
+            (Some(3), vec![2, 3, 5, 8]),
+            (Some(40), vec![2, 3, 5, 8]),
+            (None, vec![2, 3, 5, 8]),
+        ] {
+            let mut p = nested();
+            assert_eq!(
+                set_parent(&mut p, WidgetId::new(8), Some(WidgetId::new(1)), index),
+                Ok(())
+            );
+            assert_eq!(children(&p), expected, "index {index:?}");
+        }
+        // Within the same container: the index counts the siblings without the widget itself.
+        assert_eq!(
+            set_parent(&mut p, WidgetId::new(5), Some(WidgetId::new(1)), Some(0)),
+            Ok(())
+        );
+        assert_eq!(children(&p), vec![5, 2, 3]);
+        assert_eq!(
+            set_parent(&mut p, WidgetId::new(5), Some(WidgetId::new(1)), Some(2)),
+            Ok(())
+        );
+        assert_eq!(children(&p), vec![2, 3, 5]);
+        // Into an empty container: the child follows the container in the list.
+        let mut p = nested();
+        assert_eq!(
+            set_parent(&mut p, WidgetId::new(8), Some(WidgetId::new(3)), Some(7)),
+            Ok(())
+        );
+        assert_eq!(p.children(WidgetId::new(3)).len(), 2);
+        let mut p = nested();
+        delete_widgets(&mut p, &ids(&[7]));
+        assert_eq!(
+            set_parent(&mut p, WidgetId::new(8), Some(WidgetId::new(6)), None),
+            Ok(())
+        );
+        let at = |p: &Project, id: u64| p.widgets.iter().position(|w| w.id.get() == id).unwrap();
+        assert_eq!(at(&p, 8), at(&p, 6) + 1);
+    }
+
+    #[test]
+    fn set_parent_that_changes_nothing_leaves_the_list_alone() {
+        let mut p = nested();
+        let before = p.clone();
+        // Already the last child of the Group 1, already a root.
+        assert_eq!(
+            set_parent(&mut p, WidgetId::new(5), Some(WidgetId::new(1)), None),
+            Ok(())
+        );
+        assert_eq!(
+            set_parent(&mut p, WidgetId::new(2), Some(WidgetId::new(1)), Some(0)),
+            Ok(())
+        );
+        assert_eq!(set_parent(&mut p, WidgetId::new(8), None, None), Ok(()));
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn move_among_siblings_moves_one_place_and_stops_at_the_ends() {
+        let children = |p: &Project| -> Vec<u64> {
+            p.children(WidgetId::new(1))
+                .iter()
+                .map(|w| w.id.get())
+                .collect()
+        };
+        let mut p = nested();
+        assert!(move_among_siblings(&mut p, WidgetId::new(2), 1));
+        assert_eq!(children(&p), vec![3, 2, 5]);
+        assert!(move_among_siblings(&mut p, WidgetId::new(2), 1));
+        assert_eq!(children(&p), vec![3, 5, 2]);
+        // At the end: nothing to do.
+        let before = p.clone();
+        assert!(!move_among_siblings(&mut p, WidgetId::new(2), 1));
+        assert!(!move_among_siblings(&mut p, WidgetId::new(3), -1));
+        assert_eq!(p, before);
+        // By more than one place, and past the end clamps.
+        assert!(move_among_siblings(&mut p, WidgetId::new(2), -2));
+        assert_eq!(children(&p), vec![2, 3, 5]);
+        assert!(move_among_siblings(&mut p, WidgetId::new(2), 100));
+        assert_eq!(children(&p), vec![3, 5, 2]);
+        assert!(move_among_siblings(&mut p, WidgetId::new(2), -100));
+        assert_eq!(children(&p), vec![2, 3, 5]);
+        // Zero is not a move; an unknown widget is not either.
+        assert!(!move_among_siblings(&mut p, WidgetId::new(2), 0));
+        assert!(!move_among_siblings(&mut p, WidgetId::new(99), 1));
+        // The parent link and the positions are untouched.
+        assert_eq!(parent_of(&p, 2), Some(1));
+        assert_eq!(pos_at(&p, 2), pos2(110.0, 110.0));
+    }
+
+    #[test]
+    fn move_among_siblings_orders_the_roots_of_an_area() {
+        let roots = |p: &Project| -> Vec<u64> {
+            p.roots(DockArea::Free).iter().map(|w| w.id.get()).collect()
+        };
+        let mut p = nested();
+        assert_eq!(roots(&p), vec![1, 6, 8]);
+        assert!(move_among_siblings(&mut p, WidgetId::new(8), -2));
+        assert_eq!(roots(&p), vec![8, 1, 6]);
+        // The subtrees stay where they belong.
+        assert_eq!(p.children(WidgetId::new(6)).len(), 1);
+    }
+
+    #[test]
+    fn set_area_takes_the_subtree_and_leaves_the_parent() {
+        // A root container takes its children along.
+        let mut p = nested();
+        assert!(set_area(&mut p, WidgetId::new(1), DockArea::Top));
+        for id in [1, 2, 3, 4, 5] {
+            assert_eq!(
+                p.widget(WidgetId::new(id)).unwrap().area,
+                DockArea::Top,
+                "{id}"
+            );
+        }
+        assert_eq!(p.widget(WidgetId::new(6)).unwrap().area, DockArea::Free);
+        assert!(p.parent_problems().is_empty());
+        assert!(!set_area(&mut p, WidgetId::new(1), DockArea::Top));
+        // A child that goes to another area leaves its container, with its own children.
+        let mut p = nested();
+        assert!(set_area(&mut p, WidgetId::new(3), DockArea::Bottom));
+        assert_eq!(parent_of(&p, 3), None);
+        assert_eq!(p.widget(WidgetId::new(4)).unwrap().area, DockArea::Bottom);
+        assert_eq!(parent_of(&p, 4), Some(3));
+        assert_eq!(p.widget(WidgetId::new(1)).unwrap().area, DockArea::Free);
+        assert!(p.parent_problems().is_empty());
+        assert!(!set_area(&mut p, WidgetId::new(99), DockArea::Top));
+    }
+
+    #[test]
+    fn outermost_drops_the_widgets_nested_in_another_listed_one() {
+        let p = nested();
+        assert_eq!(outermost(&p, &ids(&[4, 8, 1, 99, 8, 3])), ids(&[8, 1]));
+        assert_eq!(outermost(&p, &ids(&[4, 3])), ids(&[3]));
+        assert!(outermost(&p, &[]).is_empty());
+    }
+
+    #[test]
+    fn editor_nesting_operations_are_single_undo_steps() {
+        let mut e = Editor::from_project(nested());
+        let original = nested();
+        let snapshot_after_each = |e: &Editor| e.project().clone();
+
+        // delete: one step for the subtree
+        assert_eq!(e.delete(&ids(&[1])), 5);
+        assert!(e.undo());
+        assert_eq!(*e.project(), original);
+        assert!(!e.can_undo());
+
+        // duplicate: one step for the subtree, and the id counter comes back
+        let new = e.duplicate(&ids(&[1]));
+        assert_eq!(new, ids(&[9]));
+        assert_eq!(e.project().widgets.len(), 13);
+        assert!(e.undo());
+        assert_eq!(*e.project(), original);
+        assert_eq!(e.next_id(), 9);
+        assert!(e.redo());
+        assert_eq!(e.project().widgets.len(), 13);
+        assert!(e.undo());
+
+        // translate and move_to: one step for the container and its descendants
+        assert!(e.translate(&ids(&[1]), vec2(7.0, 0.0)));
+        assert_eq!(pos_at(e.project(), 4), pos2(167.0, 160.0));
+        assert!(e.undo());
+        assert!(e.move_to(WidgetId::new(1), pos2(0.0, 0.0)));
+        assert_eq!(pos_at(e.project(), 4), pos2(60.0, 60.0));
+        assert!(e.undo());
+        assert!(!e.translate(&ids(&[1]), Vec2::ZERO));
+        assert!(!e.move_to(WidgetId::new(1), pos2(100.0, 100.0)));
+        assert!(!e.can_undo());
+
+        // align and distribute with containers: one step each
+        assert!(e.align(&ids(&[1, 6]), Align::Top));
+        assert!(e.undo());
+        assert!(e.distribute(&ids(&[1, 6, 8]), Axis::Horizontal));
+        assert!(e.undo());
+        assert_eq!(*e.project(), original);
+        assert!(!e.can_undo());
+
+        // set_parent, move_among_siblings, set_area: one step each, none when nothing changes
+        assert_eq!(
+            e.set_parent(WidgetId::new(8), Some(WidgetId::new(6)), Some(0)),
+            Ok(())
+        );
+        let nested_once = snapshot_after_each(&e);
+        assert_eq!(parent_of(e.project(), 8), Some(6));
+        assert_eq!(
+            e.set_parent(WidgetId::new(8), Some(WidgetId::new(6)), Some(0)),
+            Ok(())
+        );
+        assert_eq!(*e.project(), nested_once);
+        assert!(e.undo());
+        assert_eq!(*e.project(), original);
+        assert!(
+            !e.can_undo(),
+            "the second, unchanged set_parent recorded a step"
+        );
+
+        assert!(
+            e.set_parent(WidgetId::new(1), Some(WidgetId::new(4)), None)
+                .is_err()
+        );
+        assert!(!e.can_undo(), "a refused set_parent recorded a step");
+
+        assert!(e.move_among_siblings(WidgetId::new(2), 1));
+        assert!(!e.move_among_siblings(WidgetId::new(5), 1));
+        assert!(e.undo());
+        assert!(!e.can_undo());
+
+        assert!(e.set_area(WidgetId::new(1), DockArea::Right));
+        assert!(!e.set_area(WidgetId::new(1), DockArea::Right));
+        assert_eq!(
+            e.project().widget(WidgetId::new(4)).unwrap().area,
+            DockArea::Right
+        );
+        assert!(e.undo());
+        assert_eq!(*e.project(), original);
+        assert!(!e.can_undo());
     }
 }
