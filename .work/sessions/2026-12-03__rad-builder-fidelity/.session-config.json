@@ -1,0 +1,80 @@
+{
+  "session_id": "2026-12-03__rad-builder-fidelity",
+  "feature_name": "rad-builder-fidelity",
+  "scratch_dir": ".scratch/tests/2026-12-03__rad-builder-fidelity",
+  "created_at": "2026-12-03T15:28:30.105Z",
+  "template_version": 2,
+  "history": [
+    {
+      "at": "2026-12-03T15:28:30.105Z",
+      "event": "session_started",
+      "phase": "grill",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-03T15:40:30.186Z",
+      "event": "auto_started",
+      "phase": "grill",
+      "detail": {
+        "target": "finish",
+        "steps": "write:grill → plan → write:plan → ship → finish"
+      }
+    },
+    {
+      "at": "2026-12-03T15:41:14.966Z",
+      "event": "grill_written",
+      "phase": "plan-not-started",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-03T15:41:18.253Z",
+      "event": "plan_started",
+      "phase": "plan",
+      "files": [
+        "02-plan/plan.md"
+      ]
+    },
+    {
+      "at": "2026-12-03T15:45:46.225Z",
+      "event": "branch_created",
+      "phase": "plan",
+      "detail": {
+        "branch": "feat/rad-builder-fidelity",
+        "base": "main"
+      }
+    },
+    {
+      "at": "2026-12-03T15:45:46.299Z",
+      "event": "plan_written",
+      "phase": "ship",
+      "files": [
+        "02-plan/plan.md",
+        "02-plan/tickets/01-format-v2-loader.md",
+        "02-plan/tickets/02-codegen-core-and-compile-test.md",
+        "02-plan/tickets/03-small-props-bundle.md",
+        "02-plan/tickets/04-nesting-model-ops-codegen.md",
+        "02-plan/tickets/05-flow-layout-kinds.md",
+        "02-plan/tickets/06-gui-render-nesting-flow.md",
+        "02-plan/tickets/07-gui-drag-drop-nesting.md",
+        "02-plan/tickets/08-mcp-batch-import-nesting.md",
+        "02-plan/tickets/09-mcp-validate-warnings.md",
+        "02-plan/tickets/10-render-png.md",
+        "02-plan/tickets/11-docs-and-stdio-test.md"
+      ],
+      "detail": {
+        "tickets": 11
+      }
+    }
+  ],
+  "current_phase": "ship",
+  "git": {
+    "branch": "feat/rad-builder-fidelity",
+    "base_branch": "main",
+    "branch_created_at": "2026-12-03T15:45:46.225Z",
+    "pr_url": null
+  }
+}
