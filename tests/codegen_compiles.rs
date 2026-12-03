@@ -1,7 +1,8 @@
 //! The generated code compiles.
 //!
 //! Generates code for the every-kind fixture, the nested fixture (every container with absolute
-//! children, containers inside containers, disabled containers) and the grognon projects in every
+//! children, containers inside containers, disabled containers), the flow fixture (every Layout
+//! kind, flow containers, grids, children with a size of their own) and the grognon projects in every
 //! format and checks it all with one `cargo check`: a temporary crate under `CARGO_TARGET_TMPDIR` holds one module
 //! per case and format. The crate gets its own target directory, because the build directory of
 //! the `cargo test` that runs this test is locked until the tests finish. The first run builds
@@ -12,6 +13,7 @@ mod support;
 use egui_rad_builder::app::CodeGenFormat;
 use egui_rad_builder::codegen::{CodegenOptions, generate};
 use egui_rad_builder::project::Project;
+use egui_rad_builder::widget::WidgetKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -33,6 +35,10 @@ fn cases() -> Vec<Case> {
         Case {
             name: "nested".to_owned(),
             project: support::nested_project(),
+        },
+        Case {
+            name: "flow".to_owned(),
+            project: support::flow_project(),
         },
     ];
     for name in support::GROGNON {
@@ -355,4 +361,141 @@ fn the_nested_fixture_reaches_every_container_path() {
     let eight = code.find("(\"widget\", 8)").expect("widget 8");
     let two = code.find("(\"widget\", 2)").expect("widget 2");
     assert!(eight < two, "{code}");
+}
+
+#[test]
+fn the_flow_fixture_reaches_every_layout_and_flow_path() {
+    let project = support::flow_project();
+    assert_eq!(
+        project.parent_problems(),
+        vec![],
+        "the fixture nests validly"
+    );
+    // Every Layout kind is in the fixture, and so is each kind in a flow.
+    for kind in WidgetKind::all().iter().filter(|k| k.is_layout()) {
+        assert!(project.widgets.iter().any(|w| w.kind == *kind), "{kind:?}");
+    }
+    for format in [
+        CodeGenFormat::SingleFile,
+        CodeGenFormat::SeparateFiles,
+        CodeGenFormat::UiOnly,
+    ] {
+        let code = generate_as(&project, format);
+        for (path, needle) in [
+            ("a Horizontal", "ui.horizontal(|ui| {\n"),
+            ("a Vertical", "ui.vertical(|ui| {\n"),
+            ("a HorizontalWrapped", "ui.horizontal_wrapped(|ui| {\n"),
+            (
+                "a RightToLeft",
+                "ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {",
+            ),
+            (
+                "a striped Grid",
+                "egui::Grid::new(\"grid_8\").num_columns(2).striped(true).show(ui, |ui| {\n",
+            ),
+            (
+                "a Grid without stripes",
+                "egui::Grid::new(\"grid_14\").num_columns(3).striped(false).show(ui, |ui| {\n",
+            ),
+            ("a row of a Grid", "ui.end_row();"),
+            (
+                "a CollapsingHeader in a flow, with its tooltip",
+                ".show(ui, |ui| {\n                    ui.horizontal(|ui| {\n                        ui.label(\"X\");",
+            ),
+            (
+                "a Separator in a flow",
+                "                    ui.separator();\n                    egui::Grid::new(\"grid_8\")",
+            ),
+            (
+                "a DragValue with a unit in a row",
+                "ui.add(egui::DragValue::new(&mut state.drag_4).range(0.000..=100.000).suffix(\" mm\")).on_hover_text(\"Millimetres\");",
+            ),
+            (
+                "a Window in a flow",
+                "egui::Window::new(\"Plain window\").open(&mut state.window_63_open).show(ctx, |ui| {",
+            ),
+            (
+                "a Window with a size of its own",
+                ".default_size(egui::vec2(320.0,240.0)).open(&mut state.window_56_open)",
+            ),
+            (
+                "a ScrollBox with a size of its own, in a flow",
+                ".id_salt((\"scroll_box\", 58)).max_width(236.0).max_height(86.0)",
+            ),
+            (
+                "a ScrollBox of the default size, in a flow",
+                ".id_salt((\"scroll_box\", 61)).auto_shrink([false,false])",
+            ),
+            (
+                "a Group in a flow",
+                "ui.set_min_size(egui::vec2(236.0,136.0));\n                    ui.vertical(|ui| {\n                        ui.strong(\"Group\"); ui.separator();",
+            ),
+            (
+                "a horizontal Group in a flow",
+                "ui.set_min_size(egui::vec2(286.0,46.0));",
+            ),
+            (
+                "a Button with a size of its own",
+                ".min_size(egui::vec2(240.0,50.0))",
+            ),
+            (
+                "a TextEdit with a width of its own",
+                ".desired_width(300.0)",
+            ),
+            ("a ComboBox with a width of its own", ".width(120.0)"),
+            (
+                "a Slider with a size of its own",
+                "ui.add_sized(egui::vec2(300.0,24.0), egui::Slider::new(",
+            ),
+            (
+                "a ProgressBar with a size of its own",
+                ".desired_width(300.0).desired_height(30.0)",
+            ),
+            (
+                "an Image with a size of its own",
+                ".fit_to_exact_size(egui::vec2(64.0,48.0))",
+            ),
+            ("a Placeholder", "ui.set_min_size(egui::vec2(120.0,40.0));"),
+            (
+                "a Group that is not a flow, in a flow",
+                "let origin = ui.min_rect().min;",
+            ),
+            (
+                "a disabled Layout kind placed by rect",
+                "ui.add_enabled_ui(false, |ui| {\n",
+            ),
+            (
+                "a Tree with a maximum height in a flow",
+                ".id_salt((\"tree_scroll\", 84)).max_width(200.0).max_height(80.0).auto_shrink([false,false])",
+            ),
+            (
+                "a Code editor with a maximum height in a flow",
+                ".id_salt((\"code_scroll\", 82)).max_height(150.0)",
+            ),
+            (
+                "a Window in a Grid",
+                "egui::Window::new(\"Last in a grid\")",
+            ),
+            (
+                "a RadioGroup in a Grid, as one cell",
+                "ui.vertical(|ui| {\n                        let items = vec![\"Option A\"",
+            ),
+            (
+                "an absolutely placed Layout kind",
+                "ui.push_id((\"widget\", 400), |ui| {",
+            ),
+        ] {
+            assert!(
+                code.contains(needle),
+                "{format:?}: the fixture has no {path}"
+            );
+        }
+        // The widgets of a flow are plain calls: only the widgets placed by rect have an id scope.
+        for id in [2, 3, 8, 9, 31, 36, 51, 71, 101] {
+            assert!(
+                !code.contains(&format!("(\"widget\", {id})")),
+                "{format:?}: widget {id} is in a flow and needs no scope"
+            );
+        }
+    }
 }

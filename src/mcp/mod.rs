@@ -16,7 +16,7 @@
 
 use crate::app::CodeGenFormat;
 use crate::codegen::{CodegenOptions, generate};
-use crate::ops::{Align, Axis, Editor, MatchSize};
+use crate::ops::{Align, Axis, Editor, MatchSize, flow_child_refusal};
 use crate::project::{FORMAT_VERSION, Project, ProjectError};
 use crate::widget::{DockArea, Widget, WidgetCategory, WidgetId, WidgetKind, WidgetProps};
 use egui::{Pos2, pos2};
@@ -38,8 +38,8 @@ const INSTRUCTIONS: &str = "Design egui user interfaces. Work on named in-memory
      coordinates are canvas pixels with the origin at the top-left corner. Errors are \
      reported as tool errors.";
 
-/// Largest column count of the columns widget.
-const MAX_COLUMNS: usize = 10;
+/// Largest column count of the columns widget and the grid.
+const MAX_COLUMNS: usize = 32;
 
 /// Largest number of fixed decimals of a drag value or slider.
 const MAX_DECIMALS: usize = 15;
@@ -317,9 +317,9 @@ fn props_schema() -> Value {
                 "description": "RGBA color, 0-255 per channel (color picker, placeholder)."
             },
             "tooltip": { "type": "string", "description": "Tooltip text; empty for none." },
-            "horizontal": { "type": "boolean", "description": "Lay out children horizontally (group)." },
+            "horizontal": { "type": "boolean", "description": "Lay out the title and, in a flow, the children of a group horizontally." },
             "enabled": { "type": "boolean", "description": "Whether the widget is enabled." },
-            "columns": { "type": "integer", "minimum": 1, "maximum": MAX_COLUMNS, "description": "Column count (columns widget)." },
+            "columns": { "type": "integer", "minimum": 1, "maximum": MAX_COLUMNS, "description": "Column count (columns widget, grid). A grid ends a row after this many children." },
             "hint": { "type": "string", "description": "Placeholder shown while a text input is empty (text edit, text area, password). Kept apart from `text`, the initial value." },
             "prefix": { "type": "string", "description": "Text shown before the number (drag value, slider; not the angle selector)." },
             "suffix": { "type": "string", "description": "Text shown after the number, for example a unit (drag value, slider; the angle selector always shows its degree sign)." },
@@ -336,7 +336,9 @@ fn props_schema() -> Value {
             "weak": { "type": "boolean", "description": "Weak (dimmed) text. Used by the same kinds as text_color." },
             "strong": { "type": "boolean", "description": "Strong (emphasized) text. Used by the same kinds as text_color." },
             "italics": { "type": "boolean", "description": "Italic text. Used by the same kinds as text_color." },
-            "text_size": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "Text size in points; null keeps the style's size. Used by the same kinds as text_color." }
+            "text_size": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "Text size in points; null keeps the style's size. Used by the same kinds as text_color." },
+            "flow": { "type": "boolean", "description": "Container placement of the children (group, collapsing header, window, scroll box; new ones default to true): true places them one after another, in the order of the widgets list, by the container's layout and ignores their x/y; false places each at its own x/y. A layout kind (horizontal, vertical, horizontal wrapped, right to left, grid) always places its children in a flow and ignores this." },
+            "striped": { "type": "boolean", "description": "Shade every other row (grid only)." }
         }
     })
 }
@@ -413,7 +415,7 @@ fn project_schema() -> Value {
                     "area": { "type": "string", "enum": areas, "description": "Dock area the widget belongs to. Defaults to Free." },
                     "props": { "$ref": "#/$defs/WidgetProps" },
                     "parent": {
-                        "description": "Id of the container this widget is nested in, or null. Stored and kept; not used yet.",
+                        "description": "Id of the container this widget is nested in, or null. The children of a container are generated inside it, in the order of the widgets list. A child keeps canvas coordinates; its x/y are not used when its container places its children in a flow (a layout kind, or a container with `flow` true).",
                         "type": ["integer", "null"], "minimum": 0
                     }
                 }
@@ -505,6 +507,14 @@ fn check_project(project: &Project) -> ProjectReport {
         }
         if let Err(e) = check_props(&w.props) {
             problems.push(format!("{at}: {e}"));
+        }
+        if w.kind.is_layout()
+            && (!w.props.tooltip.is_empty() || !w.props.disabled_tooltip.is_empty())
+        {
+            warnings.push(format!(
+                "{at}: a layout kind has no tooltip of its own; tooltip and disabled_tooltip are \
+                 ignored (put them on its children)"
+            ));
         }
         let ranged = matches!(
             w.kind,
@@ -871,6 +881,11 @@ impl Workspace {
             return Err(format!(
                 "{tool} needs at least {min} different widget ids, got {n}; nothing was changed"
             ));
+        }
+        // The x/y and size of a child in a flow decide nothing: refuse, say why.
+        if let Some(refusal) = flow_child_refusal(self.entry(project)?.editor.project(), &ids, tool)
+        {
+            return Err(refusal);
         }
         Ok(ids)
     }
@@ -1654,6 +1669,216 @@ mod tests {
     }
 
     #[test]
+    fn layout_kinds_are_listed_with_their_defaults_and_accepted_by_name() {
+        let kinds = Workspace::list_kinds().unwrap();
+        let kinds = kinds["kinds"].as_array().unwrap();
+        for name in [
+            "Horizontal",
+            "Vertical",
+            "HorizontalWrapped",
+            "RightToLeft",
+            "Grid",
+        ] {
+            let kind = kinds
+                .iter()
+                .find(|k| k["kind"] == name)
+                .unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(kind["category"], "Layout", "{name}");
+            assert!(kind["default_size"][0].as_f64().unwrap() > 0.0, "{name}");
+            assert!(
+                kind["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Invisible layout"),
+                "{name}"
+            );
+        }
+        let grid = kinds.iter().find(|k| k["kind"] == "Grid").unwrap();
+        assert_eq!(grid["default_props"]["columns"], 2);
+        assert_eq!(grid["default_props"]["striped"], true);
+        // The four visible containers default to a flow; nothing else sets the prop.
+        for k in kinds {
+            let flow = k["default_props"]["flow"].as_bool().unwrap();
+            let expected = ["Group", "CollapsingHeader", "Window", "ScrollBox"]
+                .contains(&k["kind"].as_str().unwrap());
+            assert_eq!(flow, expected, "{}", k["kind"]);
+        }
+        let f = Workspace::describe_format().unwrap();
+        let layout = f["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "Layout")
+            .unwrap();
+        assert_eq!(
+            layout["kinds"],
+            json!([
+                "Horizontal",
+                "Vertical",
+                "HorizontalWrapped",
+                "RightToLeft",
+                "Grid"
+            ])
+        );
+        let mut ws = ws_with("p");
+        for (name, kind) in [
+            ("horizontal wrapped", "HorizontalWrapped"),
+            ("Right To Left", "RightToLeft"),
+            ("grid", "Grid"),
+            ("vertical", "Vertical"),
+        ] {
+            assert_eq!(
+                ws.add_widget("p", name, 0.0, 0.0, None).unwrap()["kind"]["t"],
+                kind
+            );
+        }
+    }
+
+    #[test]
+    fn flow_striped_and_the_column_limit_are_props_like_the_others() {
+        let mut ws = ws_with("p");
+        ws.add_widget("p", "Grid", 0.0, 0.0, None).unwrap();
+        ws.add_widget("p", "Group", 0.0, 0.0, None).unwrap();
+        let set = |ws: &mut Workspace, id: u64, patch: Value| {
+            let changes = WidgetChanges {
+                props: props(patch),
+                ..Default::default()
+            };
+            ws.update_widget("p", id, &changes)
+        };
+        let grid = set(&mut ws, 1, json!({"columns": 32, "striped": false})).unwrap();
+        assert_eq!(grid["props"]["columns"], 32);
+        assert_eq!(grid["props"]["striped"], false);
+        let group = set(&mut ws, 2, json!({"flow": false})).unwrap();
+        assert_eq!(group["props"]["flow"], false);
+        assert!(
+            set(&mut ws, 1, json!({"columns": 33}))
+                .unwrap_err()
+                .contains("between 1 and 32")
+        );
+        assert!(set(&mut ws, 1, json!({"columns": 0})).is_err());
+        assert!(
+            set(&mut ws, 1, json!({"flow": "yes"}))
+                .unwrap_err()
+                .contains("invalid property")
+        );
+        // A partial file without the new props opens with the kind defaults.
+        let report = Workspace::validate_project(
+            r#"{"widgets":[{"kind":{"t":"Group"}},{"kind":{"t":"Grid"}}],
+                "canvas_size":{"x":700,"y":600},"panel_top_enabled":false,
+                "panel_bottom_enabled":false,"panel_left_enabled":false,
+                "panel_right_enabled":false}"#,
+        )
+        .unwrap();
+        assert_eq!(report["valid"], true, "{report}");
+        assert!(
+            report["warnings"].as_array().unwrap().is_empty(),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn layout_tools_refuse_the_children_of_a_flow_container() {
+        let mut ws = ws_with("p");
+        let row = ws.add_widget("p", "Horizontal", 0.0, 0.0, None).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let ids: Vec<u64> = (0..3_i16)
+            .map(|i| {
+                ws.add_widget(
+                    "p",
+                    "Button",
+                    10.0 * f32::from(i),
+                    30.0 * f32::from(i),
+                    None,
+                )
+                .unwrap()["id"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect();
+        let loose = ws.add_widget("p", "Button", 200.0, 200.0, None).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        for id in &ids {
+            ws.entry_mut("p")
+                .unwrap()
+                .editor
+                .set_parent(WidgetId::new(*id), Some(WidgetId::new(row)), None)
+                .unwrap();
+        }
+        let before = ws.get_project("p").unwrap();
+        let undo_before = ws.entry("p").unwrap().editor.can_undo();
+
+        let err = ws.align_widgets("p", &ids[..2], "left").unwrap_err();
+        assert!(err.starts_with("cannot align_widgets: widget "), "{err}");
+        assert!(err.contains(&format!("child of Horizontal {row}")), "{err}");
+        assert!(err.contains("flow"), "{err}");
+        assert!(err.ends_with("nothing was changed"), "{err}");
+        let err = ws.distribute_widgets("p", &ids, "vertical").unwrap_err();
+        assert!(err.contains("cannot distribute_widgets"), "{err}");
+        assert!(err.contains("(2 more in the selection)"), "{err}");
+        let err = ws
+            .match_widget_size("p", &[loose, ids[0]], "width")
+            .unwrap_err();
+        assert!(
+            err.contains(&format!("widget {} is a child of Horizontal", ids[0])),
+            "{err}"
+        );
+        assert_eq!(ws.get_project("p").unwrap(), before);
+        assert_eq!(ws.entry("p").unwrap().editor.can_undo(), undo_before);
+
+        // The row itself, and widgets that are not in a flow, are laid out as before.
+        ws.align_widgets("p", &[row, loose], "left").unwrap();
+        // Switching a Group to absolute placement frees its children.
+        let group = ws.add_widget("p", "Group", 300.0, 0.0, None).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let kid = ws.add_widget("p", "Button", 310.0, 10.0, None).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let kid2 = ws.add_widget("p", "Button", 330.0, 40.0, None).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        for id in [kid, kid2] {
+            ws.entry_mut("p")
+                .unwrap()
+                .editor
+                .set_parent(WidgetId::new(id), Some(WidgetId::new(group)), None)
+                .unwrap();
+        }
+        assert!(ws.align_widgets("p", &[kid, kid2], "left").is_err());
+        let changes = WidgetChanges {
+            props: props(json!({"flow": false})),
+            ..Default::default()
+        };
+        ws.update_widget("p", group, &changes).unwrap();
+        ws.align_widgets("p", &[kid, kid2], "left").unwrap();
+    }
+
+    #[test]
+    fn validate_warns_that_a_layout_kind_has_no_tooltip() {
+        let mut ws = ws_with("p");
+        ws.add_widget("p", "Horizontal", 0.0, 0.0, None).unwrap();
+        ws.add_widget("p", "Button", 0.0, 0.0, None).unwrap();
+        let changes = |text: &str| WidgetChanges {
+            props: props(json!({ "tooltip": text })),
+            ..Default::default()
+        };
+        ws.update_widget("p", 1, &changes("tip")).unwrap();
+        ws.update_widget("p", 2, &changes("tip")).unwrap();
+        let report = Workspace::validate_project(&ws.get_project("p").unwrap()).unwrap();
+        assert_eq!(report["valid"], true, "{report}");
+        let warnings = report["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{report}");
+        let warning = warnings[0].as_str().unwrap();
+        assert!(
+            warning.contains("widgets[0]") && warning.contains("no tooltip of its own"),
+            "{warning}"
+        );
+    }
+
+    #[test]
     fn list_kinds_covers_every_kind() {
         let kinds = Workspace::list_kinds().unwrap();
         let kinds = kinds["kinds"].as_array().unwrap();
@@ -1996,6 +2221,18 @@ mod tests {
             ("strong", vec!["same kinds as text_color"]),
             ("italics", vec!["same kinds as text_color"]),
             ("text_size", vec!["same kinds as text_color"]),
+            (
+                "flow",
+                vec![
+                    "group",
+                    "collapsing header",
+                    "window",
+                    "scroll box",
+                    "layout kind",
+                ],
+            ),
+            ("striped", vec!["grid"]),
+            ("columns", vec!["columns widget", "grid"]),
         ] {
             let description = props[prop]["description"].as_str().unwrap_or_default();
             for kind in kinds {
@@ -2032,7 +2269,14 @@ mod tests {
             .collect();
         assert_eq!(
             cats,
-            ["Basic", "Input", "Display", "Containers", "Advanced"]
+            [
+                "Basic",
+                "Input",
+                "Display",
+                "Containers",
+                "Layout",
+                "Advanced"
+            ]
         );
         let categorized: usize = f["categories"]
             .as_array()

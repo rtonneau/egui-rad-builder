@@ -1005,6 +1005,34 @@ impl RadBuilderApp {
                             });
                         });
                     }
+                    // A Layout kind is invisible: the canvas shows a dashed outline with its
+                    // name. Its children are widgets of their own at their canvas positions.
+                    WidgetKind::Horizontal
+                    | WidgetKind::Vertical
+                    | WidgetKind::HorizontalWrapped
+                    | WidgetKind::RightToLeft
+                    | WidgetKind::Grid => {
+                        let outline = Rect::from_min_size(ui.max_rect().min, w.size);
+                        ui.painter().add(egui::Shape::dashed_line(
+                            &[
+                                outline.left_top(),
+                                outline.right_top(),
+                                outline.right_bottom(),
+                                outline.left_bottom(),
+                                outline.left_top(),
+                            ],
+                            Stroke::new(1.0_f32, Color32::from_gray(150)),
+                            6.0,
+                            4.0,
+                        ));
+                        ui.painter().text(
+                            outline.left_top() + vec2(4.0, 2.0),
+                            egui::Align2::LEFT_TOP,
+                            w.kind.display_name(),
+                            egui::FontId::proportional(11.0),
+                            Color32::from_gray(150),
+                        );
+                    }
                 }
             });
             // A disabled widget shows its disabled tooltip. egui shows `on_hover_text` only on
@@ -1190,6 +1218,21 @@ impl RadBuilderApp {
                             );
                         });
 
+                    egui::CollapsingHeader::new("Layout")
+                        .id_salt("palette_layout")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            self.palette_item(ui, "Horizontal", WidgetKind::Horizontal);
+                            self.palette_item(ui, "Vertical", WidgetKind::Vertical);
+                            self.palette_item(
+                                ui,
+                                "Horizontal Wrapped",
+                                WidgetKind::HorizontalWrapped,
+                            );
+                            self.palette_item(ui, "Right To Left", WidgetKind::RightToLeft);
+                            self.palette_item(ui, "Grid", WidgetKind::Grid);
+                        });
+
                     egui::CollapsingHeader::new("Advanced")
                         .id_salt("palette_advanced")
                         .default_open(false)
@@ -1265,7 +1308,12 @@ impl RadBuilderApp {
                     | WidgetKind::ComboBox
                     | WidgetKind::Tree
                     | WidgetKind::Separator
-                    | WidgetKind::TabBar => {}
+                    | WidgetKind::TabBar
+                    | WidgetKind::Horizontal
+                    | WidgetKind::Vertical
+                    | WidgetKind::HorizontalWrapped
+                    | WidgetKind::RightToLeft
+                    | WidgetKind::Grid => {}
                     WidgetKind::TextEdit | WidgetKind::Password => {
                         ui.label("Value");
                         ui.add(
@@ -1443,10 +1491,24 @@ impl RadBuilderApp {
                     WidgetKind::Columns => {
                         ui.horizontal(|ui| {
                             ui.label("Columns");
-                            ui.add(egui::DragValue::new(&mut w.props.columns).range(1..=10));
+                            ui.add(egui::DragValue::new(&mut w.props.columns).range(1..=32));
                         });
                     }
+                    WidgetKind::Grid => {
+                        ui.horizontal(|ui| {
+                            ui.label("Columns");
+                            ui.add(egui::DragValue::new(&mut w.props.columns).range(1..=32));
+                        });
+                        ui.checkbox(&mut w.props.striped, "striped rows");
+                    }
                     _ => {}
+                }
+                if w.kind.has_flow_prop() {
+                    ui.checkbox(&mut w.props.flow, "flow (children placed in order)")
+                        .on_hover_text(
+                            "On: the children are placed one after another by the layout. \
+                             Off: each child is placed at its own x/y.",
+                        );
                 }
                 if matches!(
                     w.kind,
@@ -1917,8 +1979,19 @@ impl RadBuilderApp {
     }
 
     // Alignment functions
+    /// Refuses a layout operation on children of a flow container: tells the user why.
+    fn refuse_flow_children(&mut self, operation: &str) -> bool {
+        match ops::flow_child_refusal(&self.project, &self.selected, operation) {
+            Some(message) => {
+                self.set_status(message);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn align(&mut self, how: Align) {
-        if self.selected.len() < 2 {
+        if self.selected.len() < 2 || self.refuse_flow_children("align") {
             return;
         }
         self.push_undo();
@@ -1950,7 +2023,7 @@ impl RadBuilderApp {
     }
 
     fn distribute(&mut self, axis: Axis) {
-        if self.selected.len() < 3 {
+        if self.selected.len() < 3 || self.refuse_flow_children("distribute") {
             return;
         }
         self.push_undo();
@@ -1966,7 +2039,7 @@ impl RadBuilderApp {
     }
 
     fn match_size(&mut self, what: MatchSize) {
-        if self.selected.len() < 2 {
+        if self.selected.len() < 2 || self.refuse_flow_children("match the size of") {
             return;
         }
         self.push_undo();
@@ -2630,6 +2703,124 @@ mod tests {
         app.undo();
         assert_eq!(pos_of(&app, 1), pos2(100.0, 100.0));
         assert_eq!(pos_of(&app, 4), pos2(150.0, 230.0));
+    }
+
+    /// A Layout kind of `kind` at (200, 100) with a Label "FIRST" and a Label "SECOND" nested in
+    /// it, at positions of their own.
+    fn layout_app(kind: WidgetKind) -> RadBuilderApp {
+        let mut layout = widget(1, kind, pos2(200.0, 100.0), None);
+        layout.size = vec2(300.0, 120.0);
+        let mut first = widget(2, WidgetKind::Label, pos2(210.0, 110.0), Some(1));
+        first.props.text = "FIRST".to_owned();
+        let mut second = widget(3, WidgetKind::Label, pos2(210.0, 150.0), Some(1));
+        second.props.text = "SECOND".to_owned();
+        let mut app = RadBuilderApp {
+            project: Project {
+                widgets: vec![layout, first, second],
+                ..Project::default()
+            },
+            ..RadBuilderApp::default()
+        };
+        app.next_id = 4;
+        app
+    }
+
+    #[test]
+    fn every_layout_kind_renders_its_name_and_its_children_on_the_canvas() {
+        for kind in WidgetKind::all().iter().filter(|k| k.is_layout()) {
+            let mut app = layout_app(*kind);
+            let ctx = egui::Context::default();
+            let mut texts = Vec::new();
+            for frame in 0..3 {
+                texts = canvas_frame(&mut app, &ctx, f64::from(frame) * 0.1, Vec::new());
+            }
+            let painted = |text: &str| texts.iter().find(|(t, _)| t == text).map(|(_, at)| *at);
+            let name = painted(kind.display_name())
+                .unwrap_or_else(|| panic!("{kind:?} paints no name: {texts:?}"));
+            // The name sits in the outline of the layout, which starts at its own position, and
+            // the children are drawn where they lie (the canvas does not lay them out yet).
+            let first = painted("FIRST").expect("the first child is painted");
+            let second = painted("SECOND").expect("the second child is painted");
+            assert!(name.x < first.x + 100.0 && first.y < second.y, "{kind:?}");
+            assert!(second.y > name.y, "{kind:?}");
+            // The widget list is not reordered by drawing.
+            let ids: Vec<u64> = app.project.widgets.iter().map(|w| w.id.get()).collect();
+            assert_eq!(ids, vec![1, 2, 3], "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_inspector_of_a_layout_kind_and_of_a_container_shows_the_flow_props() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut shown = |kind: WidgetKind| {
+            let mut app = layout_app(kind);
+            app.selected = vec![WidgetId::new(1)];
+            let mut texts = Vec::new();
+            for _ in 0..2 {
+                texts = inspector_frame(&mut app, &ctx, time, Vec::new());
+                time += 0.1;
+            }
+            texts.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        let has = |texts: &[String], needle: &str| texts.iter().any(|t| t.contains(needle));
+        let grid = shown(WidgetKind::Grid);
+        assert!(
+            has(&grid, "Columns") && has(&grid, "striped rows"),
+            "{grid:?}"
+        );
+        assert!(
+            !has(&grid, "flow ("),
+            "a layout kind has no flow prop: {grid:?}"
+        );
+        for kind in [
+            WidgetKind::Horizontal,
+            WidgetKind::Vertical,
+            WidgetKind::HorizontalWrapped,
+            WidgetKind::RightToLeft,
+        ] {
+            let texts = shown(kind);
+            assert!(
+                !has(&texts, "striped") && !has(&texts, "flow ("),
+                "{kind:?}"
+            );
+        }
+        for kind in [
+            WidgetKind::Group,
+            WidgetKind::CollapsingHeader,
+            WidgetKind::Window,
+            WidgetKind::ScrollBox,
+        ] {
+            let texts = shown(kind);
+            assert!(has(&texts, "flow (children placed in order)"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn layout_operations_on_flow_children_are_refused_with_a_message() {
+        let mut app = layout_app(WidgetKind::Horizontal);
+        let before = app.project.clone();
+        app.selected = vec![WidgetId::new(2), WidgetId::new(3)];
+        app.align_left();
+        app.match_width();
+        assert_eq!(app.project, before);
+        assert!(
+            !app.history.can_undo(),
+            "a refused operation is no undo step"
+        );
+        let (message, _) = app.status_message.clone().expect("the user is told why");
+        assert!(
+            message.contains("widget 2 is a child of Horizontal 1"),
+            "{message}"
+        );
+        // With `flow` off the Group's children are aligned as before.
+        let mut app = layout_app(WidgetKind::Group);
+        app.project.widgets[0].props.flow = false;
+        app.project.widgets[2].pos.x = 260.0;
+        app.selected = vec![WidgetId::new(2), WidgetId::new(3)];
+        app.align_left();
+        assert_eq!(pos_of(&app, 3).x, 210.0);
+        assert!(app.history.can_undo());
     }
 
     #[test]

@@ -53,6 +53,28 @@
 //! response, and the children in the body can carry tooltips of their own. Columns holds no
 //! children yet.
 //!
+//! A container places its children in one of two ways. Absolute placement is described above. A
+//! flow (the Layout kinds Horizontal, Vertical, HorizontalWrapped, RightToLeft and Grid always, and
+//! a Group, CollapsingHeader, Window or ScrollBox with its `flow` prop set) emits the children in
+//! list order and leaves their place to egui: no `push_id`, no `scope_builder`, no `origin`. A
+//! Layout kind is one egui call around its children (`ui.horizontal`, `ui.vertical`,
+//! `ui.horizontal_wrapped`, `ui.with_layout(egui::Layout::right_to_left(..), ..)`,
+//! `egui::Grid::new(..).num_columns(n).striped(..)` with an `ui.end_row()` after every `columns`
+//! children and after the last, possibly short, row), so the output reads like hand-written egui.
+//! A Layout kind has no tooltip of its own: it is not a control, and egui would show the tooltip of
+//! its response only where no child is under the pointer. A Group in a flow wraps its content in
+//! `ui.vertical` or, with `horizontal`, `ui.horizontal`, because its frame would otherwise take the
+//! layout of the container it is in.
+//!
+//! A child in a flow emits a size only when it differs from the default size of its kind and the
+//! kind has a size setting of its own: the minimum size of a Button, the desired width of a
+//! TextEdit, Password, TextArea or Code, the desired size of a ProgressBar, the width of a
+//! ComboBox, `fit_to_exact_size` of an Image, `ui.add_sized` for a Slider or AngleSelector, the
+//! minimum size of a Group, the maximum size of a ScrollBox and the default size of a Window. A
+//! Placeholder always emits its size, because the size is all it is. A Separator in a flow is
+//! `ui.separator()`: egui draws it across the layout, so it is vertical in a row; its aspect ratio
+//! decides only when it is placed absolutely.
+//!
 //! The fields of the generated `GeneratedState` and their initial values come from one per-kind
 //! table, `state_field`.
 
@@ -164,9 +186,9 @@ enum Placement<'a> {
     /// canvas position of that origin: zero for a dock area, the container's position plus its
     /// content inset for a container, so that the rect lies at `x/y - offset` from `origin`.
     ///
-    /// Flow placement (children placed by egui's layout) emits no rect; it is a second variant
-    /// of this enum.
     Absolute { origin: &'a str, offset: Vec2 },
+    /// In the flow of the container: egui's layout places the widget, in the order of the code.
+    Flow,
 }
 
 /// The code of the children of a container.
@@ -174,8 +196,11 @@ struct Children {
     /// One block per child, one after the other.
     code: String,
     /// Bottom-right corner of the union of the children's rects, from the content origin of the
-    /// container and never negative: the size the content needs to reach every child.
+    /// container and never negative: the size the content needs to reach every child. Zero for a
+    /// flow.
     extent: Vec2,
+    /// Whether the children are in the flow of the container (no `origin`, no rects).
+    flow: bool,
 }
 
 /// `value` with one decimal, never `-0.0`.
@@ -186,6 +211,22 @@ fn coord(value: f32) -> String {
     } else {
         text
     }
+}
+
+/// Whether the size of `w` is the default size of its kind (to within rounding): a child in a flow
+/// emits a size only when it is not.
+fn has_default_size(w: &Widget) -> bool {
+    (w.size - w.kind.default_size()).abs().max_elem() < 0.05
+}
+
+/// Whether the width of `w` is the default width of its kind.
+fn has_default_width(w: &Widget) -> bool {
+    (w.size.x - w.kind.default_size().x).abs() < 0.05
+}
+
+/// Whether the height of `w` is the default height of its kind.
+fn has_default_height(w: &Widget) -> bool {
+    (w.size.y - w.kind.default_size().y).abs() < 0.05
 }
 
 /// What a widget draws, independent of where it is placed and how it is decorated.
@@ -312,7 +353,12 @@ fn state_field(w: &Widget) -> Option<StateField> {
         | WidgetKind::Placeholder
         | WidgetKind::Group
         | WidgetKind::ScrollBox
-        | WidgetKind::Columns => None,
+        | WidgetKind::Columns
+        | WidgetKind::Horizontal
+        | WidgetKind::Vertical
+        | WidgetKind::HorizontalWrapped
+        | WidgetKind::RightToLeft
+        | WidgetKind::Grid => None,
     }
 }
 
@@ -729,6 +775,13 @@ impl Generator<'_> {
         if children.is_empty() {
             return None;
         }
+        if w.places_children_in_flow() {
+            return Some(Children {
+                code: self.flow_children(w, &children),
+                extent: Vec2::ZERO,
+                flow: true,
+            });
+        }
         children.sort_by_key(|c| c.z);
         let content_origin = w.pos.to_vec2() + w.content_inset();
         let placement = Placement::Absolute {
@@ -743,27 +796,67 @@ impl Generator<'_> {
             .map(|c| self.emit_widget(c, &placement))
             .collect::<Vec<_>>()
             .join("\n");
-        Some(Children { code, extent })
+        Some(Children {
+            code,
+            extent,
+            flow: false,
+        })
+    }
+
+    /// The code of the children of the flow container `w`, in list order. A Grid ends a row after
+    /// every `columns` cells and after the last, possibly short, row. A child is one cell: its
+    /// body is one widget of the grid (see `Generator::body`), except a Window, which floats and
+    /// allocates nothing in the grid, so it is no cell and never ends a row.
+    fn flow_children(&self, w: &Widget, children: &[&Widget]) -> String {
+        let columns = if w.kind == WidgetKind::Grid {
+            w.props.columns.max(1)
+        } else {
+            usize::MAX
+        };
+        let mut lines = Vec::with_capacity(children.len() * 2);
+        let mut cells = 0;
+        for child in children {
+            lines.push(self.emit_widget(child, &Placement::Flow));
+            if w.kind == WidgetKind::Grid && child.kind != WidgetKind::Window {
+                cells += 1;
+                if cells % columns == 0 {
+                    lines.push("ui.end_row();".to_owned());
+                }
+            }
+        }
+        if w.kind == WidgetKind::Grid && cells % columns != 0 {
+            lines.push("ui.end_row();".to_owned());
+        }
+        lines.join("\n")
     }
 
     /// The code of one widget: a block that does not end with a newline.
     fn emit_widget(&self, w: &Widget, placement: &Placement) -> String {
         let children = self.children_of(w);
-        let code = match self.body(w, children.as_ref()) {
+        let in_flow = matches!(placement, Placement::Flow);
+        let code = match self.body(w, children.as_ref(), in_flow) {
             Body::Widget(body) => self.place(w, placement, &decorate_widget(w, &body)),
             Body::Block(statements) => self.place(w, placement, &decorate_block(w, &statements)),
             Body::Window { contents } => self.window(w, placement, &contents),
         };
-        closure_block(
-            &format!("ui.push_id((\"widget\", {}), |ui| {{", w.id),
-            &code,
-            "});",
-        )
+        match placement {
+            // A widget placed by rect gets an id of its own: its auto id would depend on the
+            // cursor of the container.
+            Placement::Absolute { .. } => closure_block(
+                &format!("ui.push_id((\"widget\", {}), |ui| {{", w.id),
+                &code,
+                "});",
+            ),
+            // In a flow the widgets are plain egui calls, one after the other.
+            Placement::Flow => code,
+        }
     }
 
     /// Places `statements` at the widget's rect.
     fn place(&self, w: &Widget, placement: &Placement, statements: &str) -> String {
-        let Placement::Absolute { origin, offset } = placement;
+        let Placement::Absolute { origin, offset } = placement else {
+            return statements.to_owned();
+        };
         let open = format!(
             "ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({},{}), egui::vec2({:.1},{:.1}))), |ui| {{",
             coord(w.pos.x - offset.x),
@@ -777,19 +870,32 @@ impl Generator<'_> {
     /// A window floats on its own: it is positioned with `default_pos`, not placed in a rect, and
     /// its decorations go inside and around `show`.
     fn window(&self, w: &Widget, placement: &Placement, contents: &str) -> String {
-        let Placement::Absolute { origin, offset } = placement;
         let contents = if w.props.enabled {
             contents.to_owned()
         } else {
             closure_inline_or_block("ui.add_enabled_ui(false, |ui| {", contents, "});")
         };
+        // A window in a flow has no place to float to: egui picks one. Its size is emitted only
+        // when it is not the default.
+        let (position, size) = match placement {
+            Placement::Absolute { origin, offset } => (
+                format!(
+                    ".default_pos({origin} + egui::vec2({},{}))",
+                    coord(w.pos.x - offset.x),
+                    coord(w.pos.y - offset.y)
+                ),
+                true,
+            ),
+            Placement::Flow => (String::new(), !has_default_size(w)),
+        };
+        let size = if size {
+            format!(".default_size(egui::vec2({:.1},{:.1}))", w.size.x, w.size.y)
+        } else {
+            String::new()
+        };
         let open = format!(
-            "egui::Window::new(\"{}\").default_pos({origin} + egui::vec2({},{})).default_size(egui::vec2({:.1},{:.1})).open(&mut state.window_{}_open).show(ctx, |ui| {{",
+            "egui::Window::new(\"{}\"){position}{size}.open(&mut state.window_{}_open).show(ctx, |ui| {{",
             lit(&w.props.text),
-            coord(w.pos.x - offset.x),
-            coord(w.pos.y - offset.y),
-            w.size.x,
-            w.size.y,
             w.id,
         );
         let show = closure_inline_or_block(&open, &contents, "})");
@@ -808,12 +914,42 @@ impl Generator<'_> {
         }
     }
 
-    /// The kind-specific code of a widget; `children` is the code of the children of a container.
-    fn body(&self, w: &Widget, children: Option<&Children>) -> Body {
+    /// The kind-specific code of a widget; `children` is the code of the children of a container
+    /// and `flow` whether the widget is placed by the flow of its container, which changes where
+    /// its size goes (see the module docs).
+    fn body(&self, w: &Widget, children: Option<&Children>, flow: bool) -> Body {
         let p = &w.props;
         let id = w.id;
         let text = lit(&p.text);
         let (width, height) = (w.size.x, w.size.y);
+        // How a widget with a size setting is sized: by its rect when placed absolutely, and in a
+        // flow only when its size is not the default of its kind.
+        let sized = |body: WidgetBody| {
+            if !flow || !has_default_size(w) {
+                body.sized()
+            } else {
+                body
+            }
+        };
+        // A flow child whose width differs from the default gets `.desired_width(..)`.
+        let desired_width = if flow && !has_default_width(w) {
+            format!(".desired_width({width:.1})")
+        } else {
+            String::new()
+        };
+        // A scroll area in a flow (Tree, Code) takes all the height that is left unless it has a
+        // maximum height, which it gets when its size is not the default.
+        let flow_max_height = if flow && !has_default_size(w) {
+            format!(".max_height({height:.1})")
+        } else {
+            String::new()
+        };
+        // A flow child that is a button gets its size as the minimum size.
+        let min_size = if flow && !has_default_size(w) {
+            format!(".min_size(egui::vec2({width:.1},{height:.1}))")
+        } else {
+            String::new()
+        };
         // `.on_hover_text(..)` and `.on_disabled_hover_text(..)` for the kinds whose body attaches
         // the tooltip itself (blocks).
         let tip = tooltip_calls(p);
@@ -837,17 +973,21 @@ impl Generator<'_> {
                     .shorthand(format!("ui.heading({})", styled(""))),
             ),
             WidgetKind::Button => {
-                Body::Widget(WidgetBody::new(format!("egui::Button::new({})", styled(""))).sized())
+                let button = format!("egui::Button::new({}){min_size}", styled(""));
+                Body::Widget(if flow {
+                    WidgetBody::new(button)
+                } else {
+                    WidgetBody::new(button).sized()
+                })
             }
             WidgetKind::ImageTextButton => {
                 let label = format!("format!(\"{{}}  {{}}\", \"{}\", \"{text}\")", lit(&p.icon));
-                Body::Widget(
-                    WidgetBody::new(format!(
-                        "egui::Button::new({})",
-                        rich_text(p, &label, "")
-                    ))
-                    .sized(),
-                )
+                let button = format!("egui::Button::new({}){min_size}", rich_text(p, &label, ""));
+                Body::Widget(if flow {
+                    WidgetBody::new(button)
+                } else {
+                    WidgetBody::new(button).sized()
+                })
             }
             WidgetKind::Checkbox => Body::Widget(
                 WidgetBody::new(format!(
@@ -859,58 +999,81 @@ impl Generator<'_> {
                     styled("")
                 )),
             ),
-            WidgetKind::TextEdit => Body::Widget(
-                WidgetBody::new(format!(
-                    "egui::TextEdit::singleline(&mut state.text_{id}){}",
+            WidgetKind::TextEdit => {
+                let edit = format!(
+                    "egui::TextEdit::singleline(&mut state.text_{id}){desired_width}{}",
                     optional_call("hint_text", &p.hint)
-                ))
-                .sized(),
-            ),
-            WidgetKind::Password => Body::Widget(
-                WidgetBody::new(format!(
-                    "egui::TextEdit::singleline(&mut state.pass_{id}).password(true){}",
+                );
+                Body::Widget(if flow {
+                    WidgetBody::new(edit)
+                } else {
+                    WidgetBody::new(edit).sized()
+                })
+            }
+            WidgetKind::Password => {
+                let edit = format!(
+                    "egui::TextEdit::singleline(&mut state.pass_{id}).password(true){desired_width}{}",
                     optional_call("hint_text", &p.hint)
-                ))
-                .sized(),
-            ),
-            WidgetKind::TextArea => Body::Widget(
-                WidgetBody::new(format!(
-                    "egui::TextEdit::multiline(&mut state.textarea_{id}).desired_rows(5){}",
+                );
+                Body::Widget(if flow {
+                    WidgetBody::new(edit)
+                } else {
+                    WidgetBody::new(edit).sized()
+                })
+            }
+            WidgetKind::TextArea => {
+                let edit = format!(
+                    "egui::TextEdit::multiline(&mut state.textarea_{id}).desired_rows(5){desired_width}{}",
                     optional_call("hint_text", &p.hint)
-                ))
-                .sized(),
-            ),
-            WidgetKind::Slider => Body::Widget(
-                WidgetBody::new(format!(
-                    "egui::Slider::new(&mut state.value_{id}, {:.3}..={:.3}){}{}{}.text(\"{text}\")",
-                    p.min,
-                    p.max,
-                    if p.logarithmic { ".logarithmic(true)" } else { "" },
-                    p.step
-                        .and_then(float_lit)
-                        .map(|step| format!(".step_by({step})"))
-                        .unwrap_or_default(),
-                    number_format(p),
-                ))
-                .sized(),
-            ),
-            WidgetKind::AngleSelector => Body::Widget(
-                WidgetBody::new(format!(
-                    "egui::Slider::new(&mut state.angle_{id}, {:.3}..={:.3}).suffix(\"°\").text(\"{text}\")",
-                    p.min, p.max
-                ))
-                .sized(),
-            ),
-            WidgetKind::ProgressBar => Body::Widget(
-                WidgetBody::new(format!(
-                    "egui::ProgressBar::new(state.progress_{id}).show_percentage()"
-                ))
-                .sized(),
-            ),
-            WidgetKind::Link => Body::Widget(WidgetBody::new(format!(
-                "egui::Link::new({})",
-                styled("")
-            ))),
+                );
+                Body::Widget(if flow {
+                    WidgetBody::new(edit)
+                } else {
+                    WidgetBody::new(edit).sized()
+                })
+            }
+            WidgetKind::Slider => Body::Widget(sized(WidgetBody::new(format!(
+                "egui::Slider::new(&mut state.value_{id}, {:.3}..={:.3}){}{}{}.text(\"{text}\")",
+                p.min,
+                p.max,
+                if p.logarithmic {
+                    ".logarithmic(true)"
+                } else {
+                    ""
+                },
+                p.step
+                    .and_then(float_lit)
+                    .map(|step| format!(".step_by({step})"))
+                    .unwrap_or_default(),
+                number_format(p),
+            )))),
+            WidgetKind::AngleSelector => Body::Widget(sized(WidgetBody::new(format!(
+                "egui::Slider::new(&mut state.angle_{id}, {:.3}..={:.3}).suffix(\"°\").text(\"{text}\")",
+                p.min, p.max
+            )))),
+            WidgetKind::ProgressBar => {
+                let bar = format!(
+                    "egui::ProgressBar::new(state.progress_{id}){}{}.show_percentage()",
+                    if flow && !has_default_width(w) {
+                        format!(".desired_width({width:.1})")
+                    } else {
+                        String::new()
+                    },
+                    if flow && !has_default_height(w) {
+                        format!(".desired_height({height:.1})")
+                    } else {
+                        String::new()
+                    },
+                );
+                Body::Widget(if flow {
+                    WidgetBody::new(bar)
+                } else {
+                    WidgetBody::new(bar).sized()
+                })
+            }
+            WidgetKind::Link => {
+                Body::Widget(WidgetBody::new(format!("egui::Link::new({})", styled(""))))
+            }
             WidgetKind::Hyperlink => {
                 let url = lit(&p.url);
                 Body::Widget(
@@ -929,9 +1092,9 @@ impl Generator<'_> {
             ),
             // An absolutely placed separator is a vertical line when its rect is taller than wide;
             // otherwise the layout decides, which is a horizontal line in the placed rect.
-            WidgetKind::Separator if height > width => {
-                Body::Widget(WidgetBody::new("egui::Separator::default().vertical()".to_owned()))
-            }
+            WidgetKind::Separator if height > width && !flow => Body::Widget(WidgetBody::new(
+                "egui::Separator::default().vertical()".to_owned(),
+            )),
             WidgetKind::Separator => Body::Widget(
                 WidgetBody::new("egui::Separator::default()".to_owned())
                     .shorthand("ui.separator()".to_owned()),
@@ -944,8 +1107,13 @@ impl Generator<'_> {
                 "ui.horizontal(|ui| {{ ui.add(egui::Spinner::new()){tip}; ui.label(\"{text}\"); }});"
             )),
             WidgetKind::Image => Body::Widget(WidgetBody::new(format!(
-                "egui::Image::new(\"{}\").fit_to_exact_size(egui::vec2({width:.1},{height:.1}))",
-                lit(&p.url)
+                "egui::Image::new(\"{}\"){}",
+                lit(&p.url),
+                if flow && has_default_size(w) {
+                    String::new()
+                } else {
+                    format!(".fit_to_exact_size(egui::vec2({width:.1},{height:.1}))")
+                }
             ))),
             WidgetKind::DragValue => {
                 let drag = format!(
@@ -954,7 +1122,8 @@ impl Generator<'_> {
                     p.max,
                     // egui's default speed is 1.0.
                     match float_lit(p.speed) {
-                        Some(speed) if p.speed != 1.0 && p.speed > 0.0 => format!(".speed({speed})"),
+                        Some(speed) if p.speed != 1.0 && p.speed > 0.0 =>
+                            format!(".speed({speed})"),
                         _ => String::new(),
                     },
                     number_format(p),
@@ -979,21 +1148,34 @@ ui.push_id(("menu_button", {id}), |ui| {{
                 button = response_tooltip("response", &tip),
             )),
             // Every radio button gets the tooltip.
-            WidgetKind::RadioGroup => Body::Block(format!(
-                r#"let items = {items};
+            WidgetKind::RadioGroup => {
+                let radios = format!(
+                    r#"let items = {items};
 for (i, it) in items.iter().enumerate() {{ if ui.add(egui::RadioButton::new(state.sel_{id} == i, it)){tip}.clicked() {{ state.sel_{id} = i; }} }}"#,
-                items = items_vec(&p.items),
-            )),
+                    items = items_vec(&p.items),
+                );
+                // Every radio button is a widget of its own: in a flow they must be one, or a
+                // grid would give each its own cell and a row would run them side by side.
+                Body::Block(if flow {
+                    closure_block("ui.vertical(|ui| {", &radios, "});")
+                } else {
+                    radios
+                })
+            }
             WidgetKind::ComboBox => Body::Block(format!(
                 r#"let items = {items};
-egui::ComboBox::from_id_salt({id})
-    .width({width:.1})
+egui::ComboBox::from_id_salt({id}){combo_width}
     .selected_text(items.get(state.sel_{id}).cloned().unwrap_or_else(|| "".to_string()))
     .show_ui(ui, |ui| {{
         for (i, it) in items.iter().enumerate() {{ ui.selectable_value(&mut state.sel_{id}, i, it.clone()); }}
     }}){button};"#,
                 items = items_vec(&p.items),
                 button = response_tooltip("response", &tip),
+                combo_width = if flow && has_default_width(w) {
+                    String::new()
+                } else {
+                    format!("\n    .width({width:.1})")
+                },
             )),
             WidgetKind::CollapsingHeader => {
                 let open = format!(
@@ -1004,6 +1186,11 @@ egui::ComboBox::from_id_salt({id})
                 match children {
                     None => Body::Block(format!(
                         "{open} ui.label(\"… place your inner content here …\"); }}){header};"
+                    )),
+                    Some(children) if children.flow => Body::Block(closure_block(
+                        &open,
+                        &children.code,
+                        &format!("}}){header};"),
                     )),
                     Some(children) => Body::Block(closure_block(
                         &open,
@@ -1020,7 +1207,12 @@ egui::ComboBox::from_id_salt({id})
             )),
             // The editor is the control; the scroll area around it has no response.
             WidgetKind::Code => Body::Block(format!(
-                "egui::ScrollArea::vertical().id_salt((\"code_scroll\", {id})).auto_shrink([false,false]).show(ui, |ui| {{ ui.add(egui::TextEdit::multiline(&mut state.code_{id}).code_editor().desired_width({width:.1}).desired_rows(8)){tip}; }});"
+                "egui::ScrollArea::vertical().id_salt((\"code_scroll\", {id})){flow_max_height}.auto_shrink([false,false]).show(ui, |ui| {{ ui.add(egui::TextEdit::multiline(&mut state.code_{id}).code_editor(){code_width}.desired_rows(8)){tip}; }});",
+                code_width = if flow && has_default_width(w) {
+                    String::new()
+                } else {
+                    format!(".desired_width({width:.1})")
+                },
             )),
             WidgetKind::Tree => {
                 let items = if p.items.is_empty() {
@@ -1030,8 +1222,13 @@ egui::ComboBox::from_id_salt({id})
                 };
                 let nodes = nodes_to_literal(&parse_nodes(&items));
                 let (bind, overlay) = scroll_area_tooltip(&tip);
+                let max_width = if flow && !has_default_width(w) {
+                    format!(".max_width({width:.1})")
+                } else {
+                    String::new()
+                };
                 Body::Block(format!(
-                    "let nodes: Vec<GenTreeNode> = {nodes}; {bind}egui::ScrollArea::vertical().id_salt((\"tree_scroll\", {id})).auto_shrink([false,false]).show(ui, |ui| {{ let mut path = Vec::new(); gen_show_tree(ui, &nodes, &mut path); }});{overlay}"
+                    "let nodes: Vec<GenTreeNode> = {nodes}; {bind}egui::ScrollArea::vertical().id_salt((\"tree_scroll\", {id})){max_width}{flow_max_height}.auto_shrink([false,false]).show(ui, |ui| {{ let mut path = Vec::new(); gen_show_tree(ui, &nodes, &mut path); }});{overlay}"
                 ))
             }
             // The frame's response is registered after its content, so it is hovered with it.
@@ -1039,7 +1236,10 @@ egui::ComboBox::from_id_salt({id})
                 let c = p.color;
                 Body::Block(format!(
                     "egui::Frame::NONE.fill(egui::Color32::from_rgba_unmultiplied({},{},{},{})).corner_radius(4.0).show(ui, |ui| {{ ui.set_min_size(egui::vec2({width:.1},{height:.1})); ui.centered_and_justified(|ui| ui.label(\"{text}\")); }}){frame};",
-                    c[0], c[1], c[2], c[3],
+                    c[0],
+                    c[1],
+                    c[2],
+                    c[3],
                     frame = response_tooltip("response", &tip),
                 ))
             }
@@ -1062,6 +1262,38 @@ egui::ComboBox::from_id_salt({id})
                         height - 12.0,
                         if title.is_empty() { "" } else { " " },
                     )),
+                    Some(children) if children.flow => {
+                        // The frame takes the layout of the container the group is in, so the
+                        // content gets a layout of its own, as in the placeholder above. The
+                        // title and the separator are part of it: a row when `horizontal`.
+                        let inset = w.content_inset();
+                        // Placed by rect, the group is as large as its rect; in a flow it is as
+                        // large as its content unless the size is not the default.
+                        let min_size = if flow && has_default_size(w) {
+                            String::new()
+                        } else {
+                            format!(
+                                "ui.set_min_size(egui::vec2({},{}));\n",
+                                coord((width - 2.0 * inset.x).max(0.0)),
+                                coord((height - 2.0 * inset.y).max(0.0)),
+                            )
+                        };
+                        let title = if title.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{title}\n")
+                        };
+                        let content = closure_block(
+                            &format!("ui.{layout}(|ui| {{"),
+                            &format!("{title}{}", children.code),
+                            "});",
+                        );
+                        Body::Block(closure_block(
+                            "egui::Frame::group(ui.style()).show(ui, |ui| {",
+                            &format!("{min_size}{content}"),
+                            &format!("}}){frame};"),
+                        ))
+                    }
                     Some(children) => {
                         // The layout of the group arranges its title and the separator below
                         // it, and nothing else. The children are placed by rect and must not
@@ -1095,13 +1327,27 @@ egui::ComboBox::from_id_salt({id})
             }
             WidgetKind::ScrollBox => {
                 let (bind, overlay) = scroll_area_tooltip(&tip);
+                // In a flow the scroll area has a maximum size only when its size is not the
+                // default.
+                let max_size = if flow && has_default_size(w) {
+                    String::new()
+                } else {
+                    format!(
+                        ".max_width({:.1}).max_height({:.1})",
+                        width - 4.0,
+                        height - 4.0
+                    )
+                };
                 let open = format!(
-                    "{bind}egui::ScrollArea::both().id_salt((\"scroll_box\", {id})).max_width({:.1}).max_height({:.1}).auto_shrink([false,false]).show(ui, |ui| {{",
-                    width - 4.0,
-                    height - 4.0,
+                    "{bind}egui::ScrollArea::both().id_salt((\"scroll_box\", {id})){max_size}.auto_shrink([false,false]).show(ui, |ui| {{",
                 );
                 match children {
                     None => Body::Block(format!("{open} ui.label(\"{text}\"); }});{overlay}")),
+                    Some(children) if children.flow => Body::Block(closure_block(
+                        &open,
+                        &children.code,
+                        &format!("}});{overlay}"),
+                    )),
                     // The scroll area scrolls over what its content allocates: the extent of the
                     // children, wherever their widgets end up using less.
                     Some(children) => Body::Block(closure_block(
@@ -1139,11 +1385,39 @@ egui::ComboBox::from_id_salt({id})
             WidgetKind::Window => Body::Window {
                 contents: match children {
                     None => "/* window contents */".to_owned(),
+                    Some(children) if children.flow => children.code.clone(),
                     Some(children) => {
                         format!("let origin = ui.min_rect().min;\n{}", children.code)
                     }
                 },
             },
+            // One egui call around the children; the tooltip props are not applied (see the
+            // module docs).
+            WidgetKind::Horizontal
+            | WidgetKind::Vertical
+            | WidgetKind::HorizontalWrapped
+            | WidgetKind::RightToLeft
+            | WidgetKind::Grid => {
+                let open = match w.kind {
+                    WidgetKind::Horizontal => "ui.horizontal(|ui| {".to_owned(),
+                    WidgetKind::Vertical => "ui.vertical(|ui| {".to_owned(),
+                    WidgetKind::HorizontalWrapped => "ui.horizontal_wrapped(|ui| {".to_owned(),
+                    WidgetKind::RightToLeft => {
+                        "ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {"
+                            .to_owned()
+                    }
+                    _ => format!(
+                        "egui::Grid::new(\"grid_{id}\").num_columns({}).striped({}).show(ui, |ui| {{",
+                        p.columns.max(1),
+                        p.striped
+                    ),
+                };
+                let contents = match children {
+                    Some(children) => children.code.clone(),
+                    None => format!("/* {} contents */", w.kind.display_name().to_lowercase()),
+                };
+                Body::Block(closure_inline_or_block(&open, &contents, "});"))
+            }
         }
     }
 }
@@ -1985,8 +2259,11 @@ mod tests {
         assert!(!code.contains("format!(\"date_picker"), "{code}");
     }
 
-    /// A widget of `kind` at `pos` in the Free area, nested in `parent`.
+    /// A widget of `kind` at `pos` in the Free area, nested in `parent`. A container places its
+    /// children absolutely (`flow` off); see `flow_at` for a flow.
     fn widget_at(id: u64, kind: WidgetKind, pos: (f32, f32), parent: Option<u64>) -> Widget {
+        let mut props = kind.default_props();
+        props.flow = false;
         Widget {
             id: WidgetId::new(id),
             kind,
@@ -1994,7 +2271,7 @@ mod tests {
             size: kind.default_size(),
             z: id as i32,
             area: DockArea::Free,
-            props: kind.default_props(),
+            props,
             parent: parent.map(WidgetId::new),
         }
     }
@@ -2507,6 +2784,649 @@ mod tests {
         let code = single_file(&project_of(vec![header, child]));
         assert!(code.contains("origin + egui::vec2(3.0,4.0)"), "{code}");
         assert!(code.contains(".size(32.0)"), "{code}");
+    }
+
+    /// A widget of `kind` in a flow (a child of `parent`): its position means nothing, and a
+    /// container keeps the kind default `flow: true`.
+    fn flow_at(id: u64, kind: WidgetKind, parent: Option<u64>) -> Widget {
+        let mut w = Widget {
+            props: kind.default_props(),
+            ..widget_at(id, kind, (999.0, 999.0), parent)
+        };
+        w.z = 1000 - id as i32;
+        w
+    }
+
+    /// Whether `code` holds `block` (lines of Rust, no indentation) at the depth of a widget placed
+    /// by rect in the central panel: three levels below the panel's closure.
+    fn contains_block(code: &str, block: &str) -> bool {
+        code.contains(&indent(block, 4))
+    }
+
+    /// The design preview of the session: a CollapsingHeader in flow with a Horizontal (a Label
+    /// and a DragValue with a unit), a Separator and a striped Grid of two columns. It must read
+    /// like egui written by hand.
+    #[test]
+    fn the_design_preview_generates_plain_egui() {
+        use WidgetKind::*;
+        let mut drag = flow_at(4, DragValue, Some(2));
+        drag.props.text.clear();
+        drag.props.suffix = " mm".into();
+        let mut grid = flow_at(6, Grid, Some(1));
+        grid.props.columns = 2;
+        grid.props.striped = true;
+        let mut x = flow_at(3, Label, Some(2));
+        x.props.text = "X".into();
+        let code = single_file(&project_of(vec![
+            flow_at(1, CollapsingHeader, None),
+            flow_at(2, Horizontal, Some(1)),
+            x,
+            drag,
+            flow_at(5, Separator, Some(1)),
+            grid,
+            flow_at(7, Label, Some(6)),
+            flow_at(8, Button, Some(6)),
+            flow_at(9, Checkbox, Some(6)),
+        ]));
+        let expected = r#"egui::CollapsingHeader::new("Section").id_salt(("collapsing_header", 1)).default_open(state.open_1).show(ui, |ui| {
+    ui.horizontal(|ui| {
+        ui.label("X");
+        ui.add(egui::DragValue::new(&mut state.drag_4).range(0.000..=100.000).suffix(" mm"));
+    });
+    ui.separator();
+    egui::Grid::new("grid_6").num_columns(2).striped(true).show(ui, |ui| {
+        ui.label("Label");
+        ui.add(egui::Button::new("Button"));
+        ui.end_row();
+        ui.checkbox(&mut state.checked_9, "Checkbox");
+        ui.end_row();
+    });
+});"#;
+        assert!(contains_block(&code, expected), "{code}");
+        // Nothing of the placement: no scope per child, no origin, no id scope in the flow.
+        for id in 2..=9 {
+            assert!(
+                !code.contains(&format!("(\"widget\", {id})")),
+                "{id}\n{code}"
+            );
+        }
+        assert_eq!(code.matches("scope_builder").count(), 1, "{code}");
+        assert!(!code.contains("let origin"), "{code}");
+    }
+
+    #[test]
+    fn each_layout_kind_is_one_egui_call_around_its_children_in_list_order() {
+        use WidgetKind::*;
+        for (kind, open) in [
+            (Horizontal, "ui.horizontal(|ui| {"),
+            (Vertical, "ui.vertical(|ui| {"),
+            (HorizontalWrapped, "ui.horizontal_wrapped(|ui| {"),
+            (
+                RightToLeft,
+                "ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {",
+            ),
+            (
+                Grid,
+                "egui::Grid::new(\"grid_1\").num_columns(2).striped(true).show(ui, |ui| {",
+            ),
+        ] {
+            // The z values run against the list: the order of the code is the list order.
+            let code = single_file(&project_of(vec![
+                flow_at(1, kind, None),
+                flow_at(2, Label, Some(1)),
+                flow_at(3, Button, Some(1)),
+                flow_at(4, Checkbox, Some(1)),
+            ]));
+            assert!(code.contains(open), "{kind:?}\n{code}");
+            let at = |needle: &str| {
+                code.find(needle)
+                    .unwrap_or_else(|| panic!("{needle}\n{code}"))
+            };
+            assert!(
+                at(open) < at("ui.label(\"Label\")")
+                    && at("ui.label(\"Label\")") < at("egui::Button::new")
+                    && at("egui::Button::new") < at("ui.checkbox("),
+                "{kind:?}\n{code}"
+            );
+            // Placed by rect on its own; its children by the layout.
+            assert_eq!(code.matches("scope_builder").count(), 1, "{kind:?}\n{code}");
+            assert_eq!(code.matches("push_id").count(), 1, "{kind:?}\n{code}");
+        }
+    }
+
+    #[test]
+    fn a_grid_ends_a_row_every_columns_children_and_after_the_last() {
+        let rows = |columns: usize, children: usize| {
+            let mut grid = flow_at(1, WidgetKind::Grid, None);
+            grid.props.columns = columns;
+            let mut widgets = vec![grid];
+            widgets
+                .extend((0..children).map(|i| flow_at(2 + i as u64, WidgetKind::Label, Some(1))));
+            let code = single_file(&project_of(widgets));
+            // Where each end_row lies among the labels: the number of labels before it.
+            let mut labels = 0;
+            let mut breaks = Vec::new();
+            for line in code.lines() {
+                if line.contains("ui.label(\"Label\")") {
+                    labels += 1;
+                }
+                if line.trim() == "ui.end_row();" {
+                    breaks.push(labels);
+                }
+            }
+            (breaks, code)
+        };
+        // Five children in two columns: an incomplete last row, ended as well.
+        assert_eq!(rows(2, 5).0, vec![2, 4, 5]);
+        assert_eq!(rows(2, 4).0, vec![2, 4]);
+        assert_eq!(rows(3, 7).0, vec![3, 6, 7]);
+        // One column: a row each; more columns than children: one row.
+        assert_eq!(rows(1, 3).0, vec![1, 2, 3]);
+        assert_eq!(rows(32, 3).0, vec![3]);
+        assert!(rows(32, 3).1.contains(".num_columns(32)"));
+        // A zero column count is read as one; the grid gets no `num_columns(0)`.
+        let (breaks, code) = rows(0, 2);
+        assert_eq!(breaks, vec![1, 2]);
+        assert!(code.contains(".num_columns(1)"), "{code}");
+        // Without stripes the call says so; a Grid without children keeps a placeholder.
+        let mut grid = flow_at(1, WidgetKind::Grid, None);
+        grid.props.striped = false;
+        let code = single_file(&project_of(vec![grid]));
+        assert!(
+            code.contains(".striped(false).show(ui, |ui| { /* grid contents */ });"),
+            "{code}"
+        );
+        assert!(!code.contains("end_row"), "{code}");
+    }
+
+    #[test]
+    fn a_window_in_a_grid_is_no_cell_and_a_radio_group_is_one() {
+        use WidgetKind::*;
+        // Where each end_row lies among the cells (a Label, the Radio group, the Window): the
+        // number of cells before it.
+        let breaks = |children: Vec<Widget>| {
+            let mut grid = flow_at(1, Grid, None);
+            grid.props.columns = 2;
+            let mut widgets = vec![grid];
+            widgets.extend(children);
+            let code = single_file(&project_of(widgets));
+            let mut cells = 0;
+            let mut breaks = Vec::new();
+            for line in code.lines() {
+                let line = line.trim();
+                if line.starts_with("ui.label(")
+                    || line == "ui.vertical(|ui| {"
+                    || line.starts_with("egui::Window::new(")
+                {
+                    // The Window is no cell; the vertical of the radio group is one.
+                    cells += usize::from(!line.starts_with("egui::Window"));
+                }
+                if line == "ui.end_row();" {
+                    breaks.push(cells);
+                }
+            }
+            (breaks, code)
+        };
+        // A trailing Window adds no empty row; one in the middle does not take a cell.
+        let (b, _) = breaks(vec![
+            flow_at(2, Label, Some(1)),
+            flow_at(3, Label, Some(1)),
+            flow_at(4, Window, Some(1)),
+        ]);
+        assert_eq!(b, vec![2]);
+        let (b, code) = breaks(vec![
+            flow_at(2, Label, Some(1)),
+            flow_at(3, Window, Some(1)),
+            flow_at(4, Label, Some(1)),
+            flow_at(5, Label, Some(1)),
+        ]);
+        assert_eq!(b, vec![2, 3], "{code}");
+        // Only a Window: no cell, no row.
+        let (b, code) = breaks(vec![flow_at(2, Window, Some(1))]);
+        assert!(b.is_empty() && !code.contains("end_row"), "{code}");
+        // A radio group is one cell: [RadioGroup, Label] is a whole row of two columns.
+        let (b, code) = breaks(vec![
+            flow_at(2, RadioGroup, Some(1)),
+            flow_at(3, Label, Some(1)),
+            flow_at(4, Label, Some(1)),
+        ]);
+        assert_eq!(b, vec![2, 3], "{code}");
+        // The radio buttons are the content of one vertical layout, one level into the grid.
+        assert!(
+            code.contains(&indent("ui.vertical(|ui| {\n    let items = vec![", 5)),
+            "{code}"
+        );
+        // Placed by rect, a radio group stays what it was: the scope is its own layout.
+        let absolute = single_file(&project_of(vec![widget_at(
+            1,
+            RadioGroup,
+            (0.0, 0.0),
+            None,
+        )]));
+        assert!(!absolute.contains("ui.vertical"), "{absolute}");
+        // No other kind adds more than one widget to its ui: only a RadioGroup wraps.
+        for kind in WidgetKind::all().iter().filter(|k| !k.is_container()) {
+            let code = single_file(&project_of(vec![
+                flow_at(1, Horizontal, None),
+                flow_at(2, *kind, Some(1)),
+            ]));
+            let vertical = code.contains("ui.vertical(");
+            assert_eq!(vertical, *kind == RadioGroup, "{kind:?}\n{code}");
+        }
+    }
+
+    #[test]
+    fn a_tree_or_code_in_a_flow_gets_a_maximum_height_when_it_is_not_the_default_size() {
+        use WidgetKind::*;
+        let one = |kind: WidgetKind, size: Option<(f32, f32)>| {
+            let mut child = flow_at(2, kind, Some(1));
+            if let Some((width, height)) = size {
+                child.size = egui::vec2(width, height);
+            }
+            single_file(&project_of(vec![flow_at(1, Vertical, None), child]))
+        };
+        for kind in [Tree, Code] {
+            // The default size: the scroll area is left as it was.
+            let plain = one(kind, None);
+            assert!(
+                !plain.contains("max_height") && !plain.contains("max_width"),
+                "{kind:?}\n{plain}"
+            );
+            let (width, height) = {
+                let d = kind.default_size();
+                (d.x, d.y)
+            };
+            let tall = one(kind, Some((width, 90.0)));
+            assert!(
+                tall.contains(").max_height(90.0).auto_shrink([false,false])"),
+                "{kind:?}\n{tall}"
+            );
+            assert!(!tall.contains("max_width"), "{kind:?}\n{tall}");
+            // Placed by rect, the rect is the size: nothing is added.
+            let by_rect = single_file(&project_of(vec![Widget {
+                size: egui::vec2(width + 40.0, 90.0),
+                ..widget_at(1, kind, (0.0, 0.0), None)
+            }]));
+            assert!(!by_rect.contains("max_height"), "{kind:?}\n{by_rect}");
+            let _ = height;
+        }
+        // A Tree also gets a maximum width when its width is not the default.
+        let wide = one(Tree, Some((300.0, 90.0)));
+        assert!(
+            wide.contains(".max_width(300.0).max_height(90.0).auto_shrink([false,false])"),
+            "{wide}"
+        );
+        // A Code editor has its desired width already.
+        let wide = one(Code, Some((400.0, 90.0)));
+        assert!(
+            wide.contains(".desired_width(400.0)") && wide.contains(".max_height(90.0)"),
+            "{wide}"
+        );
+        // A tooltip overlay goes on after the scroll area, as before.
+        let mut tree = flow_at(2, Tree, Some(1));
+        tree.size = egui::vec2(260.0, 90.0);
+        tree.props.tooltip = "tip".into();
+        let code = single_file(&project_of(vec![flow_at(1, Vertical, None), tree]));
+        assert!(
+            code.contains("let scroll = egui::ScrollArea::vertical()"),
+            "{code}"
+        );
+        assert!(code.contains(".max_height(90.0)"), "{code}");
+    }
+
+    #[test]
+    fn a_layout_kind_without_children_keeps_a_placeholder_and_has_no_tooltip() {
+        for kind in WidgetKind::all().iter().filter(|k| k.is_layout()) {
+            let code = single_file(&project_with(*kind, |w| {
+                w.props.tooltip = "tip".into();
+                w.props.disabled_tooltip = "off".into();
+            }));
+            let name = kind.display_name().to_lowercase();
+            assert!(
+                code.contains(&format!("{{ /* {name} contents */ }});")),
+                "{kind:?}\n{code}"
+            );
+            // A layout is not a control: egui would show the tooltip only where no child is.
+            assert!(!code.contains("on_hover_text"), "{kind:?}\n{code}");
+            assert!(!code.contains("on_disabled_hover_text"), "{kind:?}\n{code}");
+            // An absolutely placed layout gets its rect.
+            assert!(
+                code.contains(
+                    "max_rect(egui::Rect::from_min_size(canvas.min + egui::vec2(10.0,20.0)"
+                )
+            );
+            let off = single_file(&project_with(*kind, |w| w.props.enabled = false));
+            assert!(
+                off.contains("ui.add_enabled_ui(false, |ui| {"),
+                "{kind:?}\n{off}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_layout_kind_in_a_flow_is_placed_by_the_flow_and_one_placed_by_rect_gets_a_rect() {
+        use WidgetKind::*;
+        let mut outer = flow_at(1, Vertical, None);
+        outer.pos = pos2(30.0, 40.0);
+        outer.size = egui::vec2(222.0, 111.0);
+        let code = single_file(&project_of(vec![
+            outer,
+            flow_at(2, Horizontal, Some(1)),
+            flow_at(3, Label, Some(2)),
+            flow_at(4, Grid, Some(1)),
+            flow_at(5, Label, Some(4)),
+        ]));
+        // Only the outer Vertical has a rect: at its position and with its size.
+        assert_eq!(code.matches("Rect::from_min_size").count(), 2, "{code}"); // canvas + widget
+        assert!(
+            code.contains(
+                "Rect::from_min_size(canvas.min + egui::vec2(30.0,40.0), egui::vec2(222.0,111.0))"
+            ),
+            "{code}"
+        );
+        assert!(
+            !code.contains("(\"widget\", 2)") && !code.contains("(\"widget\", 4)"),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn a_visible_container_with_flow_stacks_its_children_in_its_body() {
+        use WidgetKind::*;
+        // The container is itself a child in the flow of a Vertical, so that its size is the default
+        // one in a flow; one level deeper than a widget placed by rect.
+        let kids = |kind: WidgetKind| {
+            single_file(&project_of(vec![
+                flow_at(100, Vertical, None),
+                flow_at(1, kind, Some(100)),
+                flow_at(2, Label, Some(1)),
+                flow_at(3, Button, Some(1)),
+            ]))
+        };
+        let contains_block = |code: &str, block: &str| code.contains(&indent(block, 5));
+        let header = kids(CollapsingHeader);
+        assert!(
+            contains_block(
+                &header,
+                "egui::CollapsingHeader::new(\"Section\").id_salt((\"collapsing_header\", 1)).default_open(state.open_1).show(ui, |ui| {\n    ui.label(\"Label\");\n    ui.add(egui::Button::new(\"Button\"));\n});"
+            ),
+            "{header}"
+        );
+        // A group wraps its content in a layout of its own, with the title in it.
+        let group = kids(Group);
+        assert!(
+            contains_block(
+                &group,
+                "egui::Frame::group(ui.style()).show(ui, |ui| {\n    ui.vertical(|ui| {\n        ui.strong(\"Group\"); ui.separator();\n        ui.label(\"Label\");\n        ui.add(egui::Button::new(\"Button\"));\n    });\n});"
+            ),
+            "{group}"
+        );
+        let mut horizontal = flow_at(1, Group, Some(100));
+        horizontal.props.horizontal = true;
+        horizontal.props.text.clear();
+        let group = single_file(&project_of(vec![
+            flow_at(100, Vertical, None),
+            horizontal,
+            flow_at(2, Label, Some(1)),
+        ]));
+        assert!(
+            contains_block(
+                &group,
+                "egui::Frame::group(ui.style()).show(ui, |ui| {\n    ui.horizontal(|ui| {\n        ui.label(\"Label\");\n    });\n});"
+            ),
+            "{group}"
+        );
+        let scroll = kids(ScrollBox);
+        assert!(
+            contains_block(
+                &scroll,
+                "egui::ScrollArea::both().id_salt((\"scroll_box\", 1)).auto_shrink([false,false]).show(ui, |ui| {\n    ui.label(\"Label\");\n    ui.add(egui::Button::new(\"Button\"));\n});"
+            ),
+            "{scroll}"
+        );
+        let window = kids(Window);
+        assert!(
+            window.contains("egui::Window::new(\"Window Title\").open(&mut state.window_1_open).show(ctx, |ui| {"),
+            "{window}"
+        );
+        assert!(
+            !window.contains("default_pos") && !window.contains("default_size"),
+            "{window}"
+        );
+        // None of them reads an origin or places a child by rect: only the Vertical has a rect.
+        for code in [&header, &group, &scroll, &window] {
+            assert!(!code.contains("let origin"), "{code}");
+            assert_eq!(code.matches("scope_builder").count(), 1, "{code}");
+        }
+        // Placed by rect, a flow Group fills its rect, and a flow ScrollBox and Window carry the size.
+        let by_rect = |kind: WidgetKind| {
+            single_file(&project_of(vec![
+                flow_at(1, kind, None),
+                flow_at(2, Label, Some(1)),
+            ]))
+        };
+        assert!(by_rect(Group).contains("ui.set_min_size(egui::vec2(236.0,136.0));"));
+        assert!(by_rect(ScrollBox).contains(".max_width(196.0).max_height(146.0)"));
+        assert!(by_rect(Window).contains(".default_size(egui::vec2(280.0,180.0))"));
+        // Tooltips and a disabled state stay on the container itself.
+        let mut tip = flow_at(1, Group, None);
+        tip.props.tooltip = "tip".into();
+        tip.props.enabled = false;
+        let code = single_file(&project_of(vec![tip, flow_at(2, Label, Some(1))]));
+        assert!(
+            code.contains("ui.set_min_size(egui::vec2(236.0,136.0));"),
+            "{code}"
+        );
+        assert!(
+            code.contains("}).response.on_hover_text(\"tip\");"),
+            "{code}"
+        );
+        assert!(code.contains("ui.add_enabled_ui(false, |ui| {"), "{code}");
+    }
+
+    #[test]
+    fn flow_off_keeps_the_absolute_children_of_every_visible_container() {
+        for kind in [
+            WidgetKind::Group,
+            WidgetKind::CollapsingHeader,
+            WidgetKind::Window,
+            WidgetKind::ScrollBox,
+        ] {
+            let child = |flow: bool| {
+                let mut container = widget_at(1, kind, (100.0, 50.0), None);
+                container.props.flow = flow;
+                single_file(&project_of(vec![
+                    container,
+                    widget_at(2, WidgetKind::Label, (150.0, 150.0), Some(1)),
+                ]))
+            };
+            let absolute = child(false);
+            assert!(
+                absolute.contains("let origin = ui.min_rect().min;"),
+                "{kind:?}\n{absolute}"
+            );
+            assert!(absolute.contains("(\"widget\", 2)"), "{kind:?}\n{absolute}");
+            let flow = child(true);
+            assert!(
+                !flow.contains("let origin") && !flow.contains("(\"widget\", 2)"),
+                "{kind:?}\n{flow}"
+            );
+            assert!(flow.contains("ui.label(\"Label\")"), "{kind:?}\n{flow}");
+        }
+    }
+
+    #[test]
+    fn containers_with_a_flow_and_no_children_keep_their_placeholder_content() {
+        // The kind default is a flow; with no child the output is what it was before flows.
+        for kind in [
+            WidgetKind::Group,
+            WidgetKind::CollapsingHeader,
+            WidgetKind::Window,
+            WidgetKind::ScrollBox,
+        ] {
+            let on = single_file(&project_with(kind, |w| w.props.flow = true));
+            let off = single_file(&project_with(kind, |w| w.props.flow = false));
+            assert_eq!(on, off, "{kind:?}");
+            assert!(!on.contains("let origin"), "{kind:?}\n{on}");
+        }
+    }
+
+    #[test]
+    fn flow_children_emit_a_size_only_when_it_differs_from_the_default() {
+        use WidgetKind::*;
+        let one = |kind: WidgetKind, size: Option<(f32, f32)>| {
+            let mut child = flow_at(2, kind, Some(1));
+            if let Some((width, height)) = size {
+                child.size = egui::vec2(width, height);
+            }
+            let mut widgets = vec![flow_at(1, Vertical, None), child];
+            // A container with no child keeps its placeholder, which has a size of its own.
+            if kind.is_container() {
+                widgets.push(flow_at(3, Label, Some(2)));
+            }
+            single_file(&project_of(widgets))
+        };
+        // (kind, a size that is not the default, what that size adds)
+        let cases: [(WidgetKind, (f32, f32), &str); 12] = [
+            (Button, (200.0, 50.0), ".min_size(egui::vec2(200.0,50.0))"),
+            (
+                ImageTextButton,
+                (200.0, 50.0),
+                ".min_size(egui::vec2(200.0,50.0))",
+            ),
+            (TextEdit, (300.0, 36.0), ".desired_width(300.0)"),
+            (Password, (300.0, 36.0), ".desired_width(300.0)"),
+            (TextArea, (300.0, 120.0), ".desired_width(300.0)"),
+            (
+                Slider,
+                (300.0, 24.0),
+                "ui.add_sized(egui::vec2(300.0,24.0), egui::Slider::new(",
+            ),
+            (
+                AngleSelector,
+                (300.0, 28.0),
+                "ui.add_sized(egui::vec2(300.0,28.0), egui::Slider::new(",
+            ),
+            (
+                ProgressBar,
+                (300.0, 30.0),
+                ".desired_width(300.0).desired_height(30.0)",
+            ),
+            (ComboBox, (100.0, 28.0), ".width(100.0)"),
+            (
+                Image,
+                (64.0, 48.0),
+                ".fit_to_exact_size(egui::vec2(64.0,48.0))",
+            ),
+            (Code, (400.0, 150.0), ".desired_width(400.0)"),
+            (
+                Group,
+                (180.0, 90.0),
+                "ui.set_min_size(egui::vec2(166.0,76.0));",
+            ),
+        ];
+        for (kind, size, expected) in cases {
+            let plain = one(kind, None);
+            let sized = one(kind, Some(size));
+            assert!(sized.contains(expected), "{kind:?}\n{sized}");
+            assert!(!plain.contains(expected), "{kind:?}\n{plain}");
+            for call in [
+                "add_sized",
+                ".min_size(",
+                "desired_width",
+                "desired_height",
+                "fit_to_exact_size",
+                ".width(",
+                "set_min_size",
+            ] {
+                assert!(!plain.contains(call), "{kind:?} {call}\n{plain}");
+            }
+        }
+        // Only the width of a TextEdit counts, not its height.
+        let tall = one(TextEdit, Some((220.0, 90.0)));
+        assert!(!tall.contains("desired_width"), "{tall}");
+        // A Placeholder is its size: always emitted.
+        assert!(one(Placeholder, None).contains("ui.set_min_size(egui::vec2(200.0,100.0));"));
+        // A ScrollBox and a Window carry theirs when it is not the default.
+        let scroll = |size: Option<(f32, f32)>| {
+            let mut container = flow_at(2, ScrollBox, Some(1));
+            if let Some((width, height)) = size {
+                container.size = egui::vec2(width, height);
+            }
+            single_file(&project_of(vec![
+                flow_at(1, Vertical, None),
+                container,
+                flow_at(3, Label, Some(2)),
+            ]))
+        };
+        assert!(scroll(Some((300.0, 100.0))).contains(".max_width(296.0).max_height(96.0)"));
+        assert!(!scroll(None).contains("max_width"));
+        // The same widget placed by rect keeps its size as before.
+        let absolute = single_file(&project_of(vec![widget_at(1, Button, (10.0, 20.0), None)]));
+        assert!(
+            absolute.contains("ui.add_sized(egui::vec2(160.0,32.0), egui::Button::new("),
+            "{absolute}"
+        );
+        let absolute = single_file(&project_of(vec![widget_at(
+            1,
+            ComboBox,
+            (10.0, 20.0),
+            None,
+        )]));
+        assert!(absolute.contains(".width(220.0)"), "{absolute}");
+    }
+
+    #[test]
+    fn a_separator_in_a_flow_follows_the_layout() {
+        use WidgetKind::*;
+        let mut tall = flow_at(2, Separator, Some(1));
+        tall.size = egui::vec2(8.0, 120.0);
+        let code = single_file(&project_of(vec![flow_at(1, Horizontal, None), tall]));
+        assert!(code.contains("ui.separator();"), "{code}");
+        assert!(!code.contains("vertical()"), "{code}");
+        // Placed by rect, the aspect ratio still decides.
+        let mut tall = widget_at(1, Separator, (0.0, 0.0), None);
+        tall.size = egui::vec2(8.0, 120.0);
+        let code = single_file(&project_of(vec![tall]));
+        assert!(
+            code.contains("egui::Separator::default().vertical()"),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn widgets_in_a_flow_keep_their_decorations() {
+        use WidgetKind::*;
+        let mut combo = flow_at(2, ComboBox, Some(1));
+        combo.props.tooltip = "tip".into();
+        let mut off = flow_at(3, Button, Some(1));
+        off.props.enabled = false;
+        off.props.disabled_tooltip = "why".into();
+        let mut window = flow_at(4, Window, Some(1));
+        window.props.tooltip = "w".into();
+        let code = single_file(&project_of(vec![
+            flow_at(1, Vertical, None),
+            combo,
+            off,
+            window,
+        ]));
+        assert!(
+            code.contains("}).response.on_hover_text(\"tip\");"),
+            "{code}"
+        );
+        assert!(
+            code.contains("ui.add_enabled(false, egui::Button::new(\"Button\")).on_disabled_hover_text(\"why\");"),
+            "{code}"
+        );
+        assert!(
+            code.contains("window.response.on_hover_text(\"w\")"),
+            "{code}"
+        );
+        // The state of every kind in a flow is declared.
+        assert!(
+            code.contains("    sel_2: usize,\n") && code.contains("    window_4_open: bool,\n"),
+            "{code}"
+        );
     }
 
     #[test]

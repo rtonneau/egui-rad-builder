@@ -39,7 +39,7 @@ struct GeneratedState {
     open_31: bool,
     sel_32: usize,
     code_34: String,
-    sel_35: usize,
+    sel_40: usize,
 }
 
 impl Default for GeneratedState {
@@ -64,7 +64,7 @@ impl Default for GeneratedState {
             open_31: true,
             sel_32: 0,
             code_34: "fn main() {\n    println!(\"Hello\");\n}".to_owned(),
-            sel_35: 0,
+            sel_40: 0,
         }
     }
 }
@@ -110,6 +110,9 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
                     });
                 });
             });
+            ui.push_id(("widget", 38), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(47.0,20.0), egui::vec2(300.0,36.0))), |ui| { ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { /* right to left contents */ }); });
+            });
             });
     }
     if state.enable_bottom {
@@ -138,6 +141,9 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
             ui.push_id(("widget", 33), |ui| {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(42.0,20.0), egui::vec2(260.0,200.0))), |ui| { let nodes: Vec<GenTreeNode> = vec![GenTreeNode { label: "Animals".to_string(), children: vec![GenTreeNode { label: "Mammals".to_string(), children: vec![GenTreeNode { label: "Dogs".to_string(), children: vec![] }, GenTreeNode { label: "Cats".to_string(), children: vec![] }] }, GenTreeNode { label: "Birds".to_string(), children: vec![] }] }, GenTreeNode { label: "Plants".to_string(), children: vec![GenTreeNode { label: "Trees".to_string(), children: vec![] }, GenTreeNode { label: "Flowers".to_string(), children: vec![] }] }]; let scroll = egui::ScrollArea::vertical().id_salt(("tree_scroll", 33)).auto_shrink([false,false]).show(ui, |ui| { let mut path = Vec::new(); gen_show_tree(ui, &nodes, &mut path); }); ui.interact(scroll.inner_rect, scroll.id.with("tooltip"), egui::Sense::hover()).on_hover_text("Tip 33"); });
             });
+            ui.push_id(("widget", 39), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(48.0,20.0), egui::vec2(300.0,100.0))), |ui| { egui::Grid::new("grid_39").num_columns(2).striped(true).show(ui, |ui| { /* grid contents */ }); });
+            });
             });
     }
     if state.enable_left {
@@ -163,6 +169,16 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
             ui.push_id(("widget", 34), |ui| {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(43.0,20.0), egui::vec2(300.0,150.0))), |ui| { egui::ScrollArea::vertical().id_salt(("code_scroll", 34)).auto_shrink([false,false]).show(ui, |ui| { ui.add(egui::TextEdit::multiline(&mut state.code_34).code_editor().desired_width(300.0).desired_rows(8)); }); });
             });
+            ui.push_id(("widget", 40), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(49.0,20.0), egui::vec2(180.0,28.0))), |ui| {
+                    let items = vec!["First".to_string(), "Second".to_string(), "Third".to_string()];
+                    ui.push_id(("menu_button", 40), |ui| {
+                        ui.menu_button("Menu", |ui| {
+                            for (i, it) in items.iter().enumerate() { if ui.button(it).clicked() { state.sel_40 = i; ui.close_kind(egui::UiKind::Menu); } }
+                        });
+                    });
+                });
+            });
             });
     }
     if state.enable_right {
@@ -186,14 +202,7 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(38.0,20.0), egui::vec2(300.0,32.0))), |ui| { ui.horizontal(|ui| { ui.selectable_value(&mut state.tab_29, 0, "Tab 1").on_hover_text("Tip 29"); ui.selectable_value(&mut state.tab_29, 1, "Tab 2").on_hover_text("Tip 29"); ui.selectable_value(&mut state.tab_29, 2, "Tab 3").on_hover_text("Tip 29"); }); });
             });
             ui.push_id(("widget", 35), |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(44.0,20.0), egui::vec2(180.0,28.0))), |ui| {
-                    let items = vec!["First".to_string(), "Second".to_string(), "Third".to_string()];
-                    ui.push_id(("menu_button", 35), |ui| {
-                        ui.menu_button("Menu", |ui| {
-                            for (i, it) in items.iter().enumerate() { if ui.button(it).clicked() { state.sel_35 = i; ui.close_kind(egui::UiKind::Menu); } }
-                        });
-                    });
-                });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(44.0,20.0), egui::vec2(300.0,36.0))), |ui| { ui.horizontal(|ui| { /* horizontal contents */ }); });
             });
             });
     }
@@ -215,6 +224,9 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
         ui.push_id(("widget", 30), |ui| {
             egui::Window::new("Window Title").default_pos(canvas.min + egui::vec2(39.0,20.0)).default_size(egui::vec2(280.0,180.0)).open(&mut state.window_30_open).show(ctx, |ui| { /* window contents */ });
         });
+        ui.push_id(("widget", 36), |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(canvas.min + egui::vec2(45.0,20.0), egui::vec2(200.0,120.0))), |ui| { ui.vertical(|ui| { /* vertical contents */ }); });
+        });
         ui.push_id(("widget", 1), |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(canvas.min + egui::vec2(10.0,20.0), egui::vec2(140.0,24.0))), |ui| { ui.label(egui::RichText::new("Label").color(egui::Color32::from_rgba_unmultiplied(200, 30, 30, 255)).italics()).on_hover_text("Tip 1"); });
         });
@@ -232,6 +244,9 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
         });
         ui.push_id(("widget", 31), |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(canvas.min + egui::vec2(40.0,20.0), egui::vec2(260.0,80.0))), |ui| { egui::CollapsingHeader::new(egui::RichText::new("Section").italics()).id_salt(("collapsing_header", 31)).default_open(state.open_31).show(ui, |ui| { ui.label("… place your inner content here …"); }); });
+        });
+        ui.push_id(("widget", 37), |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(canvas.min + egui::vec2(46.0,20.0), egui::vec2(300.0,72.0))), |ui| { ui.add_enabled_ui(false, |ui| { ui.horizontal_wrapped(|ui| { /* horizontal wrapped contents */ }); }); });
         });
     });
 }

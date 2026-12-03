@@ -115,6 +115,86 @@ fn grognon_projects_are_migrated_from_version_1() {
     }
 }
 
+/// A version 1 file has no `flow` and no children: its containers get the kind default, and
+/// since they hold nothing the generated code is the placeholder it always was.
+#[test]
+fn version_1_containers_keep_their_generated_code() {
+    use egui_rad_builder::app::CodeGenFormat;
+    use egui_rad_builder::codegen::{CodegenOptions, generate};
+    let containers = [
+        "Group",
+        "CollapsingHeader",
+        "Window",
+        "ScrollBox",
+        "Columns",
+    ];
+    let v1 = |flow: Option<bool>| {
+        let widgets: Vec<Value> = containers
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let mut props = json!({ "text": "Text" });
+                if let Some(flow) = flow {
+                    props["flow"] = json!(flow);
+                }
+                json!({ "id": i + 1, "kind": kind(name), "pos": { "x": 10.0, "y": 20.0 * i as f64 },
+                        "size": { "x": 200.0, "y": 100.0 }, "area": "Free", "props": props })
+            })
+            .collect();
+        Project::from_json(&project_json(Value::Array(widgets))).unwrap()
+    };
+    let loaded = v1(None);
+    for w in &loaded.widgets {
+        // New props are filled from the kind defaults: a flow for the visible containers only.
+        assert_eq!(w.props.flow, w.kind.has_flow_prop(), "{:?}", w.kind);
+        assert!(!w.props.striped, "{:?}", w.kind);
+        assert_eq!(w.parent, None);
+    }
+    let code = |project: &Project, format| {
+        generate(
+            project,
+            &CodegenOptions {
+                format,
+                comments: true,
+            },
+        )
+    };
+    for format in [CodeGenFormat::SingleFile, CodeGenFormat::UiOnly] {
+        // Whatever `flow` is, a container without children generates the same placeholder.
+        assert_eq!(
+            code(&loaded, format),
+            code(&v1(Some(false)), format),
+            "{format:?}"
+        );
+        assert_eq!(
+            code(&loaded, format),
+            code(&v1(Some(true)), format),
+            "{format:?}"
+        );
+        let text = code(&loaded, format);
+        for placeholder in [
+            "/* group contents */",
+            "place your inner content here",
+            "/* window contents */",
+            "ui.label(\"Text\")",
+        ] {
+            assert!(text.contains(placeholder), "{format:?}: {placeholder}");
+        }
+        assert!(!text.contains("let origin"), "{format:?}");
+    }
+    // The grognon projects hold no children: every container of theirs is such a placeholder.
+    for (name, _) in GROGNON {
+        let project = Project::load(fixture(name)).unwrap();
+        for w in project.widgets.iter().filter(|w| w.kind.is_container()) {
+            assert!(project.children(w.id).is_empty(), "{name} widget {}", w.id);
+        }
+        assert!(
+            !code(&project, CodeGenFormat::SingleFile).contains("let origin"),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn a_sparse_widget_gets_the_kind_defaults() {
     let p = Project::from_json(&project_json(json!([{ "kind": kind("Button") }]))).unwrap();
@@ -326,10 +406,12 @@ fn saving_writes_every_field_and_the_version() {
         "strong",
         "italics",
         "text_size",
+        "flow",
+        "striped",
     ] {
         assert!(keys.contains(&key), "{key}");
     }
-    assert_eq!(props.len(), 30);
+    assert_eq!(props.len(), 32);
 }
 
 #[test]

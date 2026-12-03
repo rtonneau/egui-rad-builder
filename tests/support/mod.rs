@@ -363,6 +363,228 @@ pub fn nested_project() -> Project {
     });
     put(p, 51, WidgetKind::Label, (20.0, 40.0), Some(50), |_| {});
 
+    // Every container here places its children by x/y; the kind default is a flow.
+    for widget in &mut project.widgets {
+        widget.props.flow = false;
+    }
+    project.panel_left_enabled = true;
+    project
+}
+
+/// Flow layouts: every Layout kind (alone, nested in each other and in the visible containers), a
+/// flow CollapsingHeader, Window, Group and ScrollBox, a Grid with striping and an incomplete last
+/// row, a Grid without striping, children with a size that is not the default of their kind, a
+/// Vertical that holds one widget of every other kind (some disabled, some with a tooltip), a
+/// container with `flow` off inside a flow, and Layout kinds placed absolutely (one disabled, one
+/// in a dock panel).
+///
+/// The `pos` of a child in a flow is not used by the generator: the fixture gives them nonsense.
+pub fn flow_project() -> Project {
+    let mut project = Project::default();
+    let p = &mut project;
+    let size = |w: &mut Widget, width: f32, height: f32| w.size = egui::vec2(width, height);
+    let nowhere = (999.0, 999.0);
+
+    // The design preview: a CollapsingHeader in flow, a Horizontal (Label + DragValue with a unit),
+    // a Separator and a striped Grid.
+    put(
+        p,
+        1,
+        WidgetKind::CollapsingHeader,
+        (20.0, 20.0),
+        None,
+        |w| {
+            w.props.text = "Position".to_owned();
+            w.props.tooltip = "The position".to_owned();
+        },
+    );
+    put(p, 2, WidgetKind::Horizontal, nowhere, Some(1), |_| {});
+    put(p, 3, WidgetKind::Label, nowhere, Some(2), |w| {
+        w.props.text = "X".to_owned();
+    });
+    put(p, 4, WidgetKind::DragValue, nowhere, Some(2), |w| {
+        w.props.text.clear();
+        w.props.suffix = " mm".to_owned();
+        w.props.tooltip = "Millimetres".to_owned();
+    });
+    put(p, 5, WidgetKind::Separator, nowhere, Some(2), |_| {});
+    put(p, 6, WidgetKind::Button, nowhere, Some(2), |_| {});
+    put(p, 7, WidgetKind::Separator, nowhere, Some(1), |_| {});
+    // Five children in two columns: the last row is incomplete.
+    put(p, 8, WidgetKind::Grid, nowhere, Some(1), |w| {
+        w.props.columns = 2;
+        w.props.striped = true;
+    });
+    put(p, 9, WidgetKind::Label, nowhere, Some(8), |_| {});
+    put(p, 10, WidgetKind::TextEdit, nowhere, Some(8), |_| {});
+    put(p, 11, WidgetKind::Label, nowhere, Some(8), |_| {});
+    put(p, 12, WidgetKind::Slider, nowhere, Some(8), |_| {});
+    put(p, 13, WidgetKind::Checkbox, nowhere, Some(8), |_| {});
+    // Without stripes, with a whole number of rows, and a Grid in a Grid cell.
+    put(p, 14, WidgetKind::Grid, nowhere, Some(1), |w| {
+        w.props.columns = 3;
+        w.props.striped = false;
+    });
+    for id in 15..=20 {
+        put(p, id, WidgetKind::Label, nowhere, Some(14), |_| {});
+    }
+    put(p, 21, WidgetKind::Grid, nowhere, Some(14), |w| {
+        w.props.columns = 1;
+    });
+    put(p, 22, WidgetKind::Button, nowhere, Some(21), |_| {});
+
+    // A Grid whose cells are a RadioGroup (one cell, however many radio buttons), a Window (no
+    // cell) and Labels: the rows are two cells wide.
+    put(p, 23, WidgetKind::Grid, nowhere, Some(1), |w| {
+        w.props.columns = 2
+    });
+    put(p, 24, WidgetKind::RadioGroup, nowhere, Some(23), |_| {});
+    put(p, 25, WidgetKind::Label, nowhere, Some(23), |_| {});
+    put(p, 26, WidgetKind::Window, nowhere, Some(23), |w| {
+        w.props.text = "In a grid".to_owned();
+    });
+    put(p, 27, WidgetKind::Label, nowhere, Some(23), |_| {});
+    put(p, 28, WidgetKind::Label, nowhere, Some(23), |_| {});
+    put(p, 29, WidgetKind::Window, nowhere, Some(23), |w| {
+        w.props.text = "Last in a grid".to_owned();
+    });
+
+    // The other Layout kinds, nested in each other.
+    put(p, 30, WidgetKind::Vertical, (320.0, 20.0), None, |_| {});
+    put(
+        p,
+        31,
+        WidgetKind::HorizontalWrapped,
+        nowhere,
+        Some(30),
+        |_| {},
+    );
+    for id in 32..=34 {
+        put(p, id, WidgetKind::Button, nowhere, Some(31), |_| {});
+    }
+    put(p, 35, WidgetKind::RightToLeft, nowhere, Some(30), |_| {});
+    put(p, 36, WidgetKind::Button, nowhere, Some(35), |_| {});
+    put(p, 37, WidgetKind::Label, nowhere, Some(35), |_| {});
+    put(p, 38, WidgetKind::Horizontal, nowhere, Some(30), |_| {});
+    put(p, 39, WidgetKind::Vertical, nowhere, Some(38), |_| {});
+    put(p, 40, WidgetKind::Label, nowhere, Some(39), |_| {});
+    put(p, 41, WidgetKind::Label, nowhere, Some(39), |_| {});
+    put(p, 42, WidgetKind::RightToLeft, nowhere, Some(38), |_| {});
+    put(p, 43, WidgetKind::Checkbox, nowhere, Some(42), |_| {});
+
+    // A flow Group (vertical, titled, with a tooltip) and a horizontal one that is larger than
+    // its default; a flow Window; a flow ScrollBox of a size of its own, and one of the default.
+    put(p, 50, WidgetKind::Group, (320.0, 300.0), None, |w| {
+        w.props.tooltip = "A group".to_owned();
+    });
+    put(p, 51, WidgetKind::Label, nowhere, Some(50), |_| {});
+    put(p, 52, WidgetKind::Button, nowhere, Some(50), |_| {});
+    put(p, 53, WidgetKind::Group, nowhere, Some(50), |w| {
+        w.props.horizontal = true;
+        w.props.text.clear();
+        size(w, 300.0, 60.0);
+    });
+    put(p, 54, WidgetKind::Label, nowhere, Some(53), |_| {});
+    put(p, 55, WidgetKind::Label, nowhere, Some(53), |_| {});
+    put(p, 56, WidgetKind::Window, (20.0, 400.0), None, |w| {
+        w.props.text = "Tools".to_owned();
+        w.props.tooltip = "A window".to_owned();
+        size(w, 320.0, 240.0);
+    });
+    put(p, 57, WidgetKind::Label, nowhere, Some(56), |_| {});
+    put(p, 58, WidgetKind::ScrollBox, nowhere, Some(56), |w| {
+        w.props.tooltip = "Scrolls".to_owned();
+        size(w, 240.0, 90.0);
+    });
+    put(p, 59, WidgetKind::Label, nowhere, Some(58), |_| {});
+    put(p, 60, WidgetKind::Button, nowhere, Some(58), |_| {});
+    put(p, 61, WidgetKind::ScrollBox, nowhere, Some(56), |_| {});
+    put(p, 62, WidgetKind::Label, nowhere, Some(61), |_| {});
+    // A window with the default size, in a flow of its own.
+    put(p, 63, WidgetKind::Window, nowhere, Some(30), |w| {
+        w.props.text = "Plain window".to_owned();
+    });
+    put(p, 64, WidgetKind::Label, nowhere, Some(63), |_| {});
+
+    // Children with a size of their own, in a flow: each has a size setting that the generator
+    // emits only because it is not the default of the kind.
+    put(p, 70, WidgetKind::Vertical, (700.0, 20.0), None, |_| {});
+    let sized = [
+        (WidgetKind::Button, (240.0, 50.0)),
+        (WidgetKind::ImageTextButton, (260.0, 50.0)),
+        (WidgetKind::TextEdit, (300.0, 36.0)),
+        (WidgetKind::Password, (180.0, 36.0)),
+        (WidgetKind::TextArea, (360.0, 120.0)),
+        (WidgetKind::Slider, (300.0, 24.0)),
+        (WidgetKind::AngleSelector, (150.0, 28.0)),
+        (WidgetKind::ProgressBar, (300.0, 30.0)),
+        (WidgetKind::ComboBox, (120.0, 28.0)),
+        (WidgetKind::Image, (64.0, 48.0)),
+        (WidgetKind::Placeholder, (120.0, 40.0)),
+        (WidgetKind::Code, (400.0, 150.0)),
+        (WidgetKind::Group, (180.0, 90.0)),
+    ];
+    for (i, (kind, (width, height))) in sized.into_iter().enumerate() {
+        put(p, 71 + i as u64, kind, nowhere, Some(70), |w| {
+            size(w, width, height)
+        });
+    }
+    // A Tree and a Code editor are scroll areas that take the height that is left, unless they
+    // have a size of their own.
+    put(p, 84, WidgetKind::Tree, nowhere, Some(70), |w| {
+        size(w, 200.0, 80.0)
+    });
+    put(p, 85, WidgetKind::Tree, nowhere, Some(70), |_| {});
+    // The one that is not a flow: its children keep their x/y inside the container.
+    put(p, 90, WidgetKind::Group, nowhere, Some(70), |w| {
+        w.props.flow = false;
+        w.pos = egui::pos2(700.0, 500.0);
+        size(w, 200.0, 90.0);
+    });
+    put(p, 91, WidgetKind::Label, (715.0, 530.0), Some(90), |_| {});
+
+    // One widget of every kind that is not a container, in a flow: the plain, the disabled one
+    // with a tooltip and a disabled tooltip, and the ones that own a state.
+    put(p, 100, WidgetKind::Vertical, (1000.0, 20.0), None, |_| {});
+    let mut id = 101;
+    for kind in WidgetKind::all().iter().filter(|k| !k.is_container()) {
+        for variant in 0..3 {
+            put(p, id, *kind, nowhere, Some(100), |w| {
+                if variant >= 1 {
+                    w.props.tooltip = format!("Tooltip of widget {id}");
+                }
+                if variant == 2 {
+                    w.props.enabled = false;
+                    w.props.disabled_tooltip = format!("Disabled tooltip of widget {id}");
+                }
+            });
+            id += 1;
+        }
+    }
+
+    // Layout kinds placed absolutely get a rect; one is disabled, one has no children.
+    put(p, 400, WidgetKind::Horizontal, (20.0, 700.0), None, |w| {
+        size(w, 300.0, 40.0);
+    });
+    put(p, 401, WidgetKind::Button, nowhere, Some(400), |_| {});
+    put(p, 402, WidgetKind::Label, nowhere, Some(400), |_| {});
+    put(p, 403, WidgetKind::Grid, (340.0, 700.0), None, |w| {
+        w.props.enabled = false;
+        w.props.tooltip = "Not applied to a layout".to_owned();
+        size(w, 300.0, 80.0);
+    });
+    put(p, 404, WidgetKind::Label, nowhere, Some(403), |_| {});
+    put(p, 405, WidgetKind::Vertical, (700.0, 700.0), None, |_| {});
+    // A flow container in a dock panel, and a Layout kind in a panel that has no children.
+    put(p, 410, WidgetKind::Horizontal, (10.0, 10.0), None, |w| {
+        w.area = DockArea::Left;
+    });
+    put(p, 411, WidgetKind::Label, nowhere, Some(410), |_| {});
+    put(p, 412, WidgetKind::Button, nowhere, Some(410), |_| {});
+    put(p, 413, WidgetKind::RightToLeft, (10.0, 60.0), None, |w| {
+        w.area = DockArea::Left;
+    });
+
     project.panel_left_enabled = true;
     project
 }

@@ -505,14 +505,91 @@ pub fn spawn_widget(
     id
 }
 
+/// A widget placed by the flow of its container, which the layout operations cannot move or size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlowChild {
+    /// The widget.
+    pub widget: WidgetId,
+    /// The container whose flow places it.
+    pub container: WidgetId,
+    /// The kind of the container.
+    pub container_kind: WidgetKind,
+}
+
+impl fmt::Display for FlowChild {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "widget {} is a child of {} {}, which places its children in a flow, in list order, \
+             so its position and size come from the layout and not from x/y or size",
+            self.widget,
+            self.container_kind.display_name(),
+            self.container
+        )?;
+        if self.container_kind.is_layout() {
+            Ok(())
+        } else {
+            write!(
+                f,
+                " (set its `flow` prop to false to place children by x/y)"
+            )
+        }
+    }
+}
+
+/// The widgets of `ids` (each once, in `ids` order; unknown ids skipped) that are children of a
+/// container that places its children in a flow (see
+/// [`Widget::places_children_in_flow`]). Align, distribute and match size refuse them: their x/y
+/// and size do not decide where they are drawn.
+pub fn flow_children(project: &Project, ids: &[WidgetId]) -> Vec<FlowChild> {
+    let parents = project.parent_indices();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for id in ids {
+        let Some(i) = project.widgets.iter().position(|w| w.id == *id) else {
+            continue;
+        };
+        if !seen.insert(*id) {
+            continue;
+        }
+        let Some(parent) = parents[i].map(|p| &project.widgets[p]) else {
+            continue;
+        };
+        if parent.places_children_in_flow() {
+            out.push(FlowChild {
+                widget: *id,
+                container: parent.id,
+                container_kind: parent.kind,
+            });
+        }
+    }
+    out
+}
+
+/// The refusal of a layout operation (`operation` is what it does, for example "align") when some
+/// of `ids` are children of a flow container: a message that names the first one, or `None` when
+/// the operation may go ahead.
+pub fn flow_child_refusal(project: &Project, ids: &[WidgetId], operation: &str) -> Option<String> {
+    let found = flow_children(project, ids);
+    let first = found.first()?;
+    let more = match found.len() {
+        1 => String::new(),
+        n => format!(" ({} more in the selection)", n - 1),
+    };
+    Some(format!(
+        "cannot {operation}: {first}{more}; nothing was changed"
+    ))
+}
+
 /// Aligns the widgets with the given ids. A container takes everything nested in it along (a
 /// widget nested in an aligned container but not listed itself moves with its nearest listed
 /// ancestor).
 ///
-/// Needs at least two existing widgets; returns `false` and changes nothing otherwise.
+/// Needs at least two existing widgets, none of them a child of a flow container (see
+/// [`flow_children`]); returns `false` and changes nothing otherwise.
 pub fn align_widgets(project: &mut Project, ids: &[WidgetId], how: Align) -> bool {
     let idx = resolve(project, ids);
-    if idx.len() < 2 {
+    if idx.len() < 2 || !flow_children(project, ids).is_empty() {
         return false;
     }
     let before = positions(project, &idx);
@@ -582,10 +659,11 @@ pub fn align_widgets(project: &mut Project, ids: &[WidgetId], how: Align) -> boo
 /// Spreads the widgets with the given ids evenly between the outermost two. A container takes
 /// everything nested in it along, as in [`align_widgets`].
 ///
-/// Needs at least three existing widgets; returns `false` and changes nothing otherwise.
+/// Needs at least three existing widgets, none of them a child of a flow container (see
+/// [`flow_children`]); returns `false` and changes nothing otherwise.
 pub fn distribute_widgets(project: &mut Project, ids: &[WidgetId], axis: Axis) -> bool {
     let idx = resolve(project, ids);
-    if idx.len() < 3 {
+    if idx.len() < 3 || !flow_children(project, ids).is_empty() {
         return false;
     }
     let before = positions(project, &idx);
@@ -619,10 +697,11 @@ pub fn distribute_widgets(project: &mut Project, ids: &[WidgetId], axis: Axis) -
 
 /// Gives all widgets with the given ids the width or height of the first one.
 ///
-/// Needs at least two existing widgets; returns `false` and changes nothing otherwise.
+/// Needs at least two existing widgets, none of them a child of a flow container (see
+/// [`flow_children`]); returns `false` and changes nothing otherwise.
 pub fn match_widget_size(project: &mut Project, ids: &[WidgetId], what: MatchSize) -> bool {
     let idx = resolve(project, ids);
-    if idx.len() < 2 {
+    if idx.len() < 2 || !flow_children(project, ids).is_empty() {
         return false;
     }
     let ws = &mut project.widgets;
@@ -1205,8 +1284,11 @@ mod tests {
         assert!(Editor::from_json("{").is_err());
     }
 
-    /// A widget of `kind` at `pos`, 40 by 20, nested in `parent`, in the Free area.
+    /// A widget of `kind` at `pos`, 40 by 20, nested in `parent`, in the Free area. A container
+    /// places its children absolutely (`flow` off).
     fn node(id: u64, kind: WidgetKind, pos: (f32, f32), parent: Option<u64>) -> Widget {
+        let mut props = kind.default_props();
+        props.flow = false;
         Widget {
             id: WidgetId::new(id),
             kind,
@@ -1214,7 +1296,7 @@ mod tests {
             size: vec2(40.0, 20.0),
             z: id as i32,
             area: DockArea::Free,
-            props: kind.default_props(),
+            props,
             parent: parent.map(WidgetId::new),
         }
     }
@@ -1470,6 +1552,95 @@ mod tests {
         assert_eq!(pos_at(&p, 6).y, 250.0);
         assert_eq!(pos_at(&p, 7).y, before_label.y + 100.0);
         assert_eq!(pos_at(&p, 2).y, 110.0);
+    }
+
+    /// A Horizontal 1 > [2 Button, 3 Button, 4 Button]; a Group 5 with `flow` on > [6 Button,
+    /// 7 Button]; a Group 8 with `flow` off > [9 Button, 10 Button]; 11 Button.
+    fn flow_project() -> Project {
+        let mut flow_group = node(5, WidgetKind::Group, (300.0, 100.0), None);
+        flow_group.props.flow = true;
+        Project {
+            widgets: vec![
+                node(1, WidgetKind::Horizontal, (10.0, 10.0), None),
+                node(2, WidgetKind::Button, (12.0, 12.0), Some(1)),
+                node(3, WidgetKind::Button, (80.0, 40.0), Some(1)),
+                node(4, WidgetKind::Button, (150.0, 70.0), Some(1)),
+                flow_group,
+                node(6, WidgetKind::Button, (310.0, 110.0), Some(5)),
+                node(7, WidgetKind::Button, (380.0, 140.0), Some(5)),
+                node(8, WidgetKind::Group, (500.0, 100.0), None),
+                node(9, WidgetKind::Button, (510.0, 110.0), Some(8)),
+                node(10, WidgetKind::Button, (580.0, 150.0), Some(8)),
+                node(11, WidgetKind::Button, (50.0, 300.0), None),
+            ],
+            ..Project::default()
+        }
+    }
+
+    #[test]
+    fn layout_operations_refuse_children_of_a_flow_container() {
+        let p = flow_project();
+        // The children of a Layout kind and of a Group with `flow` on are flow children; the
+        // children of a Group with `flow` off, the containers and the loose Button are not.
+        let flow = |list: &[u64]| -> Vec<u64> {
+            flow_children(&p, &ids(list))
+                .iter()
+                .map(|c| c.widget.get())
+                .collect()
+        };
+        assert_eq!(
+            flow(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
+            vec![2, 3, 4, 6, 7]
+        );
+        assert_eq!(flow(&[9, 10, 11, 99]), Vec::<u64>::new());
+        // Each once, in the order of the ids.
+        assert_eq!(flow(&[7, 2, 7]), vec![7, 2]);
+        let first = flow_children(&p, &ids(&[2]))[0];
+        assert_eq!(first.container, WidgetId::new(1));
+        assert_eq!(first.container_kind, WidgetKind::Horizontal);
+
+        let before = p.clone();
+        let mut q = p.clone();
+        assert!(!align_widgets(&mut q, &ids(&[2, 3]), Align::Left));
+        assert!(!align_widgets(&mut q, &ids(&[2, 11]), Align::Top));
+        assert!(!distribute_widgets(
+            &mut q,
+            &ids(&[2, 3, 4]),
+            Axis::Horizontal
+        ));
+        assert!(!match_widget_size(&mut q, &ids(&[6, 7]), MatchSize::Width));
+        assert_eq!(q, before);
+        // Children with absolute placement, containers and loose widgets still work.
+        assert!(align_widgets(&mut q, &ids(&[9, 10]), Align::Left));
+        assert_eq!(pos_at(&q, 10).x, 510.0);
+        assert!(align_widgets(&mut q, &ids(&[1, 5, 11]), Align::Left));
+        assert!(match_widget_size(&mut q, &ids(&[5, 8]), MatchSize::Width));
+
+        // Turning `flow` off makes the children of the Group movable again.
+        let mut q = p.clone();
+        q.widget_mut(WidgetId::new(5)).unwrap().props.flow = false;
+        assert!(align_widgets(&mut q, &ids(&[6, 7]), Align::Left));
+    }
+
+    #[test]
+    fn the_refusal_names_the_widget_the_container_and_how_to_go_on() {
+        let p = flow_project();
+        let say = |list: &[u64], operation: &str| flow_child_refusal(&p, &ids(list), operation);
+        let message = say(&[2, 3, 11], "align").expect("refused");
+        assert!(
+            message.starts_with("cannot align: widget 2 is a child of Horizontal 1"),
+            "{message}"
+        );
+        assert!(message.contains("flow"), "{message}");
+        assert!(message.contains("(1 more in the selection)"), "{message}");
+        assert!(message.ends_with("nothing was changed"), "{message}");
+        // A visible container can be switched to absolute placement; a Layout kind cannot.
+        assert!(!message.contains("`flow` prop"), "{message}");
+        let message = say(&[6], "distribute").expect("refused");
+        assert!(message.contains("child of Group 5"), "{message}");
+        assert!(message.contains("`flow` prop to false"), "{message}");
+        assert!(!message.contains("more in the selection"), "{message}");
+        assert_eq!(say(&[9, 10, 11], "align"), None);
     }
 
     #[test]

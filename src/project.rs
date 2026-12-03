@@ -245,7 +245,10 @@ impl Project {
     /// widget field except `kind` may be omitted: id, pos, size, z, area and props are filled
     /// from the kind's defaults, and a partial `props` object is merged over the kind's default
     /// props. A widget with a `parent` and no `area` takes the area of its parent (or of the
-    /// nearest ancestor that gives one). Nothing is written back to any file.
+    /// nearest ancestor that gives one). The props added after version 1 (`flow`, `striped`, ...)
+    /// are filled from the kind defaults like any other missing prop, so a version 1 container,
+    /// which has no children, gets `flow` true and generates the code it always did. Nothing is
+    /// written back to any file.
     pub fn from_value(mut value: Value) -> Result<Self, ProjectError> {
         let Some(root) = value.as_object_mut() else {
             // Not an object: let serde report the type mismatch.

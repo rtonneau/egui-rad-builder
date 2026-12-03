@@ -105,6 +105,8 @@ pub enum WidgetCategory {
     Display,
     /// Layout, grouping, and window-like controls.
     Containers,
+    /// Invisible containers that place their children in a flow (rows, columns, grids).
+    Layout,
     /// Specialized controls with more complex behavior or generated code.
     Advanced,
 }
@@ -118,6 +120,7 @@ impl WidgetCategory {
             WidgetCategory::Input,
             WidgetCategory::Display,
             WidgetCategory::Containers,
+            WidgetCategory::Layout,
             WidgetCategory::Advanced,
         ]
     }
@@ -129,6 +132,7 @@ impl WidgetCategory {
             WidgetCategory::Input => "Input",
             WidgetCategory::Display => "Display",
             WidgetCategory::Containers => "Containers",
+            WidgetCategory::Layout => "Layout",
             WidgetCategory::Advanced => "Advanced",
         }
     }
@@ -165,6 +169,13 @@ pub struct Widget {
 }
 
 impl Widget {
+    /// Whether this widget places its children in a flow, in list order, by egui's layout (the
+    /// x/y of a child then mean nothing): a Layout kind always does, and Group, CollapsingHeader,
+    /// Window and ScrollBox do while `flow` is set.
+    pub fn places_children_in_flow(&self) -> bool {
+        self.kind.is_layout() || (self.kind.has_flow_prop() && self.props.flow)
+    }
+
     /// Design-time content origin of this widget as a container: the offset from the top-left
     /// corner of its rect to the origin of its content, in canvas units (see
     /// [`WidgetKind::content_inset`], which this refines). The generated code and the designer
@@ -264,6 +275,16 @@ pub enum WidgetKind {
     Columns,
     /// Floating window with a title bar.
     Window,
+    /// Invisible container that places its children in a row, left to right.
+    Horizontal,
+    /// Invisible container that places its children in a column, top to bottom.
+    Vertical,
+    /// Invisible container that places its children in a row that wraps onto the next line.
+    HorizontalWrapped,
+    /// Invisible container that places its children in a row, right to left.
+    RightToLeft,
+    /// Invisible container that places its children in a grid with a fixed column count.
+    Grid,
 }
 
 /// Content origin of a [`WidgetKind::Group`] frame: the inner margin (6) and the stroke (1) of
@@ -290,13 +311,34 @@ impl WidgetKind {
     /// Whether widgets of this kind are containers: they can hold other widgets as children (see
     /// [`Widget::parent`]).
     pub const fn is_container(&self) -> bool {
+        self.is_layout()
+            || matches!(
+                self,
+                WidgetKind::Group
+                    | WidgetKind::CollapsingHeader
+                    | WidgetKind::Window
+                    | WidgetKind::ScrollBox
+            )
+    }
+
+    /// Whether this kind is a Layout kind: an invisible container whose only job is to place its
+    /// children in a flow (Horizontal, Vertical, HorizontalWrapped, RightToLeft, Grid). It always
+    /// places them in order, so it has no `flow` prop.
+    pub const fn is_layout(&self) -> bool {
         matches!(
             self,
-            WidgetKind::Group
-                | WidgetKind::CollapsingHeader
-                | WidgetKind::Window
-                | WidgetKind::ScrollBox
+            WidgetKind::Horizontal
+                | WidgetKind::Vertical
+                | WidgetKind::HorizontalWrapped
+                | WidgetKind::RightToLeft
+                | WidgetKind::Grid
         )
+    }
+
+    /// Whether this kind is a visible container with a `flow` prop: Group, CollapsingHeader,
+    /// Window and ScrollBox.
+    pub const fn has_flow_prop(&self) -> bool {
+        self.is_container() && !self.is_layout()
     }
 
     /// Design-time content origin of a container: the offset, in canvas units, from the top-left
@@ -365,6 +407,13 @@ impl WidgetKind {
             | WidgetKind::Window
             | WidgetKind::CollapsingHeader => WidgetCategory::Containers,
 
+            // Layout: invisible containers that place their children in a flow
+            WidgetKind::Horizontal
+            | WidgetKind::Vertical
+            | WidgetKind::HorizontalWrapped
+            | WidgetKind::RightToLeft
+            | WidgetKind::Grid => WidgetCategory::Layout,
+
             // Advanced: complex or specialized widgets
             WidgetKind::MenuButton | WidgetKind::Tree | WidgetKind::Code => {
                 WidgetCategory::Advanced
@@ -410,6 +459,11 @@ impl WidgetKind {
             WidgetKind::TabBar => "Tab Bar",
             WidgetKind::Columns => "Columns",
             WidgetKind::Window => "Window",
+            WidgetKind::Horizontal => "Horizontal",
+            WidgetKind::Vertical => "Vertical",
+            WidgetKind::HorizontalWrapped => "Horizontal Wrapped",
+            WidgetKind::RightToLeft => "Right To Left",
+            WidgetKind::Grid => "Grid",
         }
     }
 
@@ -461,7 +515,7 @@ impl WidgetKind {
                 "Separator line: horizontal, or vertical when the widget is taller than wide."
             }
             WidgetKind::CollapsingHeader => {
-                "Collapsible section header. Uses the text style props text_color, text_size, weak, strong and italics."
+                "Collapsible section header. Uses the text style props text_color, text_size, weak, strong and italics. With `flow` true its children are placed in order below the header, otherwise at their own x/y."
             }
             WidgetKind::DatePicker => "Date picker button.",
             WidgetKind::AngleSelector => {
@@ -482,12 +536,31 @@ impl WidgetKind {
             WidgetKind::Image => "Image placeholder with a URI.",
             WidgetKind::Placeholder => "Colored rectangle for layout mockups.",
             WidgetKind::Group => {
-                "Bordered container with a title. Uses (on the title) the text style props text_color, text_size, weak, strong and italics."
+                "Bordered container with a title. Uses (on the title) the text style props text_color, text_size, weak, strong and italics. With `flow` true its children are placed in order by the group's layout (`horizontal` lays them out in a row), otherwise at their own x/y."
             }
-            WidgetKind::ScrollBox => "Scrollable content area.",
+            WidgetKind::ScrollBox => {
+                "Scrollable content area. With `flow` true its children are placed in order by the scroll area's layout, otherwise at their own x/y."
+            }
             WidgetKind::TabBar => "Tab selection bar.",
             WidgetKind::Columns => "Multi-column layout container.",
-            WidgetKind::Window => "Floating window with a title bar.",
+            WidgetKind::Window => {
+                "Floating window with a title bar. With `flow` true its children are placed in order by the window's layout, otherwise at their own x/y."
+            }
+            WidgetKind::Horizontal => {
+                "Invisible layout: its children (in list order) are placed left to right, `ui.horizontal`. Placed by x/y and size only when it is not itself in a flow. Has no tooltip of its own: put tooltips on the children."
+            }
+            WidgetKind::Vertical => {
+                "Invisible layout: its children (in list order) are placed top to bottom, `ui.vertical`. Placed by x/y and size only when it is not itself in a flow. Has no tooltip of its own: put tooltips on the children."
+            }
+            WidgetKind::HorizontalWrapped => {
+                "Invisible layout: its children (in list order) are placed left to right and wrap onto the next line, `ui.horizontal_wrapped`. Placed by x/y and size only when it is not itself in a flow. Has no tooltip of its own: put tooltips on the children."
+            }
+            WidgetKind::RightToLeft => {
+                "Invisible layout: its children (in list order) are placed right to left, `Layout::right_to_left`. Placed by x/y and size only when it is not itself in a flow. Has no tooltip of its own: put tooltips on the children."
+            }
+            WidgetKind::Grid => {
+                "Invisible layout: its children (in list order) fill a grid row by row with `columns` columns, `egui::Grid`; `striped` shades every other row. Placed by x/y and size only when it is not itself in a flow. Has no tooltip of its own: put tooltips on the children."
+            }
         }
     }
 
@@ -539,6 +612,11 @@ impl WidgetKind {
             WidgetKind::MenuButton,
             WidgetKind::Tree,
             WidgetKind::Code,
+            WidgetKind::Horizontal,
+            WidgetKind::Vertical,
+            WidgetKind::HorizontalWrapped,
+            WidgetKind::RightToLeft,
+            WidgetKind::Grid,
         ]
     }
 
@@ -581,6 +659,11 @@ impl WidgetKind {
             WidgetKind::TabBar => vec2(300.0, 32.0),
             WidgetKind::Columns => vec2(300.0, 120.0),
             WidgetKind::Window => vec2(280.0, 180.0),
+            WidgetKind::Horizontal => vec2(300.0, 36.0),
+            WidgetKind::Vertical => vec2(200.0, 120.0),
+            WidgetKind::HorizontalWrapped => vec2(300.0, 72.0),
+            WidgetKind::RightToLeft => vec2(300.0, 36.0),
+            WidgetKind::Grid => vec2(300.0, 100.0),
         }
     }
 
@@ -670,6 +753,7 @@ impl WidgetKind {
             WidgetKind::CollapsingHeader => WidgetProps {
                 text: "Section".into(),
                 checked: true, // default open
+                flow: true,
                 ..Default::default()
             },
             WidgetKind::DatePicker => WidgetProps {
@@ -757,10 +841,12 @@ impl WidgetKind {
             },
             WidgetKind::Group => WidgetProps {
                 text: "Group".into(),
+                flow: true,
                 ..Default::default()
             },
             WidgetKind::ScrollBox => WidgetProps {
                 text: "Scroll content here...".into(),
+                flow: true,
                 ..Default::default()
             },
             WidgetKind::TabBar => WidgetProps {
@@ -775,6 +861,20 @@ impl WidgetKind {
             },
             WidgetKind::Window => WidgetProps {
                 text: "Window Title".into(),
+                flow: true,
+                ..Default::default()
+            },
+            WidgetKind::Horizontal
+            | WidgetKind::Vertical
+            | WidgetKind::HorizontalWrapped
+            | WidgetKind::RightToLeft => WidgetProps {
+                text: self.display_name().into(),
+                ..Default::default()
+            },
+            WidgetKind::Grid => WidgetProps {
+                text: "Grid".into(),
+                columns: 2,
+                striped: true,
                 ..Default::default()
             },
         }
@@ -816,7 +916,7 @@ pub struct WidgetProps {
     pub horizontal: bool,
     /// Whether the widget is enabled.
     pub enabled: bool,
-    /// Column count (columns widget).
+    /// Column count (columns widget, grid).
     pub columns: usize,
     /// Placeholder shown while a text input is empty.
     pub hint: String,
@@ -844,6 +944,11 @@ pub struct WidgetProps {
     pub italics: bool,
     /// Text size in points; `None` keeps the style's size.
     pub text_size: Option<f32>,
+    /// Place the children in order by the container's layout instead of at their own x/y (group,
+    /// collapsing header, window, scroll box; a layout kind always does).
+    pub flow: bool,
+    /// Shade every other row (grid).
+    pub striped: bool,
 }
 
 impl WidgetProps {
@@ -944,6 +1049,8 @@ impl Default for WidgetProps {
             strong: false,
             italics: false,
             text_size: None,
+            flow: false,
+            striped: false,
         }
     }
 }
@@ -1116,18 +1223,88 @@ mod tests {
     }
 
     #[test]
+    fn layout_kinds_are_invisible_containers_that_always_flow() {
+        let layouts = [
+            WidgetKind::Horizontal,
+            WidgetKind::Vertical,
+            WidgetKind::HorizontalWrapped,
+            WidgetKind::RightToLeft,
+            WidgetKind::Grid,
+        ];
+        for kind in WidgetKind::all() {
+            assert_eq!(kind.is_layout(), layouts.contains(kind), "{kind:?}");
+            assert_eq!(
+                kind.category() == WidgetCategory::Layout,
+                kind.is_layout(),
+                "{kind:?}"
+            );
+            // A visible container has the `flow` prop; a layout kind needs none.
+            assert_eq!(
+                kind.has_flow_prop(),
+                kind.is_container() && !kind.is_layout(),
+                "{kind:?}"
+            );
+            let widget = Widget {
+                id: WidgetId::new(1),
+                kind: *kind,
+                pos: pos2(0.0, 0.0),
+                size: kind.default_size(),
+                z: 1,
+                area: DockArea::Free,
+                props: kind.default_props(),
+                parent: None,
+            };
+            // A new visible container flows, a leaf has no children to place.
+            assert_eq!(
+                widget.places_children_in_flow(),
+                kind.is_container(),
+                "{kind:?}"
+            );
+            assert_eq!(widget.props.flow, kind.has_flow_prop(), "{kind:?}");
+            assert!(kind.default_size().x > 0.0 && kind.default_size().y > 0.0);
+        }
+        // `flow` off makes a visible container place its children by x/y; a layout kind ignores it.
+        let mut group = WidgetKind::Group.default_props();
+        group.flow = false;
+        let group = Widget {
+            id: WidgetId::new(1),
+            kind: WidgetKind::Group,
+            pos: pos2(0.0, 0.0),
+            size: WidgetKind::Group.default_size(),
+            z: 1,
+            area: DockArea::Free,
+            props: group,
+            parent: None,
+        };
+        assert!(!group.places_children_in_flow());
+        let mut row = group.clone();
+        row.kind = WidgetKind::Horizontal;
+        assert!(row.places_children_in_flow());
+        // The grid has its own props: columns and striping.
+        let grid = WidgetKind::Grid.default_props();
+        assert_eq!(grid.columns, 2);
+        assert!(grid.striped);
+        assert!(!WidgetKind::Horizontal.default_props().striped);
+    }
+
+    #[test]
     fn container_kinds_are_the_ones_that_hold_children() {
         let containers: Vec<WidgetKind> = WidgetKind::all()
             .iter()
             .copied()
             .filter(WidgetKind::is_container)
             .collect();
-        assert_eq!(containers.len(), 4, "{containers:?}");
+        assert_eq!(containers.len(), 9, "{containers:?}");
         for kind in [
             WidgetKind::Group,
             WidgetKind::CollapsingHeader,
             WidgetKind::Window,
             WidgetKind::ScrollBox,
+            WidgetKind::Horizontal,
+            WidgetKind::Vertical,
+            WidgetKind::HorizontalWrapped,
+            WidgetKind::RightToLeft,
+            WidgetKind::Grid,
         ] {
             assert!(kind.is_container(), "{kind:?}");
         }
@@ -1342,11 +1519,12 @@ mod tests {
     fn test_widget_category_all() {
         // All categories should be present
         let categories = WidgetCategory::all();
-        assert_eq!(categories.len(), 5);
+        assert_eq!(categories.len(), 6);
         assert!(categories.contains(&WidgetCategory::Basic));
         assert!(categories.contains(&WidgetCategory::Input));
         assert!(categories.contains(&WidgetCategory::Display));
         assert!(categories.contains(&WidgetCategory::Containers));
+        assert!(categories.contains(&WidgetCategory::Layout));
         assert!(categories.contains(&WidgetCategory::Advanced));
     }
 
@@ -1359,7 +1537,14 @@ mod tests {
 
         assert_eq!(
             labels,
-            vec!["Basic", "Input", "Display", "Containers", "Advanced"]
+            vec![
+                "Basic",
+                "Input",
+                "Display",
+                "Containers",
+                "Layout",
+                "Advanced"
+            ]
         );
     }
 

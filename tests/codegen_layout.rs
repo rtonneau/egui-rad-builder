@@ -41,6 +41,8 @@ fn widget(
 ) -> Widget {
     let mut props = kind.default_props();
     props.text = text.to_owned();
+    // The probes place the children of a container by their canvas positions, not in a flow.
+    props.flow = false;
     Widget {
         id: WidgetId::new(id),
         kind,
@@ -207,6 +209,156 @@ fn probes() -> Vec<Probe> {
     probes
 }
 
+/// Flow layouts: every Layout kind and the visible containers with `flow` on, each placed by rect
+/// on the canvas and holding labels with text of their own. Where egui puts the labels is checked
+/// by `check_flow`; the positions of the children in the project mean nothing.
+fn flow_project() -> Project {
+    use WidgetKind::*;
+    let mut canvas = Area::new(DockArea::Free);
+    let nowhere = (999.0, 999.0);
+    let small = (100.0, 24.0);
+    let labels = |canvas: &mut Area, parent: u64, texts: &[&str]| {
+        for text in texts {
+            canvas.add(Label, text, nowhere, small, Some(parent));
+        }
+    };
+    let row = canvas.add(Horizontal, "row", (50.0, 100.0), (400.0, 40.0), None);
+    labels(&mut canvas, row, &["H1", "H2", "H3"]);
+    let column = canvas.add(Vertical, "column", (50.0, 200.0), (200.0, 100.0), None);
+    labels(&mut canvas, column, &["V1", "V2", "V3"]);
+    let reversed = canvas.add(RightToLeft, "reversed", (50.0, 320.0), (400.0, 40.0), None);
+    labels(&mut canvas, reversed, &["R1", "R2"]);
+    let grid = canvas.add(Grid, "grid", (50.0, 400.0), (300.0, 150.0), None);
+    canvas.get(grid).props.columns = 2;
+    labels(&mut canvas, grid, &["G1", "G2", "G3", "G4", "G5"]);
+    let wrapped = canvas.add(
+        HorizontalWrapped,
+        "wrapped",
+        (50.0, 600.0),
+        (130.0, 150.0),
+        None,
+    );
+    // Buttons: a label breaks its own text where it does not fit, a button moves to the next line.
+    for text in ["WWWWWWWWWW", "XXXXXXXXXX", "YYYYYYYYYY"] {
+        canvas.add(Button, text, nowhere, small, Some(wrapped));
+    }
+    let header = canvas.add(
+        CollapsingHeader,
+        "Hdr",
+        (500.0, 100.0),
+        (250.0, 100.0),
+        None,
+    );
+    canvas.get(header).props.flow = true;
+    labels(&mut canvas, header, &["C1", "C2"]);
+    let group = canvas.add(Group, "Grp", (500.0, 300.0), (200.0, 100.0), None);
+    canvas.get(group).props.flow = true;
+    labels(&mut canvas, group, &["P1", "P2"]);
+    let scroll = canvas.add(ScrollBox, "Scr", (500.0, 450.0), (200.0, 100.0), None);
+    canvas.get(scroll).props.flow = true;
+    labels(&mut canvas, scroll, &["S1", "S2"]);
+    // Layouts in layouts: a row of two columns.
+    let outer = canvas.add(Horizontal, "outer", (500.0, 600.0), (300.0, 100.0), None);
+    let left = canvas.add(Vertical, "left", nowhere, small, Some(outer));
+    labels(&mut canvas, left, &["L1", "L2"]);
+    let right = canvas.add(Vertical, "right", nowhere, small, Some(outer));
+    labels(&mut canvas, right, &["M1", "M2"]);
+    // A radio group is one cell of a grid, however many radio buttons it has; a Window is none.
+    let cells = canvas.add(Grid, "cells", (50.0, 800.0), (400.0, 200.0), None);
+    canvas.get(cells).props.columns = 2;
+    let radio = canvas.add(RadioGroup, "radio", nowhere, small, Some(cells));
+    canvas.get(radio).props.items = vec!["RA".to_owned(), "RB".to_owned(), "RC".to_owned()];
+    labels(&mut canvas, cells, &["RL1", "RL2", "RL3"]);
+    canvas.add(Window, "Win", nowhere, small, Some(cells));
+    Project {
+        widgets: canvas.widgets,
+        canvas_size: egui::vec2(900.0, 1100.0),
+        ..Project::default()
+    }
+}
+
+/// Checks where `generated_ui` of [`flow_project`] painted its labels: the order and the direction
+/// of each layout, and the cells of the grid. `at` gives where a text was painted.
+fn check_flow(at: &dyn Fn(&str) -> (f32, f32)) {
+    let origin = at("ORG");
+    let same_y = |a: &str, b: &str| {
+        assert!(
+            (at(a).1 - at(b).1).abs() < 1.0,
+            "{a} and {b} are not on one line"
+        );
+    };
+    let same_x = |a: &str, b: &str| {
+        assert!(
+            (at(a).0 - at(b).0).abs() < 1.0,
+            "{a} and {b} are not in one column"
+        );
+    };
+    let right_of = |a: &str, b: &str| assert!(at(a).0 > at(b).0 + 1.0, "{a} is not right of {b}");
+    let below = |a: &str, b: &str| assert!(at(a).1 > at(b).1 + 1.0, "{a} is not below {b}");
+
+    // Horizontal: left to right, on one line, starting at the rect of the layout.
+    right_of("H2", "H1");
+    right_of("H3", "H2");
+    same_y("H1", "H2");
+    same_y("H2", "H3");
+    assert!(
+        (at("H1").0 - (origin.0 + 50.0)).abs() < 1.0,
+        "{:?}",
+        at("H1")
+    );
+    assert!(at("H1").1 >= origin.1 + 100.0 - 1.0 && at("H1").1 < origin.1 + 140.0);
+    // Vertical: top to bottom, in one column.
+    below("V2", "V1");
+    below("V3", "V2");
+    same_x("V1", "V3");
+    assert!(
+        (at("V1").0 - (origin.0 + 50.0)).abs() < 1.0
+            && (at("V1").1 - (origin.1 + 200.0)).abs() < 1.0
+    );
+    // RightToLeft: the first child is the rightmost.
+    right_of("R1", "R2");
+    same_y("R1", "R2");
+    // Grid with two columns: row by row, the last row short.
+    right_of("G2", "G1");
+    same_y("G1", "G2");
+    below("G3", "G1");
+    same_x("G3", "G1");
+    same_x("G4", "G2");
+    same_y("G3", "G4");
+    below("G5", "G3");
+    same_x("G5", "G1");
+    // A wrapped row starts a new line when the next button does not fit.
+    below("XXXXXXXXXX", "WWWWWWWWWW");
+    below("YYYYYYYYYY", "XXXXXXXXXX");
+    // The body of the CollapsingHeader and the content of the Group and ScrollBox stack.
+    for (a, b) in [("C1", "C2"), ("P1", "P2"), ("S1", "S2")] {
+        below(b, a);
+        same_x(a, b);
+    }
+    assert!(
+        at("C1").0 > origin.0 + 500.0 + 10.0,
+        "the body of a header is indented: {:?}",
+        at("C1")
+    );
+    below("P1", "Grp");
+    // The radio group fills the first cell, as a column; the label follows in the second cell of
+    // the row, and the next row starts below the radio buttons.
+    below("RB", "RA");
+    below("RC", "RB");
+    same_x("RA", "RC");
+    right_of("RL1", "RA");
+    below("RL2", "RC");
+    right_of("RL3", "RL2");
+    same_y("RL2", "RL3");
+    // Two columns side by side, each stacked.
+    right_of("M1", "L1");
+    same_y("L1", "M1");
+    below("L2", "L1");
+    below("M2", "M1");
+    same_x("L1", "L2");
+    same_x("M1", "M2");
+}
+
 /// What a runner prints for a probe or a control: `name|text|x|y` per painted text.
 type Painted = HashMap<(String, String), (f32, f32)>;
 
@@ -361,6 +513,9 @@ fn generated_code_lays_out_where_the_designer_drew_it() {
         assert_eq!(probe.project.parent_problems(), vec![], "{}", probe.name);
         modules.push((probe.name.to_owned(), ui_only(&probe.project)));
     }
+    let flow = flow_project();
+    assert_eq!(flow.parent_problems(), vec![]);
+    modules.push(("flow".to_owned(), ui_only(&flow)));
     modules.push(("control_horizontal".to_owned(), CONTROL.to_owned()));
     let painted = run(&modules);
 
@@ -392,6 +547,13 @@ fn generated_code_lays_out_where_the_designer_drew_it() {
     }
     // The probes are not vacuous: 3 + 5 + 5 + 4 + 2 labels.
     assert_eq!(checked, 19);
+
+    // The flow layouts: egui places the labels, in the order of the widget list.
+    check_flow(&|text: &str| {
+        *painted
+            .get(&("flow".to_owned(), text.to_owned()))
+            .unwrap_or_else(|| panic!("flow: no text {text:?} was painted"))
+    });
 
     // The control shows what a scope inside a horizontal layout does, so that this test can
     // see the flaw if it comes back: the label is centred in its 40 high rect.
