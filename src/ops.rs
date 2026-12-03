@@ -386,6 +386,102 @@ pub fn set_area(project: &mut Project, id: WidgetId, area: DockArea) -> bool {
     changed
 }
 
+/// Where [`drop_widget`] puts a dropped widget when the drop has to place it: the dock area and
+/// the position of its top-left corner, relative to the content origin of that area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropPlacement {
+    /// The dock area of the drop location; a drop into a container uses the area of the container.
+    pub area: DockArea,
+    /// Where the corner of the widget goes when the drop places it from the pointer, in the
+    /// coordinates its new parent (or the area) gives to `pos`.
+    pub pos: Pos2,
+    /// What is added to the position of a widget placed by x/y that keeps its place on the screen
+    /// but changes the coordinates of its `pos`: the frame of its new parent less that of its old
+    /// one (a container that a flow places draws its children at its own place, not at its `pos`).
+    /// Zero for a widget that stays in its container.
+    pub shift: Vec2,
+    /// The room of the dock area (its size from the content origin): a placed widget stays inside.
+    pub bounds: Vec2,
+}
+
+/// `pos` moved to keep a widget of `size` inside `bounds`, none left of or above the origin.
+pub fn clamp_pos(pos: Pos2, size: Vec2, bounds: Vec2) -> Pos2 {
+    Pos2::new(
+        pos.x.clamp(0.0, (bounds.x - size.x).max(0.0)),
+        pos.y.clamp(0.0, (bounds.y - size.y).max(0.0)),
+    )
+}
+
+/// Whether two dock areas are the same surface: a panel is its own, and the central canvas holds
+/// both Center and Free.
+fn same_surface(a: DockArea, b: DockArea) -> bool {
+    let canvas = |area: DockArea| matches!(area, DockArea::Center | DockArea::Free);
+    a == b || (canvas(a) && canvas(b))
+}
+
+/// Drops the widget `id` (a GUI drag): nests it in `container` at the position `slot` among its
+/// children (see [`set_parent`]; `None` is the last one), or, with `container` `None`, takes it
+/// out of its container and into the dock area of `placement`.
+///
+/// A widget keeps its position (a widget placed by x/y has the one the drag gave it, moved by
+/// `placement.shift` when the coordinates of its new parent differ), except that the position of
+/// `placement` is used (the widget and everything nested in it move there) when the old place
+/// meant nothing, because the widget was a child in a flow, or when the drop moves it to another
+/// dock panel. A widget that is moved stays inside `placement.bounds`. A drop into a flow
+/// container places nothing by x/y, so it never moves the widget. Dropping onto the container that
+/// already holds the widget, placed by x/y, or a root onto the canvas, changes neither the parent nor the
+/// order of the list; in a flow container the widget goes to `slot`.
+///
+/// Returns whether the project changed (an unchanged drop is no undo step). Fails, changing
+/// nothing, as [`set_parent`] does.
+pub fn drop_widget(
+    project: &mut Project,
+    id: WidgetId,
+    container: Option<WidgetId>,
+    slot: Option<usize>,
+    placement: DropPlacement,
+) -> Result<bool, ParentError> {
+    let widget = project.widget(id).ok_or(ParentError::UnknownWidget(id))?;
+    let old_area = widget.area;
+    let parent = project.parent_of(id);
+    let was_in_flow = parent.is_some_and(Widget::places_children_in_flow);
+    let current = parent.map(|p| p.id);
+    let stays_in_container = match container {
+        Some(c) => {
+            current == Some(c)
+                && project
+                    .widget(c)
+                    .is_some_and(|p| !p.places_children_in_flow())
+        }
+        None => current.is_none(),
+    };
+    let before = project.clone();
+    if !stays_in_container {
+        set_parent(project, id, container, slot)?;
+    }
+    if container.is_none() && !same_surface(old_area, placement.area) {
+        set_area(project, id, placement.area);
+    }
+    let new_area = project.widget(id).map_or(old_area, |w| w.area);
+    let into_flow = container
+        .and_then(|c| project.widget(c))
+        .is_some_and(Widget::places_children_in_flow);
+    if !into_flow && let Some(w) = project.widget(id) {
+        let target = if was_in_flow || !same_surface(old_area, new_area) {
+            Some(placement.pos)
+        } else if placement.shift != Vec2::ZERO {
+            Some(w.pos + placement.shift)
+        } else {
+            None
+        };
+        if let Some(target) = target {
+            let at = clamp_pos(target, w.size, placement.bounds);
+            move_widget_to(project, id, at);
+        }
+    }
+    Ok(*project != before)
+}
+
 /// `ids` (unknown ones skipped) and every widget nested in them.
 fn with_descendants(project: &Project, ids: &[WidgetId]) -> HashSet<WidgetId> {
     let mut set = HashSet::new();
@@ -474,34 +570,76 @@ pub fn duplicate_widgets(
 /// Appends a copy of the widget `root` and of its descendants; returns the id of the copy of
 /// `root`.
 fn copy_subtree(project: &mut Project, next_id: &mut u64, root: WidgetId) -> WidgetId {
-    // Root first, then the descendants with the children of each container in list order, which
-    // is the order of the copies in the list.
-    let mut members = vec![root];
-    members.extend(project.descendants(root));
+    insert_subtree(project, next_id, &subtree_widgets(project, root))
+}
+
+/// Clones of the widget `id` and of every widget nested in it: the widget first, then its
+/// descendants with the children of each container in list order. Empty when the widget does not
+/// exist. This is what a clipboard keeps of a copied container, see [`paste_widgets`].
+pub fn subtree_widgets(project: &Project, id: WidgetId) -> Vec<Widget> {
+    let Some(root) = project.widget(id) else {
+        return Vec::new();
+    };
+    let mut members = vec![root.clone()];
+    members.extend(
+        project
+            .descendants(id)
+            .into_iter()
+            .filter_map(|descendant| project.widget(descendant).cloned()),
+    );
+    members
+}
+
+/// Appends copies of `members`, a widget followed by its descendants (see [`subtree_widgets`]),
+/// with fresh ids; returns the id of the copy of the first one. The copies of the descendants are
+/// nested in the copies; the first one keeps its `parent` as it is.
+fn insert_subtree(project: &mut Project, next_id: &mut u64, members: &[Widget]) -> WidgetId {
+    let root = members[0].id;
     // Ids are given out in paint order, so the copies keep the z order of the originals (a copy's
     // z is its id).
-    let z_of = |id: &WidgetId| project.widget(*id).map_or(0, |w| w.z);
-    let mut by_z = members[1..].to_vec();
-    by_z.sort_by_key(z_of);
+    let mut by_z: Vec<&Widget> = members[1..].iter().collect();
+    by_z.sort_by_key(|w| w.z);
     let mut new_ids = HashMap::new();
-    for old in std::iter::once(root).chain(by_z) {
+    for old in std::iter::once(root).chain(by_z.into_iter().map(|w| w.id)) {
         new_ids.insert(old, WidgetId::new(*next_id));
         *next_id += 1;
     }
-    for old in members {
-        let Some(mut copy) = project.widget(old).cloned() else {
-            continue;
-        };
-        copy.id = new_ids[&old];
+    for original in members {
+        let mut copy = original.clone();
+        copy.id = new_ids[&original.id];
         copy.z = copy.id.as_z();
         copy.pos.x += DUPLICATE_OFFSET;
         copy.pos.y += DUPLICATE_OFFSET;
-        if old != root {
+        if original.id != root {
             copy.parent = copy.parent.map(|p| new_ids.get(&p).copied().unwrap_or(p));
         }
         project.widgets.push(copy);
     }
     new_ids[&root]
+}
+
+/// Pastes what a clipboard kept of a widget and of everything nested in it (see
+/// [`subtree_widgets`]; the first widget is the one copied): fresh ids, all offset by
+/// [`DUPLICATE_OFFSET`], the copies of the descendants nested in the copy of the first. The copy of
+/// the first one stays in the container of the original while that exists, is a container and lies
+/// in the same dock area; otherwise it is a root. Returns the id of the copy, `None` for an empty
+/// list.
+pub fn paste_widgets(
+    project: &mut Project,
+    next_id: &mut u64,
+    widgets: &[Widget],
+) -> Option<WidgetId> {
+    let first = widgets.first()?;
+    let new_id = insert_subtree(project, next_id, widgets);
+    let parent = first.parent.filter(|p| {
+        project
+            .widget(*p)
+            .is_some_and(|parent| parent.kind.is_container() && parent.area == first.area)
+    });
+    if let Some(copy) = project.widget_mut(new_id) {
+        copy.parent = parent;
+    }
+    Some(new_id)
 }
 
 /// Appends a new widget of `kind` with its default size and properties.
@@ -2050,5 +2188,315 @@ mod tests {
         assert!(e.undo());
         assert_eq!(*e.project(), original);
         assert!(!e.can_undo());
+    }
+
+    fn free_at(x: f32, y: f32) -> DropPlacement {
+        DropPlacement {
+            area: DockArea::Free,
+            pos: pos2(x, y),
+            shift: vec2(0.0, 0.0),
+            bounds: vec2(10_000.0, 10_000.0),
+        }
+    }
+
+    fn children_of(p: &Project, id: u64) -> Vec<u64> {
+        p.children(WidgetId::new(id))
+            .iter()
+            .map(|w| w.id.get())
+            .collect()
+    }
+
+    #[test]
+    fn a_drop_onto_a_container_placed_by_xy_nests_the_widget_where_it_lies() {
+        let mut p = nested();
+        let label = pos_at(&p, 8);
+        // The Label 8 is a root; the Group 6 places its children by x/y.
+        let changed = drop_widget(
+            &mut p,
+            WidgetId::new(8),
+            Some(WidgetId::new(6)),
+            None,
+            free_at(0.0, 0.0),
+        );
+        assert_eq!(changed, Ok(true));
+        assert_eq!(parent_of(&p, 8), Some(6));
+        assert_eq!(pos_at(&p, 8), label, "the dropped position is kept");
+        assert_eq!(children_of(&p, 6), vec![7, 8]);
+        assert!(p.parent_problems().is_empty());
+
+        // Dropped again on the container that holds it: nothing changes, not even the list.
+        let before = p.clone();
+        assert_eq!(
+            drop_widget(
+                &mut p,
+                WidgetId::new(7),
+                Some(WidgetId::new(6)),
+                None,
+                free_at(0.0, 0.0)
+            ),
+            Ok(false)
+        );
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn a_drop_outside_every_container_un_nests_and_takes_the_area_of_the_drop() {
+        let mut p = nested();
+        let label = pos_at(&p, 7);
+        // Same area: the parent is cleared, the position is the one the drag gave.
+        assert_eq!(
+            drop_widget(&mut p, WidgetId::new(7), None, None, free_at(1.0, 2.0)),
+            Ok(true)
+        );
+        assert_eq!(parent_of(&p, 7), None);
+        assert_eq!(pos_at(&p, 7), label);
+
+        // A root dropped on the canvas where it already is: nothing.
+        let before = p.clone();
+        assert_eq!(
+            drop_widget(&mut p, WidgetId::new(8), None, None, free_at(1.0, 2.0)),
+            Ok(false)
+        );
+        assert_eq!(p, before);
+
+        // Center and Free are one surface, the central canvas: no move between them.
+        let mut p = nested();
+        p.widgets[7].area = DockArea::Center;
+        let before = p.clone();
+        assert_eq!(
+            drop_widget(&mut p, WidgetId::new(8), None, None, free_at(9.0, 9.0)),
+            Ok(false)
+        );
+        assert_eq!(p, before);
+
+        // Another area: the widget and its descendants move there, the corner at the drop.
+        let mut p = nested();
+        let placement = DropPlacement {
+            area: DockArea::Top,
+            ..free_at(10.0, 20.0)
+        };
+        assert_eq!(
+            drop_widget(&mut p, WidgetId::new(1), None, None, placement),
+            Ok(true)
+        );
+        for id in [1, 2, 3, 4, 5] {
+            assert_eq!(
+                p.widget(WidgetId::new(id)).unwrap().area,
+                DockArea::Top,
+                "{id}"
+            );
+        }
+        assert_eq!(p.widget(WidgetId::new(8)).unwrap().area, DockArea::Free);
+        assert_eq!(pos_at(&p, 1), pos2(10.0, 20.0));
+        assert_eq!(pos_at(&p, 2), pos2(20.0, 30.0), "children follow");
+        assert!(p.parent_problems().is_empty());
+    }
+
+    #[test]
+    fn a_flow_child_dropped_leaves_the_flow_and_is_placed_from_the_drop() {
+        let mut p = flow_project();
+        // Out of the Horizontal onto the canvas.
+        assert_eq!(
+            drop_widget(&mut p, WidgetId::new(2), None, None, free_at(40.0, 200.0)),
+            Ok(true)
+        );
+        assert_eq!(parent_of(&p, 2), None);
+        assert_eq!(pos_at(&p, 2), pos2(40.0, 200.0));
+
+        // Out of a flow into a container placed by x/y.
+        let mut p = flow_project();
+        assert_eq!(
+            drop_widget(
+                &mut p,
+                WidgetId::new(3),
+                Some(WidgetId::new(8)),
+                None,
+                free_at(540.0, 130.0)
+            ),
+            Ok(true)
+        );
+        assert_eq!(parent_of(&p, 3), Some(8));
+        assert_eq!(pos_at(&p, 3), pos2(540.0, 130.0));
+    }
+
+    #[test]
+    fn a_drop_into_a_flow_container_goes_to_the_slot_and_a_reorder_in_place_changes_nothing() {
+        let mut p = flow_project();
+        // Reorder inside the Horizontal: the Button 4 first.
+        assert_eq!(
+            drop_widget(
+                &mut p,
+                WidgetId::new(4),
+                Some(WidgetId::new(1)),
+                Some(0),
+                free_at(0.0, 0.0)
+            ),
+            Ok(true)
+        );
+        assert_eq!(children_of(&p, 1), vec![4, 2, 3]);
+        assert_eq!(
+            pos_at(&p, 4),
+            pos2(150.0, 70.0),
+            "a flow child is not moved"
+        );
+        // The slot it already has: no change.
+        let before = p.clone();
+        assert_eq!(
+            drop_widget(
+                &mut p,
+                WidgetId::new(4),
+                Some(WidgetId::new(1)),
+                Some(0),
+                free_at(0.0, 0.0)
+            ),
+            Ok(false)
+        );
+        assert_eq!(p, before);
+
+        // From another container: the root Button 11 between 2 and 3, a child of 5 at the end.
+        let mut p = flow_project();
+        drop_widget(
+            &mut p,
+            WidgetId::new(11),
+            Some(WidgetId::new(1)),
+            Some(1),
+            free_at(0.0, 0.0),
+        )
+        .unwrap();
+        assert_eq!(children_of(&p, 1), vec![2, 11, 3, 4]);
+        drop_widget(
+            &mut p,
+            WidgetId::new(6),
+            Some(WidgetId::new(1)),
+            None,
+            free_at(0.0, 0.0),
+        )
+        .unwrap();
+        assert_eq!(children_of(&p, 1), vec![2, 11, 3, 4, 6]);
+        assert_eq!(children_of(&p, 5), vec![7]);
+    }
+
+    #[test]
+    fn a_refused_drop_changes_nothing() {
+        let mut p = nested();
+        let before = p.clone();
+        // The Group 1 into its own Window 3, a Label as a container, a widget that is not there.
+        for (id, container) in [(1, 3), (8, 7), (99, 6), (8, 99)] {
+            let result = drop_widget(
+                &mut p,
+                WidgetId::new(id),
+                Some(WidgetId::new(container)),
+                None,
+                free_at(0.0, 0.0),
+            );
+            assert!(result.is_err(), "{id} into {container}");
+            assert_eq!(p, before);
+        }
+    }
+
+    #[test]
+    fn a_subtree_is_pasted_whole_with_fresh_ids() {
+        let mut p = nested();
+        let group = subtree_widgets(&p, WidgetId::new(1));
+        let listed: Vec<u64> = group.iter().map(|w| w.id.get()).collect();
+        assert_eq!(listed, vec![1, 2, 3, 4, 5]);
+        assert!(subtree_widgets(&p, WidgetId::new(99)).is_empty());
+
+        // The original is gone by then (cut and paste): the copy is a root with its children.
+        delete_widgets(&mut p, &ids(&[1]));
+        let mut next = 20;
+        let copy = paste_widgets(&mut p, &mut next, &group).unwrap();
+        assert_eq!(copy, WidgetId::new(20));
+        assert_eq!(p.widgets.len(), 3 + 5);
+        assert_eq!(p.descendants(copy).len(), 4);
+        assert_eq!(pos_at(&p, 20), pos2(120.0, 120.0));
+        assert_eq!(pos_at(&p, 21), pos2(130.0, 130.0));
+        assert!(p.parent_problems().is_empty());
+        assert_eq!(next, 25);
+        assert!(paste_widgets(&mut p, &mut next, &[]).is_none());
+
+        // A copied child whose container still exists goes back into it.
+        let mut p = nested();
+        let child = subtree_widgets(&p, WidgetId::new(3));
+        let mut next = 20;
+        let copy = paste_widgets(&mut p, &mut next, &child).unwrap();
+        assert_eq!(p.widget(copy).unwrap().parent, Some(WidgetId::new(1)));
+        assert_eq!(p.descendants(copy).len(), 1);
+        assert!(p.parent_problems().is_empty());
+    }
+
+    #[test]
+    fn a_widget_that_changes_frame_keeps_its_place_on_the_screen_and_a_placed_one_stays_inside() {
+        // The Label 8 is dragged into the Group 6, whose children are drawn 100 points further
+        // left than their positions say: its position gains the shift, once, with a child.
+        let mut p = nested();
+        let placement = DropPlacement {
+            shift: vec2(-100.0, 30.0),
+            ..free_at(0.0, 0.0)
+        };
+        assert_eq!(
+            drop_widget(
+                &mut p,
+                WidgetId::new(8),
+                Some(WidgetId::new(6)),
+                None,
+                placement
+            ),
+            Ok(true)
+        );
+        assert_eq!(pos_at(&p, 8), pos2(400.0, 80.0));
+        // A widget that stays in its container has no shift to apply, and one that goes into a
+        // flow is not moved at all.
+        let before = p.clone();
+        assert_eq!(
+            drop_widget(
+                &mut p,
+                WidgetId::new(8),
+                Some(WidgetId::new(6)),
+                None,
+                free_at(0.0, 0.0)
+            ),
+            Ok(false)
+        );
+        assert_eq!(p, before);
+        let mut q = flow_project();
+        let label = pos_at(&q, 11);
+        drop_widget(
+            &mut q,
+            WidgetId::new(11),
+            Some(WidgetId::new(1)),
+            None,
+            placement,
+        )
+        .unwrap();
+        assert_eq!(pos_at(&q, 11), label);
+
+        // A placed widget (and what it holds) is kept in the room of the area, in both ways.
+        let mut p = flow_project();
+        let small = DropPlacement {
+            bounds: vec2(200.0, 100.0),
+            ..free_at(500.0, -20.0)
+        };
+        drop_widget(&mut p, WidgetId::new(2), None, None, small).unwrap();
+        assert_eq!(pos_at(&p, 2), pos2(160.0, 0.0), "the Button is 40 x 20");
+        let mut p = nested();
+        let shifted = DropPlacement {
+            shift: vec2(1000.0, 1000.0),
+            bounds: vec2(700.0, 600.0),
+            ..free_at(0.0, 0.0)
+        };
+        drop_widget(
+            &mut p,
+            WidgetId::new(8),
+            Some(WidgetId::new(6)),
+            None,
+            shifted,
+        )
+        .unwrap();
+        assert_eq!(pos_at(&p, 8), pos2(660.0, 580.0));
+        assert_eq!(
+            clamp_pos(pos2(-5.0, 9.0), vec2(30.0, 30.0), vec2(20.0, 100.0)),
+            pos2(0.0, 9.0)
+        );
     }
 }

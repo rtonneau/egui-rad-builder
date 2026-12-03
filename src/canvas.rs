@@ -28,9 +28,16 @@
 //! registers no selection strips).
 //!
 //! In edit mode every widget has a selection outline, and the four edge strips around its rect
-//! select it. A widget placed absolutely is also dragged by the strips and resized by the handle
-//! at its bottom-right corner; a widget in a flow is selected by the strips around the rect egui
-//! gave it, and has no handle: its place is its order in the container.
+//! select it. A widget placed absolutely is also resized by the handle at its bottom-right
+//! corner; a widget in a flow is selected by the strips around the rect egui gave it, and has no
+//! handle: its place is its order in the container.
+//!
+//! Every widget is dragged by its strips: one placed by x/y follows the pointer, one in a flow
+//! stays where it is, and the caller shows where the drag would drop and applies the drop when
+//! [`CanvasOutput::drag`](crate::canvas::CanvasOutput::drag) reports the release. The drop target
+//! (the deepest container under the pointer, and the slot in a flow) is the pure function
+//! [`resolve_drop`](crate::canvas::resolve_drop), and [`paint_drop_target`](crate::canvas::paint_drop_target)
+//! draws it.
 
 use crate::codegen::{grid_rows, has_default_height, has_default_size, has_default_width};
 use crate::ops;
@@ -42,7 +49,10 @@ use egui::{
     Vec2, pos2, vec2,
 };
 use egui_extras::DatePickerButton;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+/// Width of the selection strips around a widget, in points.
+pub const STRIP_WIDTH: f32 = 6.0;
 
 /// What [`show`] needs besides the project and the selection.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,6 +137,24 @@ pub struct CanvasOutput {
     /// absolutely, and the rect egui gave it in the layout of its container when placed in a flow.
     /// A widget that was not drawn (a project with a widget in a disabled area) has none.
     pub drawn: HashMap<WidgetId, Rect>,
+    /// The widget being dragged by its selection strips, if any: the caller decides where it
+    /// lands ([`resolve_drop`]) and applies the drop when `released`.
+    pub drag: Option<WidgetDrag>,
+}
+
+/// A widget dragged by the strips around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WidgetDrag {
+    /// The dragged widget.
+    pub id: WidgetId,
+    /// The pointer, in screen coordinates.
+    pub pointer: Option<Pos2>,
+    /// Whether the button was released in this frame: the drop.
+    pub released: bool,
+    /// The area its strips cover: its rect, or for a container in a flow the rect with the
+    /// strips of its children, and the width of a strip around it. While the pointer is in it a
+    /// child of a flow stays where it is ([`resolve_drop_in_zone`]).
+    pub zone: Rect,
 }
 
 /// Draws the dock areas of `project` and returns where it drew them.
@@ -197,6 +225,7 @@ pub fn show(
     CanvasOutput {
         areas,
         drawn: canvas.drawn,
+        drag: canvas.drag,
     }
 }
 
@@ -235,6 +264,8 @@ struct Canvas<'a> {
     drawn: HashMap<WidgetId, Rect>,
     /// For each widget drawn so far, the outer boundary of the area its selection strips cover.
     zones: HashMap<WidgetId, Rect>,
+    /// The widget being dragged by its strips.
+    drag: Option<WidgetDrag>,
 }
 
 impl<'a> Canvas<'a> {
@@ -277,6 +308,7 @@ impl<'a> Canvas<'a> {
             inherited_disabled: false,
             drawn: HashMap::new(),
             zones: HashMap::new(),
+            drag: None,
         }
     }
 
@@ -655,7 +687,7 @@ impl<'a> Canvas<'a> {
         // child at the edge of its container (a Layout kind has no margin) would otherwise have
         // its strips under the ones of the container, which is registered after it and wins the
         // hit test, and could not be selected.
-        let pad = 6.0;
+        let pad = STRIP_WIDTH;
         let mut grab = rect;
         if self.project.widgets[index].places_children_in_flow() {
             for &child in &self.kids[index] {
@@ -682,13 +714,12 @@ impl<'a> Canvas<'a> {
             pos2(grab.max.x, grab.min.y),
             pos2(expanded.max.x, grab.max.y),
         );
-        let sense = if absolute {
-            Sense::click_and_drag()
-        } else {
-            Sense::click()
-        };
+        // Every widget is dragged by its strips: one placed by x/y moves with the drag, one in a
+        // flow stays and is dropped at the end.
+        let sense = Sense::click_and_drag();
         let mut any_clicked = false;
         let mut drag_delta = Vec2::ZERO;
+        let mut drag_stopped = false;
         for (i, edge) in [top, right, bottom, left].into_iter().enumerate() {
             let resp = ui.interact(edge, Id::new(("rb_edge", id, i as u8)), sense);
             if resp.hovered() {
@@ -699,7 +730,22 @@ impl<'a> Canvas<'a> {
             }
             if resp.dragged() {
                 drag_delta += resp.drag_delta();
+                self.drag = Some(WidgetDrag {
+                    id,
+                    pointer: ui.ctx().pointer_interact_pos(),
+                    released: false,
+                    zone: expanded,
+                });
             }
+            drag_stopped |= resp.drag_stopped();
+        }
+        if drag_stopped {
+            self.drag = Some(WidgetDrag {
+                id,
+                pointer: ui.ctx().pointer_interact_pos(),
+                released: true,
+                zone: expanded,
+            });
         }
         if any_clicked {
             // Shift toggles the widget in the selection; otherwise it becomes the selection.
@@ -749,6 +795,247 @@ impl<'a> Canvas<'a> {
         // Children keep canvas coordinates: they move with their container.
         let moved = w.pos - pos_before;
         ops::translate_descendants(self.project, id, moved);
+    }
+}
+
+/// Where a dragged widget (or a widget dragged from the palette) would be dropped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropTarget {
+    /// The container that would take the widget.
+    pub container: WidgetId,
+    /// Where the container was drawn, in screen coordinates: the highlight.
+    pub rect: Rect,
+    /// In a container that places its children in a flow: the position the widget takes among the
+    /// children, counted without the dragged widget, in list order (what [`crate::ops::set_parent`]
+    /// calls `index`). `None` in a container that places its children by x/y.
+    pub slot: Option<usize>,
+    /// In a flow: the insertion line, in screen coordinates, between the children the widget
+    /// would go between. `None` when the widget stays where it is, or has no neighbour to show.
+    pub line: Option<[Pos2; 2]>,
+}
+
+/// The direction a flow container places its children in, which decides the insertion slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlowAxis {
+    /// Left to right, then down (a row, a wrapped row, a Grid, a horizontal Group).
+    Horizontal,
+    /// Top to bottom.
+    Vertical,
+    /// Right to left.
+    Reversed,
+}
+
+fn flow_axis(container: &Widget) -> FlowAxis {
+    match container.kind {
+        WidgetKind::Vertical => FlowAxis::Vertical,
+        WidgetKind::RightToLeft => FlowAxis::Reversed,
+        WidgetKind::Horizontal | WidgetKind::HorizontalWrapped | WidgetKind::Grid => {
+            FlowAxis::Horizontal
+        }
+        WidgetKind::Group if container.props.horizontal => FlowAxis::Horizontal,
+        // The body of a CollapsingHeader, ScrollBox or Window, and a vertical Group, is a column.
+        _ => FlowAxis::Vertical,
+    }
+}
+
+/// Which container takes a widget dropped at `pointer`, and where in it.
+///
+/// `drawn` is where the widgets were drawn ([`CanvasOutput::drawn`]); `dragged` is the widget being
+/// dragged, `None` for a widget that does not exist yet (dragged from the palette). The container
+/// is the deepest one under the pointer: the one the canvas paints last of those whose rect holds
+/// the pointer (a container is painted before its children, so a nested one wins over the one
+/// around it, and of two overlapping ones the one on top wins). The dragged widget and everything
+/// nested in it are not candidates. `None` means that no container is under the pointer: the drop
+/// takes the widget out of its container.
+///
+/// In a container that places its children in a flow the target has the slot nearest the pointer:
+/// the child nearest to the pointer, and whether the pointer is before or after the middle of it
+/// along the direction of the flow. A dragged child of a flow that has not left its own strips
+/// (its rect and the width of a strip around it) stays in its container at the slot it has.
+pub fn resolve_drop(
+    project: &Project,
+    drawn: &HashMap<WidgetId, Rect>,
+    dragged: Option<WidgetId>,
+    pointer: Pos2,
+) -> Option<DropTarget> {
+    resolve_drop_in_zone(project, drawn, dragged, pointer, None)
+}
+
+/// [`resolve_drop`] for a widget grabbed by strips that cover `zone` ([`WidgetDrag::zone`]): a
+/// child of a flow released in it stays where it is. With `None` the zone is the drawn rect of
+/// the widget and the width of a strip around it, which is right for every widget but a
+/// container in a flow, whose strips lie around the ones of its children.
+pub fn resolve_drop_in_zone(
+    project: &Project,
+    drawn: &HashMap<WidgetId, Rect>,
+    dragged: Option<WidgetId>,
+    pointer: Pos2,
+    zone: Option<Rect>,
+) -> Option<DropTarget> {
+    // A child in a flow does not follow the pointer, and the strips it is grabbed by lie outside
+    // its rect, maybe outside its container (a Layout kind hugs its children): while the pointer
+    // is on them the drop leaves it where it is.
+    if let Some(id) = dragged
+        && let Some(parent) = project.parent_of(id)
+        && parent.places_children_in_flow()
+        && let Some(own) = drawn.get(&id)
+        && zone
+            .unwrap_or_else(|| own.expand(STRIP_WIDTH))
+            .contains(pointer)
+    {
+        let at = project
+            .children(parent.id)
+            .iter()
+            .position(|w| w.id == id)
+            .unwrap_or(0);
+        return Some(DropTarget {
+            container: parent.id,
+            rect: drawn.get(&parent.id).copied().unwrap_or(*own),
+            slot: Some(at),
+            line: None,
+        });
+    }
+    let mut excluded: HashSet<WidgetId> = HashSet::new();
+    if let Some(id) = dragged {
+        excluded.insert(id);
+        excluded.extend(project.descendants(id));
+    }
+    let container = project
+        .draw_order()
+        .into_iter()
+        .map(|i| &project.widgets[i])
+        .filter(|w| w.kind.is_container() && !excluded.contains(&w.id))
+        .rfind(|w| drawn.get(&w.id).is_some_and(|rect| rect.contains(pointer)))?;
+    let rect = drawn[&container.id];
+    if !container.places_children_in_flow() {
+        return Some(DropTarget {
+            container: container.id,
+            rect,
+            slot: None,
+            line: None,
+        });
+    }
+    let (slot, line) = flow_slot(project, drawn, container, dragged, pointer);
+    Some(DropTarget {
+        container: container.id,
+        rect,
+        slot: Some(slot),
+        line,
+    })
+}
+
+/// The slot a widget dropped at `pointer` takes among the children of the flow container
+/// `container`, and the line that shows it; see [`resolve_drop`].
+fn flow_slot(
+    project: &Project,
+    drawn: &HashMap<WidgetId, Rect>,
+    container: &Widget,
+    dragged: Option<WidgetId>,
+    pointer: Pos2,
+) -> (usize, Option<[Pos2; 2]>) {
+    let rect = drawn[&container.id];
+    let siblings = project.children(container.id);
+    let others: Vec<&Widget> = siblings
+        .into_iter()
+        .filter(|w| Some(w.id) != dragged)
+        .collect();
+    // A Window floats: it takes no place in the flow, so it cannot be gone by, but it counts in
+    // the order of the list.
+    let placed: Vec<(usize, Rect)> = others
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.kind != WidgetKind::Window)
+        .filter_map(|(i, w)| drawn.get(&w.id).map(|rect| (i, *rect)))
+        .filter(|(_, rect)| rect.is_finite())
+        .collect();
+    let axis = flow_axis(container);
+    // In a row (or a grid of rows) the pointer goes by the children of its own row, when it has
+    // any; otherwise by the nearest child.
+    let in_row: Vec<(usize, Rect)> = placed
+        .iter()
+        .copied()
+        .filter(|(_, rect)| {
+            axis != FlowAxis::Vertical && (rect.min.y..=rect.max.y).contains(&pointer.y)
+        })
+        .collect();
+    let nearest = if in_row.is_empty() { &placed } else { &in_row }
+        .iter()
+        .copied()
+        .min_by(|(_, a), (_, b)| {
+            a.distance_to_pos(pointer)
+                .total_cmp(&b.distance_to_pos(pointer))
+        });
+    let Some((at, near)) = nearest else {
+        // Nothing to go by: the start of an empty container, the end otherwise.
+        if !others.is_empty() {
+            return (others.len(), None);
+        }
+        let line = match axis {
+            FlowAxis::Vertical => {
+                let y = rect.min.y + 2.0;
+                [pos2(rect.min.x, y), pos2(rect.max.x, y)]
+            }
+            FlowAxis::Horizontal | FlowAxis::Reversed => {
+                let x = if axis == FlowAxis::Reversed {
+                    rect.max.x - 2.0
+                } else {
+                    rect.min.x + 2.0
+                };
+                [pos2(x, rect.min.y), pos2(x, rect.max.y)]
+            }
+        };
+        return (0, Some(line));
+    };
+    let center = near.center();
+    let after = match axis {
+        FlowAxis::Vertical => pointer.y > center.y,
+        // A row is left to right, and the rows are one under the other: above a child is before
+        // it, below it is after it.
+        FlowAxis::Horizontal => {
+            if pointer.y < near.min.y {
+                false
+            } else if pointer.y > near.max.y {
+                true
+            } else {
+                pointer.x > center.x
+            }
+        }
+        FlowAxis::Reversed => pointer.x < center.x,
+    };
+    let gap = 2.0;
+    let line = if axis == FlowAxis::Vertical {
+        let y = if after {
+            near.max.y + gap
+        } else {
+            near.min.y - gap
+        };
+        [pos2(near.min.x, y), pos2(near.max.x, y)]
+    } else {
+        // The next place of a reversed row is on the left.
+        let right = (axis == FlowAxis::Horizontal) == after;
+        let x = if right {
+            near.max.x + gap
+        } else {
+            near.min.x - gap
+        };
+        [pos2(x, near.min.y), pos2(x, near.max.y)]
+    };
+    (at + usize::from(after), Some(line))
+}
+
+/// Paints the feedback of a drag: the container that would take the widget and, in a flow, the
+/// insertion line. Drawn over everything.
+pub fn paint_drop_target(ctx: &egui::Context, target: &DropTarget) {
+    let layer = egui::LayerId::new(egui::Order::Tooltip, Id::new("rb_drop_target"));
+    let painter = ctx.layer_painter(layer);
+    painter.rect_stroke(
+        target.rect.expand(1.0),
+        CornerRadius::same(6),
+        Stroke::new(2.0_f32, Color32::from_rgb(120, 220, 120)),
+        StrokeKind::Outside,
+    );
+    if let Some(line) = target.line {
+        painter.line_segment(line, Stroke::new(3.0_f32, Color32::from_rgb(255, 200, 60)));
     }
 }
 
@@ -2052,5 +2339,349 @@ mod tests {
             }
         }
         assert!(checked > 400, "the fixtures were read: {checked} widgets");
+    }
+
+    /// A project and the rects it would be drawn in, for the pure drop resolution:
+    /// 1 Group by x/y (0, 0)-(400, 300) > [2 Horizontal (20, 40)-(220, 80) > [3, 4, 5 Labels, 60
+    /// wide, 10 apart], 6 Vertical (240, 40)-(340, 110) > [7, 8 Buttons, 30 high, 10 apart],
+    /// 9 Group by x/y (20, 100)-(200, 250) > 10 Label]; 11 Label (500, 50); 12 Grid (0, 400)-
+    /// (130, 500) > [13, 14, 15 Labels in two columns].
+    fn drop_project() -> (Project, HashMap<WidgetId, Rect>) {
+        let mut b = Builder::new(DockArea::Free);
+        let mut rects: Vec<(u64, Rect)> = Vec::new();
+        let mut add = |kind: WidgetKind, parent: Option<u64>, rect: Rect| {
+            let id = b.widgets.len() as u64 + 1;
+            let mut w = widget(
+                id,
+                kind,
+                "",
+                (rect.min.x, rect.min.y),
+                (rect.width(), rect.height()),
+                parent,
+            );
+            w.props.flow = false;
+            b.widgets.push(w);
+            rects.push((id, rect));
+        };
+        let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+        add(WidgetKind::Group, None, r(0.0, 0.0, 400.0, 300.0));
+        add(WidgetKind::Horizontal, Some(1), r(20.0, 40.0, 220.0, 80.0));
+        add(WidgetKind::Label, Some(2), r(20.0, 40.0, 80.0, 80.0));
+        add(WidgetKind::Label, Some(2), r(90.0, 40.0, 150.0, 80.0));
+        add(WidgetKind::Label, Some(2), r(160.0, 40.0, 220.0, 80.0));
+        add(WidgetKind::Vertical, Some(1), r(240.0, 40.0, 340.0, 110.0));
+        add(WidgetKind::Button, Some(6), r(240.0, 40.0, 340.0, 70.0));
+        add(WidgetKind::Button, Some(6), r(240.0, 80.0, 340.0, 110.0));
+        add(WidgetKind::Group, Some(1), r(20.0, 100.0, 200.0, 250.0));
+        add(WidgetKind::Label, Some(9), r(30.0, 120.0, 90.0, 140.0));
+        add(WidgetKind::Label, None, r(500.0, 50.0, 560.0, 70.0));
+        add(WidgetKind::Grid, None, r(0.0, 400.0, 130.0, 500.0));
+        add(WidgetKind::Label, Some(12), r(0.0, 400.0, 60.0, 430.0));
+        add(WidgetKind::Label, Some(12), r(70.0, 400.0, 130.0, 430.0));
+        add(WidgetKind::Label, Some(12), r(0.0, 440.0, 60.0, 470.0));
+        let drawn = rects
+            .into_iter()
+            .map(|(id, rect)| (WidgetId::new(id), rect))
+            .collect();
+        (
+            Project {
+                widgets: b.widgets,
+                ..Project::default()
+            },
+            drawn,
+        )
+    }
+
+    fn resolve(dragged: Option<u64>, at: (f32, f32)) -> Option<DropTarget> {
+        let (project, drawn) = drop_project();
+        resolve_drop(
+            &project,
+            &drawn,
+            dragged.map(WidgetId::new),
+            pos2(at.0, at.1),
+        )
+    }
+
+    fn container_and_slot(dragged: Option<u64>, at: (f32, f32)) -> Option<(u64, Option<usize>)> {
+        resolve(dragged, at).map(|t| (t.container.get(), t.slot))
+    }
+
+    #[test]
+    fn the_deepest_container_under_the_pointer_takes_the_drop() {
+        // Over the Group 1 only, over its nested Group 9, over the Horizontal 2 inside it.
+        assert_eq!(container_and_slot(None, (300.0, 200.0)), Some((1, None)));
+        assert_eq!(container_and_slot(None, (150.0, 200.0)), Some((9, None)));
+        assert!(matches!(
+            container_and_slot(None, (100.0, 60.0)),
+            Some((2, Some(_)))
+        ));
+        // A leaf is no container: over the Label 10 the Group 9 takes it.
+        assert_eq!(container_and_slot(None, (50.0, 130.0)), Some((9, None)));
+        // Outside every container: none (the Label 11 is no container either).
+        assert_eq!(container_and_slot(None, (520.0, 60.0)), None);
+        assert_eq!(container_and_slot(None, (700.0, 700.0)), None);
+        // The rect of a container is closed on neither a miss nor the highlight: it is the rect.
+        assert_eq!(
+            resolve(None, (300.0, 200.0)).unwrap().rect,
+            drop_project().1[&WidgetId::new(1)]
+        );
+    }
+
+    #[test]
+    fn the_dragged_widget_and_everything_nested_in_it_are_not_targets() {
+        // Dragging the Group 9: over itself the Group 1 takes the drop, not the Group 9 or the
+        // Label in it.
+        assert_eq!(container_and_slot(Some(9), (150.0, 200.0)), Some((1, None)));
+        // Dragging the Group 1 (the whole tree): nothing is a target but the Grid, which it
+        // does not hold.
+        assert_eq!(container_and_slot(Some(1), (150.0, 200.0)), None);
+        assert_eq!(container_and_slot(Some(1), (100.0, 60.0)), None);
+        assert!(matches!(
+            container_and_slot(Some(1), (60.0, 410.0)),
+            Some((12, Some(_)))
+        ));
+        // A widget dropped on its own container keeps that container as the target.
+        assert_eq!(
+            container_and_slot(Some(10), (150.0, 200.0)),
+            Some((9, None))
+        );
+    }
+
+    #[test]
+    fn a_flow_container_gives_the_slot_nearest_the_pointer_and_a_line_there() {
+        // The Horizontal 2 holds the Labels 3, 4, 5 at x 20-80, 90-150 and 160-220, y 40-80. A new
+        // widget (from the palette) goes where the pointer is: before the middle of a Label is
+        // before it, after the middle is after it.
+        let slots = |xs: &[f32], y: f32| -> Vec<usize> {
+            xs.iter()
+                .map(|&x| resolve(None, (x, y)).unwrap().slot.unwrap())
+                .collect()
+        };
+        assert_eq!(
+            slots(&[25.0, 70.0, 95.0, 140.0, 165.0, 215.0], 60.0),
+            vec![0, 1, 1, 2, 2, 3]
+        );
+        // Above and below the row: still the nearest Label, and the side by the row: above is
+        // before, below is after.
+        assert_eq!(slots(&[70.0], 45.0), vec![1]);
+        let target = resolve(None, (95.0, 60.0)).unwrap();
+        assert_eq!(target.container.get(), 2);
+        // The line is vertical, in the gap before the Label 4, the height of the Label.
+        let line = target.line.unwrap();
+        assert_eq!(line, [pos2(88.0, 40.0), pos2(88.0, 80.0)]);
+        let after_last = resolve(None, (215.0, 60.0)).unwrap();
+        assert_eq!(
+            after_last.line.unwrap(),
+            [pos2(222.0, 40.0), pos2(222.0, 80.0)]
+        );
+        // The slot is as far as the Horizontal reaches: beyond its right edge is the Group 1.
+        assert_eq!(container_and_slot(None, (230.0, 60.0)), Some((1, None)));
+
+        // A Vertical goes by the height.
+        let target = resolve(None, (300.0, 100.0)).unwrap();
+        assert_eq!((target.container.get(), target.slot), (6, Some(2)));
+        assert_eq!(
+            target.line.unwrap(),
+            [pos2(240.0, 112.0), pos2(340.0, 112.0)]
+        );
+        assert_eq!(container_and_slot(None, (300.0, 45.0)), Some((6, Some(0))));
+        assert_eq!(
+            resolve(None, (300.0, 45.0)).unwrap().line.unwrap(),
+            [pos2(240.0, 38.0), pos2(340.0, 38.0)]
+        );
+    }
+
+    #[test]
+    fn the_slot_does_not_count_the_dragged_widget_and_over_itself_it_stays() {
+        // Dragging the Label 3 (the first of the Horizontal) over the right half of the Label 4:
+        // without itself the children are [4, 5], so "after 4" is slot 1.
+        assert_eq!(
+            container_and_slot(Some(3), (140.0, 60.0)),
+            Some((2, Some(1)))
+        );
+        // Over the left half of the Label 4: slot 0, which is where it is, still shown.
+        assert_eq!(
+            container_and_slot(Some(3), (95.0, 60.0)),
+            Some((2, Some(0)))
+        );
+        // Over its own rect it keeps its place, with no line: the Label 4 is child number 1.
+        let target = resolve(Some(4), (120.0, 60.0)).unwrap();
+        assert_eq!(
+            (target.container.get(), target.slot, target.line),
+            (2, Some(1), None)
+        );
+        // A widget of another container goes between the children; the Button 7 dragged into the
+        // Horizontal, right of the last Label.
+        assert_eq!(
+            container_and_slot(Some(7), (215.0, 60.0)),
+            Some((2, Some(3)))
+        );
+        // The only child of a flow, dragged over empty room of the container, goes first.
+        let (mut project, drawn) = drop_project();
+        project
+            .widgets
+            .retain(|w| w.id.get() != 14 && w.id.get() != 15);
+        let target = resolve_drop(
+            &project,
+            &drawn,
+            Some(WidgetId::new(13)),
+            pos2(120.0, 480.0),
+        );
+        assert_eq!(
+            target.map(|t| (t.container.get(), t.slot)),
+            Some((12, Some(0)))
+        );
+    }
+
+    #[test]
+    fn an_empty_flow_container_takes_the_widget_at_its_start() {
+        let (mut project, drawn) = drop_project();
+        project
+            .widgets
+            .retain(|w| w.parent != Some(WidgetId::new(12)));
+        let target = resolve_drop(&project, &drawn, None, pos2(60.0, 450.0)).unwrap();
+        assert_eq!((target.container.get(), target.slot), (12, Some(0)));
+        // A line at the left edge of a row, the height of the container.
+        assert_eq!(target.line.unwrap(), [pos2(2.0, 400.0), pos2(2.0, 500.0)]);
+    }
+
+    #[test]
+    fn a_grid_goes_by_rows_and_then_by_the_middle_of_the_cell() {
+        // The Grid 12: Labels 13, 14 in the first row, 15 in the second.
+        let slot = |at: (f32, f32)| container_and_slot(None, at).unwrap().1.unwrap();
+        assert_eq!(slot((10.0, 415.0)), 0);
+        assert_eq!(slot((50.0, 415.0)), 1);
+        assert_eq!(slot((120.0, 415.0)), 2);
+        // Between the rows, near the first: below the Label 13 is after it, above the Label 15
+        // is before it.
+        assert_eq!(slot((30.0, 433.0)), 1);
+        assert_eq!(slot((20.0, 438.0)), 2);
+        // Right of the Label 15: after it.
+        assert_eq!(slot((100.0, 455.0)), 3);
+    }
+
+    #[test]
+    fn a_reversed_row_and_a_horizontal_group_in_a_flow_read_in_their_own_direction() {
+        let (mut project, drawn) = drop_project();
+        // The Horizontal 2 as a right-to-left row: the list order runs right to left, so before
+        // the Label 3 is on its right.
+        project.widgets[1].kind = WidgetKind::RightToLeft;
+        let go = |project: &Project, at: (f32, f32)| {
+            resolve_drop(project, &drawn, None, pos2(at.0, at.1)).unwrap()
+        };
+        assert_eq!(go(&project, (25.0, 60.0)).slot, Some(1));
+        assert_eq!(go(&project, (75.0, 60.0)).slot, Some(0));
+        assert_eq!(go(&project, (25.0, 60.0)).line.unwrap()[0].x, 18.0);
+        // A Group with `flow` is a column, a horizontal one a row.
+        let mut group = project.widgets[8].clone();
+        group.props.flow = true;
+        assert_eq!(flow_axis(&group), FlowAxis::Vertical);
+        group.props.horizontal = true;
+        assert_eq!(flow_axis(&group), FlowAxis::Horizontal);
+        group.kind = WidgetKind::ScrollBox;
+        assert_eq!(flow_axis(&group), FlowAxis::Vertical);
+    }
+
+    #[test]
+    fn a_floating_window_in_a_flow_counts_in_the_order_but_is_not_a_neighbour() {
+        let (mut project, mut drawn) = drop_project();
+        // The Label 4 becomes a Window, which floats away from the row.
+        project.widgets[3].kind = WidgetKind::Window;
+        drawn.insert(
+            WidgetId::new(4),
+            Rect::from_min_max(pos2(500.0, 500.0), pos2(600.0, 600.0)),
+        );
+        // Nearest to the pointer over the gap are Labels 3 and 5; the slot counts the Window.
+        let target = resolve_drop(&project, &drawn, None, pos2(120.0, 60.0)).unwrap();
+        assert!(matches!(target.slot, Some(1 | 2)), "{target:?}");
+        let target = resolve_drop(&project, &drawn, None, pos2(215.0, 60.0)).unwrap();
+        assert_eq!(target.slot, Some(3));
+    }
+
+    #[test]
+    fn a_flow_child_on_its_own_strips_stays_in_its_container_at_its_slot() {
+        // The Label 3 is the first child of the root Horizontal 2, whose rect hugs the Labels:
+        // the strip above it (y 34 to 40) and the one below it lie outside the Horizontal. A
+        // drop there leaves it where it is: container 2, slot 0, no line.
+        for at in [(50.0, 37.0), (50.0, 34.5), (50.0, 85.0), (17.0, 60.0)] {
+            let target = resolve(Some(3), at).unwrap_or_else(|| panic!("no target at {at:?}"));
+            assert_eq!(
+                (target.container.get(), target.slot),
+                (2, Some(0)),
+                "{at:?}"
+            );
+            assert_eq!(target.line, None, "{at:?}");
+            assert_eq!(target.rect, drop_project().1[&WidgetId::new(2)]);
+        }
+        // The slot is its own: the Labels 5 and 4 on their strips are slots 2 and 1.
+        assert_eq!(
+            container_and_slot(Some(5), (190.0, 37.0)),
+            Some((2, Some(2)))
+        );
+        assert_eq!(
+            container_and_slot(Some(4), (95.0, 37.0)),
+            Some((2, Some(1)))
+        );
+        // Past the strip the pointer is just somewhere: over the Group 1, which is no flow.
+        assert_eq!(container_and_slot(Some(3), (50.0, 33.0)), Some((1, None)));
+        // A widget that is not a child in a flow has no strips of this kind: the Group 9 (placed
+        // by x/y) follows the pointer, and the Label 10 in it is no flow child either.
+        assert_eq!(container_and_slot(Some(10), (60.0, 117.0)), Some((9, None)));
+    }
+
+    #[test]
+    fn a_child_of_a_horizontal_group_in_a_flow_is_not_swapped_by_its_own_strip() {
+        let (mut project, mut drawn) = drop_project();
+        // The Group 9 holds its children in a row: the Labels 10 and 16.
+        project.widgets[8].props.flow = true;
+        project.widgets[8].props.horizontal = true;
+        let mut label = widget(
+            16,
+            WidgetKind::Label,
+            "",
+            (100.0, 120.0),
+            (60.0, 20.0),
+            Some(9),
+        );
+        label.props.flow = false;
+        project.widgets.push(label);
+        drawn.insert(
+            WidgetId::new(16),
+            Rect::from_min_max(pos2(100.0, 120.0), pos2(160.0, 140.0)),
+        );
+        // On the strip above the Label 16 the pointer is above the row: without the rule it
+        // would be "before the Label 10".
+        let at = pos2(130.0, 117.0);
+        let target = resolve_drop(&project, &drawn, Some(WidgetId::new(16)), at).unwrap();
+        assert_eq!((target.container.get(), target.slot), (9, Some(1)));
+        let target = resolve_drop(&project, &drawn, Some(WidgetId::new(10)), pos2(60.0, 117.0));
+        assert_eq!(
+            target.map(|t| (t.container.get(), t.slot)),
+            Some((9, Some(0)))
+        );
+        // Away from its strips the pointer decides: above the row, before the Label 10.
+        let target = resolve_drop(
+            &project,
+            &drawn,
+            Some(WidgetId::new(16)),
+            pos2(130.0, 108.0),
+        );
+        assert_eq!(
+            target.map(|t| (t.container.get(), t.slot)),
+            Some((9, Some(0)))
+        );
+    }
+
+    #[test]
+    fn a_container_in_a_flow_released_in_its_grab_zone_stays_put() {
+        let (mut project, drawn) = drop_project();
+        project.widgets[8].props.flow = true;
+        let id = WidgetId::new(10);
+        let own = drawn[&id];
+        // Outside its rect and a strip around it, but inside the zone its strips cover.
+        let at = pos2(own.center().x, own.min.y - STRIP_WIDTH - 3.0);
+        let zone = own.expand(2.0 * STRIP_WIDTH);
+        let target = resolve_drop_in_zone(&project, &drawn, Some(id), at, Some(zone)).unwrap();
+        assert_eq!((target.container.get(), target.slot), (9, Some(0)));
     }
 }
