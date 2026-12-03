@@ -62,6 +62,30 @@
       "detail": {
         "tickets": 5
       }
+    },
+    {
+      "at": "2026-12-03T13:12:04.352Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/01-extract-codegen.md",
+        "03-implement/01-extract-codegen/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-extract-codegen"
+      }
+    },
+    {
+      "at": "2026-12-03T13:14:16.868Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/01-extract-codegen/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-extract-codegen",
+        "commit": "6d1e3c2"
+      }
     }
   ],
   "current_phase": "ship",
@@ -70,5 +94,6 @@
     "base_branch": "main",
     "branch_created_at": "2026-12-03T13:11:59.602Z",
     "pr_url": null
-  }
+  },
+  "ship_mode": "delegate"
 }
