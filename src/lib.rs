@@ -12,6 +12,8 @@
 
 /// Builder application state and code-generation settings.
 pub mod app;
+/// The design canvas: draws a project with real egui layouts.
+pub mod canvas;
 /// GUI-free code generation from a project.
 pub mod codegen;
 /// Syntax highlighting helpers used by generated-code previews.

@@ -324,6 +324,30 @@ pub fn set_parent(
     Ok(())
 }
 
+/// The containers the widget `id` can be nested in: every container except the widget itself and
+/// the containers nested in it, in list order (the choices of the parent picker of the GUI; the
+/// widget can also be made a root). Empty when the widget does not exist.
+pub fn parent_candidates(project: &Project, id: WidgetId) -> Vec<WidgetId> {
+    if project.widget(id).is_none() {
+        return Vec::new();
+    }
+    project
+        .widgets
+        .iter()
+        .filter(|w| w.kind.is_container() && w.id != id && !is_ancestor(project, id, w.id))
+        .map(|w| w.id)
+        .collect()
+}
+
+/// The place of the widget `id` among its siblings (the children of its container, or the roots
+/// of its dock area, in list order): its index and how many siblings there are, itself included.
+/// `None` when the widget does not exist.
+pub fn sibling_position(project: &Project, id: WidgetId) -> Option<(usize, usize)> {
+    let siblings = sibling_ids(project, id);
+    let at = siblings.iter().position(|s| *s == id)?;
+    Some((at, siblings.len()))
+}
+
 /// Moves the widget `id` by `delta` places among its siblings (the children of its container,
 /// or the roots of its dock area): negative towards the first, positive towards the last, stopping
 /// at the ends. The order of the children of a flow container is the order of the list, so this

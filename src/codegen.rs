@@ -203,6 +203,39 @@ struct Children {
     flow: bool,
 }
 
+/// Where the rows of a Grid end: see [`grid_rows`].
+pub(crate) struct GridRows {
+    /// For each child, whether `ui.end_row()` follows it.
+    pub(crate) end_row_after: Vec<bool>,
+    /// Whether `ui.end_row()` follows the last child, which ends a short last row.
+    pub(crate) end_row_last: bool,
+}
+
+/// Where the Grid `w` ends its rows, given the kinds of its children in list order: after every
+/// `columns` cells and after the last, possibly short, row. A child is one cell: its body is one
+/// widget of the grid (see `Generator::body`), except a Window, which floats and allocates nothing
+/// in the grid, so it is no cell and never ends a row. The generated code and the designer both
+/// read this, so a grid has the same rows in both. A container that is not a Grid has no rows.
+pub(crate) fn grid_rows(w: &Widget, children: &[WidgetKind]) -> GridRows {
+    let mut rows = GridRows {
+        end_row_after: vec![false; children.len()],
+        end_row_last: false,
+    };
+    if w.kind != WidgetKind::Grid {
+        return rows;
+    }
+    let columns = w.props.columns.max(1);
+    let mut cells = 0;
+    for (i, kind) in children.iter().enumerate() {
+        if *kind != WidgetKind::Window {
+            cells += 1;
+            rows.end_row_after[i] = cells % columns == 0;
+        }
+    }
+    rows.end_row_last = cells % columns != 0;
+    rows
+}
+
 /// `value` with one decimal, never `-0.0`.
 fn coord(value: f32) -> String {
     let text = format!("{value:.1}");
@@ -215,17 +248,17 @@ fn coord(value: f32) -> String {
 
 /// Whether the size of `w` is the default size of its kind (to within rounding): a child in a flow
 /// emits a size only when it is not.
-fn has_default_size(w: &Widget) -> bool {
+pub(crate) fn has_default_size(w: &Widget) -> bool {
     (w.size - w.kind.default_size()).abs().max_elem() < 0.05
 }
 
 /// Whether the width of `w` is the default width of its kind.
-fn has_default_width(w: &Widget) -> bool {
+pub(crate) fn has_default_width(w: &Widget) -> bool {
     (w.size.x - w.kind.default_size().x).abs() < 0.05
 }
 
 /// Whether the height of `w` is the default height of its kind.
-fn has_default_height(w: &Widget) -> bool {
+pub(crate) fn has_default_height(w: &Widget) -> bool {
     (w.size.y - w.kind.default_size().y).abs() < 0.05
 }
 
@@ -808,23 +841,16 @@ impl Generator<'_> {
     /// body is one widget of the grid (see `Generator::body`), except a Window, which floats and
     /// allocates nothing in the grid, so it is no cell and never ends a row.
     fn flow_children(&self, w: &Widget, children: &[&Widget]) -> String {
-        let columns = if w.kind == WidgetKind::Grid {
-            w.props.columns.max(1)
-        } else {
-            usize::MAX
-        };
+        let kinds: Vec<WidgetKind> = children.iter().map(|child| child.kind).collect();
+        let rows = grid_rows(w, &kinds);
         let mut lines = Vec::with_capacity(children.len() * 2);
-        let mut cells = 0;
-        for child in children {
+        for (child, ends_row) in children.iter().zip(&rows.end_row_after) {
             lines.push(self.emit_widget(child, &Placement::Flow));
-            if w.kind == WidgetKind::Grid && child.kind != WidgetKind::Window {
-                cells += 1;
-                if cells % columns == 0 {
-                    lines.push("ui.end_row();".to_owned());
-                }
+            if *ends_row {
+                lines.push("ui.end_row();".to_owned());
             }
         }
-        if w.kind == WidgetKind::Grid && cells % columns != 0 {
+        if rows.end_row_last {
             lines.push("ui.end_row();".to_owned());
         }
         lines.join("\n")
