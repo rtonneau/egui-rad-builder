@@ -110,6 +110,30 @@
         "ticket": "02-extract-project-ops",
         "commit": "34b8a94"
       }
+    },
+    {
+      "at": "2026-12-03T13:20:28.454Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-mcp-server-core.md",
+        "03-implement/03-mcp-server-core/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-mcp-server-core"
+      }
+    },
+    {
+      "at": "2026-12-03T13:27:36.946Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/03-mcp-server-core/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-mcp-server-core",
+        "commit": "5cd7d4d"
+      }
     }
   ],
   "current_phase": "ship",
