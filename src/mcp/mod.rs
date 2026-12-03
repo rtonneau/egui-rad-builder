@@ -818,6 +818,25 @@ impl Workspace {
         text.map_err(|e| format!("cannot serialize project: {e}"))
     }
 
+    /// Renders project `name` to a PNG, writing it to `path` when given. Returns the PNG bytes
+    /// and a short description (size and path).
+    pub fn render_png(
+        &self,
+        name: &str,
+        options: &crate::render::RenderOptions,
+        path: Option<&str>,
+    ) -> Result<(Vec<u8>, String), String> {
+        let project = self.entry(name)?.editor.project();
+        let image = crate::render::render(project, options)?;
+        let png = image.to_png()?;
+        let mut text = format!("{} x {} pixels", image.width, image.height);
+        if let Some(p) = path.filter(|p| !p.trim().is_empty()) {
+            std::fs::write(p, &png).map_err(|e| format!("cannot write '{p}': {e}"))?;
+            text.push_str(&format!(", written to {p}"));
+        }
+        Ok((png, text))
+    }
+
     /// Lists the open projects.
     pub fn list_projects(&self) -> ToolResult {
         let list: Vec<Value> = self
@@ -1270,6 +1289,21 @@ struct GetProjectArgs {
     compact: Option<bool>,
 }
 
+/// Arguments of `render_png`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct RenderPngArgs {
+    /// Name of the project.
+    project: String,
+    /// File to write the PNG to as well. Optional.
+    path: Option<String>,
+    /// Pixels per canvas point, 0.1 to 8. Defaults to 1.
+    scale: Option<f32>,
+    /// Outline every widget and label it with its id. Defaults to false.
+    show_ids: Option<bool>,
+    /// Crop the image to this widget.
+    widget: Option<u64>,
+}
+
 /// Arguments of `add_widgets`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct AddWidgetsArgs {
@@ -1626,6 +1660,30 @@ impl RadBuilderMcp {
     }
 
     #[tool(
+        description = "Render the project as a PNG image, the way the generated app would draw                        it (preview mode, with the enabled dock panels). Returns the image and                        a line with its size. With scale, draw at that many pixels per point;                        with show_ids, outline each widget and label it with its id; with                        widget, crop to that widget. With path, also write the PNG there.",
+        annotations(read_only_hint = true)
+    )]
+    fn render_png(
+        &self,
+        Parameters(a): Parameters<RenderPngArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        use base64::Engine as _;
+        let options = crate::render::RenderOptions {
+            scale: a.scale.unwrap_or(1.0),
+            show_ids: a.show_ids.unwrap_or(false),
+            widget: a.widget.map(WidgetId::new),
+        };
+        let (png, text) = self
+            .ws()
+            .render_png(&a.project, &options, a.path.as_deref())?;
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        Ok(rmcp::model::CallToolResult::success(vec![
+            rmcp::model::ContentBlock::image(data, "image/png"),
+            rmcp::model::ContentBlock::text(text),
+        ]))
+    }
+
+    #[tool(
         description = "Undo the last change of a project (each project has its own history). \
                        Fails when there is nothing to undo.",
         annotations(read_only_hint = false)
@@ -1704,6 +1762,28 @@ mod tests {
     }
 
     #[test]
+    fn render_png_returns_png_writes_path_and_reports_bad_widget() {
+        let mut ws = ws_with("p");
+        ws.add_widget("p", "Button", 10.0, 10.0, None).unwrap();
+        let path = std::env::temp_dir().join("rb_render_png_test.png");
+        let options = crate::render::RenderOptions::default();
+        let (png, text) = ws.render_png("p", &options, path.to_str()).unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+        assert!(
+            text.contains("pixels") && text.contains("written to"),
+            "{text}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), png);
+        let _ = std::fs::remove_file(&path);
+        let bad = crate::render::RenderOptions {
+            widget: Some(WidgetId::new(999)),
+            ..options
+        };
+        assert!(ws.render_png("p", &bad, None).unwrap_err().contains("999"));
+        assert!(ws.render_png("zz", &options, None).is_err());
+    }
+
+    #[test]
     fn lists_expected_tools() {
         let server = RadBuilderMcp::new();
         let mut names: Vec<String> = server
@@ -1733,6 +1813,7 @@ mod tests {
                 "new_project",
                 "open_project",
                 "redo",
+                "render_png",
                 "save_project",
                 "undo",
                 "update_widget",

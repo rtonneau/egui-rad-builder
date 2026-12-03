@@ -26,6 +26,9 @@ pub mod mcp;
 pub mod ops;
 /// The serializable project model with JSON load and save.
 pub mod project;
+/// Headless rendering of a project to a PNG (CPU rasterizer).
+#[cfg(feature = "mcp")]
+pub mod render;
 /// Widget metadata, defaults, and palette categorization.
 pub mod widget;
 

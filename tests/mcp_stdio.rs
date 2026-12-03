@@ -187,7 +187,7 @@ fn drives_a_design_session_over_stdio() {
         .map(|t| t["name"].as_str().expect("tool name"))
         .collect();
     names.sort_unstable();
-    assert_eq!(names.len(), 21, "tools: {names:?}");
+    assert_eq!(names.len(), 22, "tools: {names:?}");
     for expected in [
         "new_project",
         "add_widget",
@@ -196,6 +196,7 @@ fn drives_a_design_session_over_stdio() {
         "undo",
         "redo",
         "describe_format",
+        "render_png",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
@@ -204,6 +205,26 @@ fn drives_a_design_session_over_stdio() {
     let created = c.call("new_project", json!({"project": "demo"})).json();
     assert_eq!(created["name"], "demo");
     assert_eq!(created["widgets"], 0);
+    let rendered = c.request(
+        "tools/call",
+        json!({"name": "render_png", "arguments": {"project": "demo"}}),
+    );
+    let content = rendered["result"]["content"].as_array().expect("content");
+    assert_eq!(content[0]["type"], "image");
+    assert_eq!(content[0]["mimeType"], "image/png");
+    assert!(
+        content[0]["data"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("iVBOR"))
+    );
+    assert!(
+        content[1]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("pixels"))
+    );
+    let bad = c.call("render_png", json!({"project": "demo", "widget": 999}));
+    assert!(bad.is_error, "{}", bad.text);
+
     let button = c
         .call(
             "add_widget",
