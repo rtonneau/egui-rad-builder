@@ -188,6 +188,30 @@
         "ticket": "05-flow-layout-kinds",
         "commit": "2ce0982"
       }
+    },
+    {
+      "at": "2026-12-03T18:32:00.558Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/06-gui-render-nesting-flow.md",
+        "03-implement/06-gui-render-nesting-flow/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "06-gui-render-nesting-flow"
+      }
+    },
+    {
+      "at": "2026-12-03T19:06:24.118Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/06-gui-render-nesting-flow/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "06-gui-render-nesting-flow",
+        "commit": "b014fde"
+      }
     }
   ],
   "current_phase": "ship",
