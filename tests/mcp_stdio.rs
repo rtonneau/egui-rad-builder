@@ -187,7 +187,7 @@ fn drives_a_design_session_over_stdio() {
         .map(|t| t["name"].as_str().expect("tool name"))
         .collect();
     names.sort_unstable();
-    assert_eq!(names.len(), 19, "tools: {names:?}");
+    assert_eq!(names.len(), 21, "tools: {names:?}");
     for expected in [
         "new_project",
         "add_widget",

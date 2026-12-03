@@ -971,6 +971,29 @@ impl Editor {
         out
     }
 
+    /// Runs an edit that allocates widget ids (from the id counter it is given) and may fail.
+    ///
+    /// All or nothing: on `Err` the project and the id counter are put back and nothing is
+    /// recorded; on `Ok` the whole edit is one undo step, if it changed anything.
+    pub fn try_edit<R, E>(
+        &mut self,
+        f: impl FnOnce(&mut Project, &mut u64) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let before = self.snapshot();
+        match f(&mut self.project, &mut self.next_id) {
+            Ok(out) => {
+                if self.project != before.project {
+                    self.history.push(before);
+                }
+                Ok(out)
+            }
+            Err(e) => {
+                self.restore(before);
+                Err(e)
+            }
+        }
+    }
+
     /// Adds a widget of `kind` with default size and properties at `pos`.
     pub fn add_widget(&mut self, kind: WidgetKind, pos: Pos2, area: DockArea) -> WidgetId {
         let before = self.snapshot();

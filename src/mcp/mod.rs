@@ -16,7 +16,10 @@
 
 use crate::app::CodeGenFormat;
 use crate::codegen::{CodegenOptions, generate};
-use crate::ops::{Align, Axis, Editor, MatchSize, flow_child_refusal};
+use crate::ops::{
+    Align, Axis, Editor, MatchSize, ParentError, flow_child_refusal, set_area, set_parent,
+    translate_descendants,
+};
 use crate::project::{FORMAT_VERSION, Project, ProjectError};
 use crate::widget::{DockArea, Widget, WidgetCategory, WidgetId, WidgetKind, WidgetProps};
 use egui::{Pos2, pos2};
@@ -24,19 +27,41 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const INSTRUCTIONS: &str = "Design egui user interfaces. Work on named in-memory projects: \
-     create one with new_project (or load a file with open_project), call list_kinds to see the \
-     widget kinds and their default properties, then add_widget, update_widget, \
-     delete_widgets and duplicate_widgets. get_project returns the project as JSON; \
-     save_project writes it to disk. Each project has its own undo history. Widget \
-     coordinates are canvas pixels with the origin at the top-left corner. Errors are \
-     reported as tool errors.";
+     create one with new_project (load a file with open_project, or pass project JSON text to \
+     import_project), call list_kinds to see the widget kinds and their default properties, then \
+     add_widget, add_widgets, update_widget, delete_widgets and duplicate_widgets. \
+     add_widgets adds a whole tree of widgets in one undoable step, all or nothing: each entry \
+     may carry `props` and, for a container, `children`. get_project returns the project as \
+     JSON (compact: true leaves out every value equal to the default); save_project writes it \
+     to disk. Each project has its own undo history. Widget coordinates are canvas pixels with \
+     the origin at the top-left corner. Widgets nest: a container (Group, CollapsingHeader, \
+     Window, ScrollBox, Columns, TabBar and the five Layout kinds Horizontal, Vertical, \
+     HorizontalWrapped, RightToLeft and Grid) holds children, linked by the child's `parent` \
+     (an id, or null for a root); update_widget with `parent` and `index` nests, un-nests or \
+     reorders a widget, and moving a container moves everything in it. The children of a \
+     container with the `flow` prop true, and of every Layout kind, are placed one after \
+     another in list order and their x/y mean nothing; Grid ends a row after `columns` \
+     children and `striped` shades every other row. Errors are reported as tool errors.";
+
+/// What the catalog says about nesting, shared by list_kinds and describe_format.
+const NESTING_NOTES: &str = "Layout kinds (category Layout: Horizontal, Vertical, \
+    HorizontalWrapped, RightToLeft, Grid) are invisible containers that only place their \
+    children. A container holds children; a child names its container in `parent` (an id; null \
+    or absent for a root) and lies in the same dock area. Children are generated in the order of \
+    the widgets list. The `flow` prop (Group, CollapsingHeader, Window, ScrollBox; true by \
+    default) places the children one after another by the container's layout and ignores their \
+    x/y; a Layout kind always does. `horizontal` picks the direction of a flowing Group. Grid \
+    ends a row after `columns` children, and `striped` shades every other row. add_widgets adds \
+    a tree of widgets in one undoable step (`children` under a container), import_project \
+    creates a project from JSON text, update_widget `parent`/`index` moves a widget and its \
+    subtree, and get_project `compact` leaves out every value equal to the default.";
 
 /// Largest column count of the columns widget and the grid.
 const MAX_COLUMNS: usize = 32;
@@ -81,6 +106,36 @@ pub struct WidgetChanges {
     pub area: Option<String>,
     /// Properties to overwrite, by field name; the others are kept.
     pub props: Option<Map<String, Value>>,
+    /// New container: `Some(Some(id))` nests the widget in it, `Some(None)` makes it a root,
+    /// `None` leaves it where it is.
+    pub parent: Option<Option<u64>>,
+    /// Position among the new siblings (the children of the container, or the roots of the
+    /// area), counted without the widget itself. Without `parent` it reorders the widget in its
+    /// current container.
+    pub index: Option<usize>,
+}
+
+/// One widget of [`Workspace::add_widgets`], with the widgets nested in it.
+#[derive(Clone, Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct WidgetSpec {
+    /// Widget kind, as returned by list_kinds (for example "Button").
+    pub kind: String,
+    /// Left edge in canvas pixels. Defaults to 0.
+    pub x: Option<f32>,
+    /// Top edge in canvas pixels. Defaults to 0.
+    pub y: Option<f32>,
+    /// Width in canvas pixels (greater than 0). Defaults to the kind's default width.
+    pub width: Option<f32>,
+    /// Height in canvas pixels (greater than 0). Defaults to the kind's default height.
+    pub height: Option<f32>,
+    /// Dock area: Free (default), Top, Bottom, Left, Right or Center. A child lies in the area of
+    /// its container, so a nested entry must not name another one.
+    pub area: Option<String>,
+    /// Properties to set, by field name; the others keep the kind's default. See list_kinds.
+    pub props: Option<Map<String, Value>>,
+    /// Widgets nested in this one, in order; only a container can have them.
+    #[serde(default)]
+    pub children: Vec<WidgetSpec>,
 }
 
 fn clean_name(name: &str) -> Result<String, String> {
@@ -541,6 +596,82 @@ fn check_project(project: &Project) -> ProjectReport {
     ProjectReport { problems, warnings }
 }
 
+/// Appends the widgets of `specs`, each followed by what is nested in it, and returns their ids
+/// as a tree (`{"id", "kind", "children"}`). `link` is the container the entries are nested in
+/// and its dock area. Errors name the entry, for example `widgets[2].children[0]`.
+fn build_specs(
+    project: &mut Project,
+    next_id: &mut u64,
+    specs: &[WidgetSpec],
+    link: Option<(WidgetId, DockArea)>,
+    path: &str,
+) -> Result<Vec<Value>, String> {
+    let mut nodes = Vec::with_capacity(specs.len());
+    for (i, spec) in specs.iter().enumerate() {
+        let at = format!("{path}[{i}]");
+        let fail = |e: String| format!("{at}: {e}");
+        let kind = parse_kind(&spec.kind).map_err(fail)?;
+        let area = match (link, spec.area.as_deref()) {
+            (Some((_, parent_area)), Some(name)) => {
+                let wanted = parse_area(name).map_err(fail)?;
+                if wanted != parent_area {
+                    return Err(fail(format!(
+                        "area {} differs from the area {} of its container",
+                        wanted.name(),
+                        parent_area.name()
+                    )));
+                }
+                parent_area
+            }
+            (Some((_, parent_area)), None) => parent_area,
+            (None, Some(name)) => parse_area(name).map_err(fail)?,
+            (None, None) => DockArea::default(),
+        };
+        if !spec.children.is_empty() && !kind.is_container() {
+            return Err(fail(format!(
+                "a {} is not a container, so it cannot have children",
+                kind.display_name()
+            )));
+        }
+        let pos = pos2(
+            finite("x", spec.x.unwrap_or(0.0)).map_err(fail)?,
+            finite("y", spec.y.unwrap_or(0.0)).map_err(fail)?,
+        );
+        let mut size = kind.default_size();
+        if let Some(w) = spec.width {
+            size.x = positive("width", w).map_err(fail)?;
+        }
+        if let Some(h) = spec.height {
+            size.y = positive("height", h).map_err(fail)?;
+        }
+        let props = match &spec.props {
+            Some(patch) => merge_props(&kind.default_props(), patch).map_err(fail)?,
+            None => kind.default_props(),
+        };
+        let id = WidgetId::new(*next_id);
+        *next_id += 1;
+        project.widgets.push(Widget {
+            id,
+            kind,
+            pos,
+            size,
+            z: id.as_z(),
+            area,
+            props,
+            parent: link.map(|(p, _)| p),
+        });
+        let children = build_specs(
+            project,
+            next_id,
+            &spec.children,
+            Some((id, area)),
+            &format!("{at}.children"),
+        )?;
+        nodes.push(json!({ "id": id.get(), "kind": format!("{kind:?}"), "children": children }));
+    }
+    Ok(nodes)
+}
+
 impl Workspace {
     /// Creates an empty workspace.
     pub fn new() -> Self {
@@ -652,12 +783,37 @@ impl Workspace {
         Ok(json!({ "saved": target.display().to_string() }))
     }
 
-    /// Returns project `name` as the JSON text the GUI saves.
-    pub fn get_project(&self, name: &str) -> Result<String, String> {
-        self.entry(name)?
-            .editor
-            .to_json()
-            .map_err(|e| format!("cannot serialize project: {e}"))
+    /// Creates project `name` from project JSON text, through the loader every project file
+    /// goes through (migration, defaults for left-out fields, id normalization).
+    pub fn import_project(&mut self, name: &str, json_text: &str) -> ToolResult {
+        let name = clean_name(name)?;
+        if self.projects.contains_key(&name) {
+            return Err(format!(
+                "a project named '{name}' is already open; close it first or pick another name"
+            ));
+        }
+        let project =
+            Project::from_json(json_text).map_err(|e| format!("cannot import '{name}': {e}"))?;
+        let name = self.insert(
+            &name,
+            Entry {
+                editor: Editor::from_project(project),
+                path: None,
+            },
+        )?;
+        Ok(Self::summary(&name, &self.projects[&name]))
+    }
+
+    /// Returns project `name` as the JSON text the GUI saves; with `compact`, without the
+    /// fields and props that equal the defaults the loader fills in.
+    pub fn get_project(&self, name: &str, compact: bool) -> Result<String, String> {
+        let editor = &self.entry(name)?.editor;
+        let text = if compact {
+            editor.project().to_compact_json()
+        } else {
+            editor.to_json()
+        };
+        text.map_err(|e| format!("cannot serialize project: {e}"))
     }
 
     /// Lists the open projects.
@@ -684,7 +840,7 @@ impl Workspace {
 
     /// Describes every widget kind with its default size and properties.
     pub fn list_kinds() -> ToolResult {
-        Ok(json!({ "kinds": kind_entries()? }))
+        Ok(json!({ "kinds": kind_entries()?, "notes": NESTING_NOTES }))
     }
 
     /// Describes the project format: widget catalog, dock areas, a JSON schema
@@ -710,6 +866,7 @@ impl Workspace {
             "coordinates": "Canvas pixels; the origin is the top-left corner, x grows to the \\
                             right and y downwards.",
             "kinds": kind_entries()?,
+            "nesting": NESTING_NOTES,
             "categories": categories,
             "dock_areas": areas,
             "project_schema": project_schema(),
@@ -782,19 +939,76 @@ impl Workspace {
         to_value(widget)
     }
 
+    /// Adds a tree of widgets in one undo step, all or nothing.
+    ///
+    /// The entries of `specs` are nested in the container `parent` (or are roots) at position
+    /// `index` among its children (the roots of their dock area), in order; `None` appends. Each
+    /// entry takes the kind's defaults for what it leaves out, and its `props` are checked like
+    /// those of [`Workspace::update_widget`]. Returns the new ids in the shape of `specs`.
+    pub fn add_widgets(
+        &mut self,
+        project: &str,
+        parent: Option<u64>,
+        index: Option<usize>,
+        specs: &[WidgetSpec],
+    ) -> ToolResult {
+        if specs.is_empty() {
+            return Err("widgets must not be empty".to_owned());
+        }
+        let entry = self.entry_mut(project)?;
+        let parent = parent.map(WidgetId::new);
+        let tree = entry
+            .editor
+            .try_edit(|p, next_id| -> Result<Vec<Value>, String> {
+                let parent_area = match parent {
+                    None => None,
+                    Some(id) => {
+                        let w = p
+                            .widget(id)
+                            .ok_or(ParentError::UnknownParent(id).to_string())?;
+                        if !w.kind.is_container() {
+                            return Err(ParentError::NotContainer {
+                                parent: id,
+                                kind: w.kind,
+                            }
+                            .to_string());
+                        }
+                        Some(w.area)
+                    }
+                };
+                let link = parent.zip(parent_area);
+                let tree = build_specs(p, next_id, specs, link, "widgets")?;
+                if index.is_some() {
+                    let mut placed: Vec<DockArea> = Vec::new();
+                    for node in &tree {
+                        let id = WidgetId::new(node["id"].as_u64().unwrap_or_default());
+                        let area = p.widget(id).map(|w| w.area).unwrap_or_default();
+                        let offset = placed.iter().filter(|a| **a == area).count();
+                        placed.push(area);
+                        set_parent(p, id, parent, index.map(|i| i.saturating_add(offset)))
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+                Ok(tree)
+            })
+            .map_err(|e| format!("{e}; nothing was added"))?;
+        Ok(json!({ "widgets": tree }))
+    }
+
     /// Changes geometry and/or properties of one widget as a single undo step.
     ///
     /// Nothing changes if any requested change is invalid.
     pub fn update_widget(&mut self, project: &str, id: u64, changes: &WidgetChanges) -> ToolResult {
         let entry = self.entry_mut(project)?;
         let id = WidgetId::new(id);
-        let mut widget: Widget = entry
-            .editor
-            .project()
+        // Everything is done on a copy, which replaces the project only when all of it worked.
+        let mut trial = entry.editor.project().clone();
+        let mut widget: Widget = trial
             .widget(id)
             .cloned()
             .ok_or_else(|| format!("no widget with id {id} in project '{}'", project.trim()))?;
 
+        let old_pos = widget.pos;
         let mut pos: Pos2 = widget.pos;
         if let Some(x) = changes.x {
             pos.x = finite("x", x)?;
@@ -812,19 +1026,37 @@ impl Workspace {
         if let Some(z) = changes.z {
             widget.z = z;
         }
-        if let Some(area) = &changes.area {
-            widget.area = parse_area(area)?;
-        }
+        let area = changes.area.as_deref().map(parse_area).transpose()?;
         if let Some(patch) = &changes.props {
             widget.props = merge_props(&widget.props, patch)?;
         }
 
-        let result = to_value(&widget)?;
-        entry.editor.edit(|p: &mut Project| {
-            if let Some(slot) = p.widget_mut(id) {
-                *slot = widget;
+        if let Some(slot) = trial.widget_mut(id) {
+            *slot = widget;
+        }
+        // Moving a container moves what is nested in it.
+        translate_descendants(&mut trial, id, pos - old_pos);
+        if let Some(area) = area {
+            set_area(&mut trial, id, area);
+        }
+        match (changes.parent, changes.index) {
+            (Some(new_parent), index) => {
+                set_parent(&mut trial, id, new_parent.map(WidgetId::new), index)
+                    .map_err(|e| e.to_string())?;
             }
-        });
+            (None, Some(index)) => {
+                let current = trial.parent_of(id).map(|w| w.id);
+                set_parent(&mut trial, id, current, Some(index)).map_err(|e| e.to_string())?;
+            }
+            (None, None) => {}
+        }
+
+        let result = to_value(
+            trial
+                .widget(id)
+                .ok_or("internal error: updated widget not found")?,
+        )?;
+        entry.editor.edit(|p: &mut Project| *p = trial);
         Ok(result)
     }
 
@@ -1016,6 +1248,49 @@ struct AddWidgetArgs {
     area: Option<String>,
 }
 
+/// Arguments of `import_project`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct ImportArgs {
+    /// Name to give the project; it is the handle used by every other tool.
+    project: String,
+    /// The project JSON text, as returned by get_project (compact or not) or written by hand
+    /// following describe_format.
+    json: String,
+}
+
+/// Arguments of `get_project`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct GetProjectArgs {
+    /// Name of the project.
+    project: String,
+    /// Leave out every widget field and property equal to the default the loader fills in
+    /// (size, z, area, parent, props of the kind's defaults). Defaults to false.
+    compact: Option<bool>,
+}
+
+/// Arguments of `add_widgets`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct AddWidgetsArgs {
+    /// Name of the project.
+    project: String,
+    /// Id of the container to nest the widgets in. Without it they are roots.
+    parent: Option<u64>,
+    /// Position of the first widget among the siblings (the children of `parent`, or the roots of
+    /// the area), counted from 0. Without it the widgets come last.
+    index: Option<usize>,
+    /// The widgets to add, in order; a container may carry `children`. All or nothing.
+    widgets: Vec<WidgetSpec>,
+}
+
+/// Reads `null` as `Some(None)`, so that an absent field (`None`) differs from an explicit null.
+fn explicit_null<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
 /// Arguments of `update_widget`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct UpdateWidgetArgs {
@@ -1038,6 +1313,16 @@ struct UpdateWidgetArgs {
     /// Properties to change, by field name, for example {"text": "OK"}. Fields
     /// not listed keep their value. See list_kinds for the field names.
     props: Option<Map<String, Value>>,
+    /// Container to nest the widget in (an id), or null to make it a root. The widget and
+    /// everything in it take the container's dock area. Fails for a cycle or a widget that is
+    /// not a container.
+    #[serde(default, deserialize_with = "explicit_null")]
+    #[schemars(with = "Option<u64>")]
+    parent: Option<Option<u64>>,
+    /// Position among the new siblings (the children of the container, or the roots of the
+    /// area), counted from 0 without the widget itself. Alone it reorders the widget in its
+    /// current container; this is the order of flow children.
+    index: Option<usize>,
 }
 
 /// Arguments of `delete_widgets` and `duplicate_widgets`.
@@ -1169,11 +1454,26 @@ impl RadBuilderMcp {
 
     #[tool(
         description = "Return the whole project as JSON: canvas size, panels and every \
-                       widget with its id, kind, position, size, z-order, area and properties.",
+                       widget with its id, kind, position, size, z-order, area, parent and \
+                       properties. With compact true, leave out the fields and properties \
+                       equal to the defaults (the result loads back to the same project).",
         annotations(read_only_hint = true)
     )]
-    fn get_project(&self, Parameters(a): Parameters<ProjectArgs>) -> Result<String, String> {
-        self.ws().get_project(&a.project)
+    fn get_project(&self, Parameters(a): Parameters<GetProjectArgs>) -> Result<String, String> {
+        self.ws()
+            .get_project(&a.project, a.compact.unwrap_or(false))
+    }
+
+    #[tool(
+        description = "Create a project from project JSON text (as returned by get_project or \
+                       written by hand, see describe_format), through the same loader as \
+                       open_project: older formats are migrated, left-out fields take the \
+                       kind's defaults and duplicate ids are renumbered. Returns the project \
+                       summary.",
+        annotations(read_only_hint = false)
+    )]
+    fn import_project(&self, Parameters(a): Parameters<ImportArgs>) -> Result<String, String> {
+        to_text(self.ws().import_project(&a.project, &a.json))
     }
 
     #[tool(
@@ -1218,7 +1518,22 @@ impl RadBuilderMcp {
     }
 
     #[tool(
-        description = "Change a widget's position, size, z-order, dock area and/or \
+        description = "Add a tree of widgets in one undoable step, all or nothing. Each entry \
+                       has a kind and optionally x, y, width, height, area, props and, for a \
+                       container, children. Optionally nest them in a container (parent) at a \
+                       position (index). Returns the new ids in the same tree shape.",
+        annotations(read_only_hint = false)
+    )]
+    fn add_widgets(&self, Parameters(a): Parameters<AddWidgetsArgs>) -> Result<String, String> {
+        to_text(
+            self.ws()
+                .add_widgets(&a.project, a.parent, a.index, &a.widgets),
+        )
+    }
+
+    #[tool(
+        description = "Change a widget's position, size, z-order, dock area, container \
+                       (parent, index) and/or \
                        properties in one undoable step. Only the fields you pass change. \
                        Returns the updated widget. Nothing changes if a value is invalid.",
         annotations(read_only_hint = false, idempotent_hint = true)
@@ -1232,6 +1547,8 @@ impl RadBuilderMcp {
             z: a.z,
             area: a.area,
             props: a.props,
+            parent: a.parent,
+            index: a.index,
         };
         to_text(self.ws().update_widget(&a.project, a.id, &changes))
     }
@@ -1398,6 +1715,7 @@ mod tests {
             names,
             [
                 "add_widget",
+                "add_widgets",
                 "align_widgets",
                 "close_project",
                 "delete_widgets",
@@ -1406,6 +1724,7 @@ mod tests {
                 "duplicate_widgets",
                 "generate_code",
                 "get_project",
+                "import_project",
                 "list_kinds",
                 "list_projects",
                 "match_widget_size",
@@ -1418,6 +1737,533 @@ mod tests {
                 "validate_project",
             ]
         );
+    }
+
+    fn spec(v: Value) -> WidgetSpec {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn ids_of(tree: &Value) -> Vec<u64> {
+        tree["widgets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_u64().unwrap())
+            .collect()
+    }
+
+    fn project_of(ws: &Workspace, name: &str) -> Project {
+        ws.entry(name).unwrap().editor.project().clone()
+    }
+
+    #[test]
+    fn add_widgets_adds_a_tree_in_one_undo_step() {
+        let mut ws = ws_with("p");
+        let specs = [
+            spec(json!({
+                "kind": "Grid", "x": 10, "y": 20, "props": {"columns": 3},
+                "children": [
+                    {"kind": "Label", "props": {"text": "a"}},
+                    {"kind": "Group", "children": [{"kind": "Button"}]},
+                ]
+            })),
+            spec(json!({"kind": "button", "x": 5})),
+        ];
+        let tree = ws.add_widgets("p", None, None, &specs).unwrap();
+        let top = tree["widgets"].as_array().unwrap();
+        assert_eq!(top.len(), 2);
+        assert_eq!(top[0]["kind"], "Grid");
+        let kids = top[0]["children"].as_array().unwrap();
+        assert_eq!(kids.len(), 2);
+        assert_eq!(kids[1]["children"].as_array().unwrap().len(), 1);
+        assert!(top[1]["children"].as_array().unwrap().is_empty());
+
+        let p = project_of(&ws, "p");
+        assert_eq!(p.widgets.len(), 5);
+        assert!(p.parent_problems().is_empty());
+        let grid = p
+            .widget(WidgetId::new(top[0]["id"].as_u64().unwrap()))
+            .unwrap();
+        assert_eq!(grid.props.columns, 3);
+        assert_eq!(grid.pos, pos2(10.0, 20.0));
+        let group_id = WidgetId::new(kids[1]["id"].as_u64().unwrap());
+        assert_eq!(p.children(grid.id).len(), 2);
+        assert_eq!(p.children(group_id).len(), 1);
+        // One undo step removes the whole tree.
+        ws.undo("p").unwrap();
+        assert!(project_of(&ws, "p").widgets.is_empty());
+        assert!(ws.undo("p").is_err());
+        // The id counter went back with it; the ids are reused without a clash.
+        let again = ws.add_widgets("p", None, None, &specs).unwrap();
+        assert_eq!(ids_of(&again), ids_of(&tree));
+    }
+
+    #[test]
+    fn add_widgets_nests_in_a_container_at_an_index() {
+        let mut ws = ws_with("p");
+        let group = ws.add_widget("p", "Group", 0.0, 0.0, Some("Left")).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let first = ws.add_widgets("p", Some(group), None, &[spec(json!({"kind": "Label"}))]);
+        let first = ids_of(&first.unwrap())[0];
+        let added = ws
+            .add_widgets(
+                "p",
+                Some(group),
+                Some(0),
+                &[
+                    spec(json!({"kind": "Button"})),
+                    spec(json!({"kind": "Checkbox"})),
+                ],
+            )
+            .unwrap();
+        let added = ids_of(&added);
+        let p = project_of(&ws, "p");
+        let order: Vec<u64> = p
+            .children(WidgetId::new(group))
+            .iter()
+            .map(|w| w.id.get())
+            .collect();
+        assert_eq!(order, vec![added[0], added[1], first]);
+        // A child lies in the area of its container.
+        assert!(
+            p.children(WidgetId::new(group))
+                .iter()
+                .all(|w| w.area == DockArea::Left)
+        );
+        assert!(p.parent_problems().is_empty());
+        // Roots can be placed too.
+        let root = ws
+            .add_widgets(
+                "p",
+                None,
+                Some(0),
+                &[spec(json!({"kind": "Label", "area": "Left"}))],
+            )
+            .unwrap();
+        let p = project_of(&ws, "p");
+        assert_eq!(p.roots(DockArea::Left)[0].id.get(), ids_of(&root)[0]);
+    }
+
+    #[test]
+    fn a_failing_batch_changes_nothing() {
+        let mut ws = ws_with("p");
+        let label = ws.add_widget("p", "Label", 0.0, 0.0, None).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let group = ws.add_widget("p", "Group", 0.0, 0.0, None).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let before = ws.get_project("p", false).unwrap();
+        let undo_before = ws.entry("p").unwrap().editor.can_undo();
+        let good = json!({"kind": "Button", "children": []});
+        for (parent, specs, expect) in [
+            (
+                None,
+                vec![good.clone(), json!({"kind": "Nope"})],
+                "widgets[1]: unknown widget kind",
+            ),
+            (
+                None,
+                vec![
+                    good.clone(),
+                    json!({"kind": "Label", "children": [{"kind": "Button"}]}),
+                ],
+                "widgets[1]: a Label is not a container",
+            ),
+            (
+                None,
+                vec![
+                    json!({"kind": "Group", "children": [{"kind": "Button"}, {"kind": "Slider", "props": {"nope": 1}}]}),
+                ],
+                "widgets[0].children[1]: unknown property 'nope'",
+            ),
+            (
+                None,
+                vec![json!({"kind": "Group", "children": [{"kind": "Button", "width": -1}]})],
+                "widgets[0].children[0]: width",
+            ),
+            (
+                None,
+                vec![json!({"kind": "Group", "children": [{"kind": "Button", "area": "Top"}]})],
+                "differs from the area",
+            ),
+            (
+                None,
+                vec![json!({"kind": "Button", "x": null, "area": "Sky"})],
+                "unknown dock area",
+            ),
+            (Some(label), vec![good.clone()], "not a container"),
+            (Some(999), vec![good.clone()], "does not exist"),
+            (None, vec![], "must not be empty"),
+        ] {
+            let specs: Vec<WidgetSpec> = specs.into_iter().map(spec).collect();
+            let err = ws.add_widgets("p", parent, None, &specs).unwrap_err();
+            assert!(err.contains(expect), "{err} does not contain {expect}");
+            assert_eq!(ws.get_project("p", false).unwrap(), before, "{expect}");
+            assert_eq!(ws.entry("p").unwrap().editor.can_undo(), undo_before);
+        }
+        assert!(ws.add_widgets("zz", None, None, &[spec(good)]).is_err());
+        // The next id is the one it would have been.
+        let next = ws.add_widget("p", "Label", 0.0, 0.0, None).unwrap();
+        assert_eq!(next["id"].as_u64().unwrap(), group + 1);
+    }
+
+    fn big_project_json() -> String {
+        // 1 Window > 1 Grid > 173 Labels = 175 widgets, children listed before their ids exist.
+        let labels: Vec<Value> = (0..173)
+            .map(|i| json!({"kind": {"t": "Label"}, "props": {"text": format!("l{i}")}}))
+            .collect();
+        let mut widgets = vec![
+            json!({"kind": {"t": "Window"}}),
+            json!({"kind": {"t": "Grid"}, "parent": 1, "props": {"columns": 4}}),
+        ];
+        widgets.extend(labels.into_iter().map(|mut l| {
+            l["parent"] = json!(2);
+            l
+        }));
+        for (i, w) in widgets.iter_mut().enumerate() {
+            w["id"] = json!(i + 1);
+        }
+        json!({
+            "widgets": widgets, "canvas_size": {"x": 400, "y": 300},
+            "panel_top_enabled": false, "panel_bottom_enabled": false,
+            "panel_left_enabled": false, "panel_right_enabled": false
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn import_project_loads_through_the_common_loader() {
+        let mut ws = Workspace::new();
+        let summary = ws.import_project(" big ", &big_project_json()).unwrap();
+        assert_eq!(summary["name"], "big");
+        assert_eq!(summary["widgets"], 175);
+        assert_eq!(summary["path"], Value::Null);
+        let p = project_of(&ws, "big");
+        assert_eq!(p.format_version, FORMAT_VERSION);
+        assert_eq!(p.children(WidgetId::new(2)).len(), 173);
+        assert_eq!(
+            p.widget(WidgetId::new(1)).unwrap().size,
+            WidgetKind::Window.default_size()
+        );
+        assert!(check_project(&p).problems.is_empty());
+        // The same file, opened from disk, gives the same project.
+        let path = std::env::temp_dir().join(format!("rad_import_{}.json", std::process::id()));
+        std::fs::write(&path, big_project_json()).unwrap();
+        ws.open_project("disk", path.to_str().unwrap()).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(ws.get_project("disk", false), ws.get_project("big", false));
+
+        // Duplicate ids are renumbered, a version 1 file is migrated.
+        let dup = json!({
+            "widgets": [{"kind": {"t": "Button"}, "id": 3}, {"kind": {"t": "Button"}, "id": 3}],
+            "canvas_size": {"x": 1, "y": 1}, "panel_top_enabled": false,
+            "panel_bottom_enabled": false, "panel_left_enabled": false,
+            "panel_right_enabled": false
+        });
+        ws.import_project("dup", &dup.to_string()).unwrap();
+        let ids: Vec<u64> = project_of(&ws, "dup")
+            .widgets
+            .iter()
+            .map(|w| w.id.get())
+            .collect();
+        assert_eq!(ids, vec![3, 4]);
+        assert_eq!(
+            ws.add_widget("dup", "Label", 0.0, 0.0, None).unwrap()["id"],
+            5
+        );
+    }
+
+    #[test]
+    fn import_project_reports_the_same_errors_as_open_project() {
+        let mut ws = Workspace::new();
+        let err = ws.import_project("a", "not json").unwrap_err();
+        assert!(err.contains("cannot import 'a'"), "{err}");
+        let err = ws
+            .import_project("a", r#"{"format_version": 99, "widgets": []}"#)
+            .unwrap_err();
+        assert!(
+            err.contains("newer than the newest supported version"),
+            "{err}"
+        );
+        let err = ws
+            .import_project("a", r#"{"widgets": [{"id": 1}]}"#)
+            .unwrap_err();
+        assert!(err.contains("widgets[0]: missing field `kind`"), "{err}");
+        // The messages are the ones open_project gives for the same text.
+        let path = std::env::temp_dir().join(format!("rad_import_bad_{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"widgets": [{"id": 1}]}"#).unwrap();
+        let opened = ws.open_project("b", path.to_str().unwrap()).unwrap_err();
+        std::fs::remove_file(&path).ok();
+        assert!(
+            opened.contains("widgets[0]: missing field `kind`"),
+            "{opened}"
+        );
+        assert!(
+            ws.list_projects().unwrap()["projects"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(ws.import_project(" ", "{}").is_err());
+        ws.new_project("taken").unwrap();
+        assert!(
+            ws.import_project("taken", &big_project_json())
+                .unwrap_err()
+                .contains("already open")
+        );
+    }
+
+    #[test]
+    fn update_widget_nests_reorders_and_moves_subtrees() {
+        let mut ws = ws_with("p");
+        let tree = ws
+            .add_widgets(
+                "p",
+                None,
+                None,
+                &[
+                    spec(json!({"kind": "Group", "x": 10, "y": 10, "children": [
+                        {"kind": "Label", "x": 12, "y": 12}, {"kind": "Button", "x": 14, "y": 14}
+                    ]})),
+                    spec(json!({"kind": "Vertical", "x": 200, "y": 0})),
+                    spec(json!({"kind": "Label", "area": "Top"})),
+                ],
+            )
+            .unwrap();
+        let top = tree["widgets"].as_array().unwrap();
+        let group = top[0]["id"].as_u64().unwrap();
+        let label = top[0]["children"][0]["id"].as_u64().unwrap();
+        let button = top[0]["children"][1]["id"].as_u64().unwrap();
+        let vertical = top[1]["id"].as_u64().unwrap();
+        let top_label = top[2]["id"].as_u64().unwrap();
+        let order = |ws: &Workspace, parent: u64| -> Vec<u64> {
+            project_of(ws, "p")
+                .children(WidgetId::new(parent))
+                .iter()
+                .map(|w| w.id.get())
+                .collect()
+        };
+
+        // Reorder alone: index without parent.
+        let changes = WidgetChanges {
+            index: Some(0),
+            ..Default::default()
+        };
+        ws.update_widget("p", button, &changes).unwrap();
+        assert_eq!(order(&ws, group), vec![button, label]);
+
+        // Nest in another container, with the order.
+        let changes = WidgetChanges {
+            parent: Some(Some(vertical)),
+            index: Some(0),
+            ..Default::default()
+        };
+        let moved = ws.update_widget("p", label, &changes).unwrap();
+        assert_eq!(moved["parent"], vertical);
+        assert_eq!(order(&ws, vertical), vec![label]);
+        assert_eq!(order(&ws, group), vec![button]);
+
+        // Moving a container moves its subtree; the widget keeps its children.
+        let before = project_of(&ws, "p")
+            .widget(WidgetId::new(button))
+            .unwrap()
+            .pos;
+        let changes = WidgetChanges {
+            x: Some(110.0),
+            y: Some(10.0),
+            ..Default::default()
+        };
+        ws.update_widget("p", group, &changes).unwrap();
+        let p = project_of(&ws, "p");
+        assert_eq!(
+            p.widget(WidgetId::new(button)).unwrap().pos,
+            before + egui::vec2(100.0, 0.0)
+        );
+        assert_eq!(
+            p.widget(WidgetId::new(label)).unwrap().pos,
+            pos2(12.0, 12.0)
+        );
+
+        // Nesting a container takes its subtree along, with its area; null makes it a root.
+        let changes = WidgetChanges {
+            area: Some("Right".to_owned()),
+            ..Default::default()
+        };
+        ws.update_widget("p", vertical, &changes).unwrap();
+        let p = project_of(&ws, "p");
+        assert_eq!(
+            p.widget(WidgetId::new(label)).unwrap().area,
+            DockArea::Right
+        );
+        let changes = WidgetChanges {
+            parent: Some(None),
+            ..Default::default()
+        };
+        ws.update_widget("p", label, &changes).unwrap();
+        let p = project_of(&ws, "p");
+        assert!(p.widget(WidgetId::new(label)).unwrap().parent.is_none());
+        assert!(p.parent_problems().is_empty());
+
+        // One undo step for the whole update.
+        let before = ws.get_project("p", false).unwrap();
+        let changes = WidgetChanges {
+            parent: Some(Some(group)),
+            x: Some(1.0),
+            props: props(json!({"text": "moved"})),
+            ..Default::default()
+        };
+        ws.update_widget("p", label, &changes).unwrap();
+        ws.undo("p").unwrap();
+        assert_eq!(ws.get_project("p", false).unwrap(), before);
+
+        // Refusals change nothing: cycle, not a container, unknown parent, other area.
+        let before = ws.get_project("p", false).unwrap();
+        let cases = [
+            (group, Some(Some(button)), "not a container"),
+            (vertical, Some(Some(vertical)), "cannot be nested"),
+            (label, Some(Some(999)), "does not exist"),
+        ];
+        for (id, parent, expect) in cases {
+            let changes = WidgetChanges {
+                parent,
+                x: Some(77.0),
+                ..Default::default()
+            };
+            let err = ws.update_widget("p", id, &changes).unwrap_err();
+            assert!(err.contains(expect), "{err}");
+            assert_eq!(ws.get_project("p", false).unwrap(), before);
+        }
+        let changes = WidgetChanges {
+            parent: Some(Some(label)),
+            ..Default::default()
+        };
+        assert!(ws.update_widget("p", vertical, &changes).is_err());
+        // A cycle: nest the group in a container inside it.
+        let inner = ws
+            .add_widgets("p", Some(group), None, &[spec(json!({"kind": "Group"}))])
+            .unwrap();
+        let inner = ids_of(&inner)[0];
+        let before = ws.get_project("p", false).unwrap();
+        let changes = WidgetChanges {
+            parent: Some(Some(inner)),
+            ..Default::default()
+        };
+        let err = ws.update_widget("p", group, &changes).unwrap_err();
+        assert!(err.contains("cannot be nested"), "{err}");
+        assert_eq!(ws.get_project("p", false).unwrap(), before);
+        let _ = top_label;
+    }
+
+    #[test]
+    fn update_parent_is_read_as_absent_or_null_or_id() {
+        let args = |v: Value| serde_json::from_value::<UpdateWidgetArgs>(v).unwrap();
+        let base = json!({"project": "p", "id": 1});
+        assert_eq!(args(base.clone()).parent, None);
+        let mut with = base.clone();
+        with["parent"] = Value::Null;
+        assert_eq!(args(with.clone()).parent, Some(None));
+        with["parent"] = json!(7);
+        assert_eq!(args(with).parent, Some(Some(7)));
+    }
+
+    #[test]
+    fn compact_get_project_omits_defaults_and_loads_back_equal() {
+        let mut ws = ws_with("p");
+        ws.add_widgets(
+            "p",
+            None,
+            None,
+            &[
+                spec(
+                    json!({"kind": "Grid", "x": 4, "props": {"columns": 3, "striped": false},
+                    "children": [
+                        {"kind": "Label", "props": {"text": "hello"}},
+                        {"kind": "Button", "width": 99},
+                        {"kind": "Slider"}
+                    ]}),
+                ),
+                spec(json!({"kind": "Window", "area": "Top", "children": [{"kind": "Label"}]})),
+                spec(json!({"kind": "Label", "area": "Left"})),
+            ],
+        )
+        .unwrap();
+        ws.update_widget(
+            "p",
+            3,
+            &WidgetChanges {
+                z: Some(-4),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let full = ws.get_project("p", false).unwrap();
+        let compact = ws.get_project("p", true).unwrap();
+        assert!(
+            compact.len() < full.len() / 2,
+            "{} vs {}",
+            compact.len(),
+            full.len()
+        );
+        let value: Value = serde_json::from_str(&compact).unwrap();
+        let widgets = value["widgets"].as_array().unwrap();
+        let label = &widgets[1];
+        assert_eq!(label["props"], json!({"text": "hello"}));
+        assert!(label.get("size").is_none() && label.get("z").is_none());
+        assert!(label.get("area").is_none() && widgets[0].get("parent").is_none());
+        assert_eq!(label["parent"], 1);
+        assert_eq!(widgets[1]["id"], 2);
+        assert_eq!(
+            widgets[2]["size"],
+            json!({"x": 99.0, "y": WidgetKind::Button.default_size().y})
+        );
+        assert!(widgets[3].get("props").is_none());
+        assert_eq!(widgets[2]["z"], -4);
+        assert_eq!(widgets[4]["area"], "Top");
+        assert!(widgets[5].get("area").is_some());
+        // Without compact the output is the one the GUI saves.
+        assert_eq!(full, project_of(&ws, "p").to_json().unwrap());
+
+        let mut other = Workspace::new();
+        other.import_project("q", &compact).unwrap();
+        assert_eq!(project_of(&other, "q"), project_of(&ws, "p"));
+        // And the compact text of the copy is the same text.
+        assert_eq!(other.get_project("q", true).unwrap(), compact);
+        // The big project too.
+        other.import_project("big", &big_project_json()).unwrap();
+        let c = other.get_project("big", true).unwrap();
+        other.import_project("big2", &c).unwrap();
+        assert_eq!(project_of(&other, "big2"), project_of(&other, "big"));
+    }
+
+    #[test]
+    fn instructions_and_catalogs_cover_nesting_and_the_new_tools() {
+        let kinds = Workspace::list_kinds().unwrap();
+        let format = Workspace::describe_format().unwrap();
+        let catalogs = [
+            kinds["notes"].as_str().unwrap(),
+            format["nesting"].as_str().unwrap(),
+        ];
+        let words = [
+            "add_widgets",
+            "import_project",
+            "parent",
+            "flow",
+            "striped",
+            "compact",
+            "Horizontal",
+            "Vertical",
+            "HorizontalWrapped",
+            "RightToLeft",
+            "Grid",
+        ];
+        for word in words {
+            assert!(INSTRUCTIONS.contains(word), "instructions: {word}");
+            for text in catalogs {
+                assert!(text.contains(word), "catalog: {word}");
+            }
+        }
     }
 
     #[test]
@@ -1437,12 +2283,12 @@ mod tests {
         assert_eq!(counts, [1, 0]);
         ws.close_project("a").unwrap();
         assert!(
-            ws.get_project("a")
+            ws.get_project("a", false)
                 .unwrap_err()
                 .contains("no project named")
         );
         assert!(ws.close_project("a").is_err());
-        assert!(ws.get_project("b").is_ok());
+        assert!(ws.get_project("b", false).is_ok());
     }
 
     #[test]
@@ -1582,7 +2428,7 @@ mod tests {
     fn update_rejects_invalid_input_without_changing_anything() {
         let mut ws = ws_with("p");
         ws.add_widget("p", "ComboBox", 0.0, 0.0, None).unwrap();
-        let before = ws.get_project("p").unwrap();
+        let before = ws.get_project("p", false).unwrap();
         let bad = [
             WidgetChanges {
                 width: Some(0.0),
@@ -1634,7 +2480,7 @@ mod tests {
             ws.update_widget("p", 99, &WidgetChanges::default())
                 .is_err()
         );
-        assert_eq!(ws.get_project("p").unwrap(), before);
+        assert_eq!(ws.get_project("p", false).unwrap(), before);
         assert!(!ws.entry("p").unwrap().editor.can_redo());
     }
 
@@ -1807,7 +2653,7 @@ mod tests {
                 .set_parent(WidgetId::new(*id), Some(WidgetId::new(row)), None)
                 .unwrap();
         }
-        let before = ws.get_project("p").unwrap();
+        let before = ws.get_project("p", false).unwrap();
         let undo_before = ws.entry("p").unwrap().editor.can_undo();
 
         let err = ws.align_widgets("p", &ids[..2], "left").unwrap_err();
@@ -1825,7 +2671,7 @@ mod tests {
             err.contains(&format!("widget {} is a child of Horizontal", ids[0])),
             "{err}"
         );
-        assert_eq!(ws.get_project("p").unwrap(), before);
+        assert_eq!(ws.get_project("p", false).unwrap(), before);
         assert_eq!(ws.entry("p").unwrap().editor.can_undo(), undo_before);
 
         // The row itself, and widgets that are not in a flow, are laid out as before.
@@ -1867,7 +2713,7 @@ mod tests {
         };
         ws.update_widget("p", 1, &changes("tip")).unwrap();
         ws.update_widget("p", 2, &changes("tip")).unwrap();
-        let report = Workspace::validate_project(&ws.get_project("p").unwrap()).unwrap();
+        let report = Workspace::validate_project(&ws.get_project("p", false).unwrap()).unwrap();
         assert_eq!(report["valid"], true, "{report}");
         let warnings = report["warnings"].as_array().unwrap();
         assert_eq!(warnings.len(), 1, "{report}");
@@ -1951,10 +2797,10 @@ mod tests {
         assert_eq!(center(a), center(b));
 
         // One undo step per call.
-        let before = ws.get_project("p").unwrap();
+        let before = ws.get_project("p", false).unwrap();
         ws.align_widgets("p", &[a, c], "left").unwrap();
         assert!(ws.entry_mut("p").unwrap().editor.undo());
-        assert_eq!(ws.get_project("p").unwrap(), before);
+        assert_eq!(ws.get_project("p", false).unwrap(), before);
     }
 
     #[test]
@@ -1962,7 +2808,7 @@ mod tests {
         let mut ws = ws_with("p");
         let a = button(&mut ws, 10.0, 0.0, 100.0, 20.0);
         let b = button(&mut ws, 50.0, 40.0, 60.0, 20.0);
-        let before = ws.get_project("p").unwrap();
+        let before = ws.get_project("p", false).unwrap();
 
         let err = ws.align_widgets("p", &[a], "left").unwrap_err();
         assert!(err.contains("at least 2"));
@@ -1990,7 +2836,7 @@ mod tests {
         assert!(ws.match_widget_size("p", &[a, b], "depth").is_err());
         assert!(ws.align_widgets("nope", &[a, b], "left").is_err());
 
-        assert_eq!(ws.get_project("p").unwrap(), before);
+        assert_eq!(ws.get_project("p", false).unwrap(), before);
         // Only the failed calls ran: undo goes back to the updates, not past a layout step.
         let list = ws.list_projects().unwrap();
         assert_eq!(list["projects"][0]["can_redo"], false);
@@ -2041,7 +2887,7 @@ mod tests {
     fn generate_code_supports_the_three_formats() {
         let mut ws = ws_with("p");
         ws.add_widget("p", "Button", 10.0, 10.0, None).unwrap();
-        let before = ws.get_project("p").unwrap();
+        let before = ws.get_project("p", false).unwrap();
         let project = ws.entry("p").unwrap().editor.project().clone();
 
         let single = ws.generate_code("p", None, None).unwrap();
@@ -2099,7 +2945,7 @@ mod tests {
                 .contains("valid values")
         );
         assert!(ws.generate_code("nope", None, None).is_err());
-        assert_eq!(ws.get_project("p").unwrap(), before);
+        assert_eq!(ws.get_project("p", false).unwrap(), before);
     }
 
     #[test]
@@ -2361,7 +3207,7 @@ mod tests {
         let mut ws = ws_with("p");
         ws.add_widget("p", "Button", 1.0, 2.0, None).unwrap();
         ws.add_widget("p", "Slider", 3.0, 4.0, None).unwrap();
-        serde_json::from_str(&ws.get_project("p").unwrap()).unwrap()
+        serde_json::from_str(&ws.get_project("p", false).unwrap()).unwrap()
     }
 
     #[test]
@@ -2537,7 +3383,10 @@ mod tests {
         ws.save_project("p", None).unwrap();
 
         ws.open_project("q", file_str).unwrap();
-        assert_eq!(ws.get_project("q").unwrap(), ws.get_project("p").unwrap());
+        assert_eq!(
+            ws.get_project("q", false).unwrap(),
+            ws.get_project("p", false).unwrap()
+        );
         // Ids continue after the loaded ones, and q has its own history.
         let w = ws.add_widget("q", "Button", 0.0, 0.0, None).unwrap();
         assert_eq!(w["id"], 3);

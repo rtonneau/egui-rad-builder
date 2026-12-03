@@ -230,6 +230,56 @@ impl Project {
         Ok(serde_json::to_string_pretty(self)?)
     }
 
+    /// Serializes the project as compact JSON text that loads back to the same project.
+    ///
+    /// Same as [`Project::to_json`] except that every widget field, and every prop, that the
+    /// loader would fill in with the same value is left out: `size` equal to the kind's default,
+    /// `z` equal to the id, `pos` at the origin, `area` Free (kept where the loader would
+    /// inherit another one from the parent), `parent` null, and the props equal to the kind's
+    /// default props (`props` itself when none is left). See [`Project::from_value`].
+    pub fn to_compact_json(&self) -> Result<String, ProjectError> {
+        Ok(serde_json::to_string_pretty(&self.to_compact_value()?)?)
+    }
+
+    fn to_compact_value(&self) -> Result<Value, ProjectError> {
+        let mut value = serde_json::to_value(self)?;
+        let Some(Value::Array(list)) = value.get_mut("widgets") else {
+            return Ok(value);
+        };
+        for (raw, w) in list.iter_mut().zip(&self.widgets) {
+            let Value::Object(fields) = raw else {
+                continue;
+            };
+            let default_props = serde_json::to_value(w.kind.default_props())?;
+            let default_size = serde_json::to_value(w.kind.default_size())?;
+            if fields.get("size") == Some(&default_size) {
+                fields.remove("size");
+            }
+            if w.z == w.id.as_z() {
+                fields.remove("z");
+            }
+            if w.pos == egui::Pos2::ZERO {
+                fields.remove("pos");
+            }
+            let parent_area = w.parent.and_then(|p| self.widget(p)).map(|p| p.area);
+            if w.area == DockArea::Free && parent_area.is_none_or(|a| a == DockArea::Free) {
+                fields.remove("area");
+            }
+            if w.parent.is_none() {
+                fields.remove("parent");
+            }
+            if let (Some(Value::Object(props)), Value::Object(defaults)) =
+                (fields.get_mut("props"), &default_props)
+            {
+                props.retain(|key, v| defaults.get(key) != Some(v));
+                if props.is_empty() {
+                    fields.remove("props");
+                }
+            }
+        }
+        Ok(value)
+    }
+
     /// Parses a project from JSON. Widget ids are not normalized; see
     /// [`Project::normalize_widget_ids`].
     ///
