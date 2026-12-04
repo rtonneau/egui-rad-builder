@@ -2314,6 +2314,46 @@ mod tests {
     }
 
     #[test]
+    fn a_group_move_and_a_handle_resize_are_one_undo_step_each() {
+        let mut app = nested_app();
+        // Wide enough for the Label 5 to lie inside: a group move keeps its widgets in.
+        app.project.canvas_size = vec2(900.0, 600.0);
+        let before = app.project.clone();
+        // The Group (with its three descendants) and the Label 5 are selected.
+        app.selected = vec![WidgetId::new(1), WidgetId::new(5)];
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        app_text(&mut app, &ctx, &mut time, "Generate Code");
+        let origin = app.areas.center.unwrap().origin;
+        // The top strip of the Label, away from the handle in its middle.
+        let from = origin + pos_of(&app, 5).to_vec2() + vec2(10.0, -3.0);
+        app_drag_points(&mut app, &ctx, &mut time, from, from + vec2(30.0, 20.0));
+        let delta = vec2(30.0, 20.0);
+        for (id, was) in before.widgets.iter().map(|w| (w.id.get(), w.pos)) {
+            assert_eq!(pos_of(&app, id), was + delta, "widget {id} moved once");
+        }
+        assert!(app.project.parent_problems().is_empty());
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo(), "one step for the group move");
+
+        // The right handle of the selected Label widens it, in one step.
+        app.selected = vec![WidgetId::new(5)];
+        app_frame(&mut app, &ctx, time, Vec::new());
+        time += 0.1;
+        let rect = app.last_drawn[&WidgetId::new(5)];
+        let from = crate::canvas::ResizeHandle::Right.center(rect);
+        app_drag_points(&mut app, &ctx, &mut time, from, from + vec2(40.0, 9.0));
+        let label = app.project.widget(WidgetId::new(5)).unwrap();
+        let was = before.widget(WidgetId::new(5)).unwrap();
+        assert_eq!(label.size, was.size + vec2(40.0, 0.0));
+        assert_eq!(label.pos, was.pos);
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo(), "one step for the resize");
+    }
+
+    #[test]
     fn fit_canvas_to_view_sizes_the_canvas_to_the_central_panel_in_one_undo_step() {
         let mut app = RadBuilderApp::default();
         let ctx = egui::Context::default();

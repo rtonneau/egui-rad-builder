@@ -953,11 +953,12 @@ pub struct WidgetProps {
     pub fill_width: bool,
     /// Fill the height of the parent (data only for now).
     pub fill_height: bool,
-    /// Lock the size against resizing (data only for now).
+    /// Lock the size against resizing: the canvas shows no resize handles (GUI canvas only).
     pub lock_size: bool,
-    /// Lock the position against moving (data only for now).
+    /// Lock the position against moving: the canvas does not drag it, and its resize handles keep
+    /// its top-left corner (GUI canvas only).
     pub lock_position: bool,
-    /// Keep the aspect ratio while resizing (data only for now).
+    /// Keep the aspect ratio while resizing with the handles of the canvas (GUI canvas only).
     pub keep_aspect: bool,
 }
 

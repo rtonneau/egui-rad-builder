@@ -62,7 +62,7 @@ cargo test
 
 1. Run the builder with `cargo run`.
 2. Drag widgets from the palette into the central canvas or enabled panel areas.
-3. Select a widget and edit its properties in the Inspector tab.
+3. Select a widget and edit its properties in the Inspector tab. Dragging a selected widget by its strips moves every selected widget placed by x/y by the same offset. A selected widget placed by x/y has 8 resize handles (corners and edge middles); the size snaps to the grid, Alt skips the snapping, and Shift resizes about the widget's centre.
 4. The canvas is the window of the generated app; its edge is drawn and the area outside it dimmed. Resize it by dragging its right or bottom edge or its corner, or with View → Fit canvas to view; the Settings menu also sets canvas size, grid size, snap to grid, panel visibility, and code generation options.
 5. Use Preview mode or `F5` to interact with the designed UI without selection handles.
 6. Click `Generate Code` or press `Ctrl+G`.
@@ -105,7 +105,7 @@ Props added in format 2, all optional. Each one applies only to the kinds named;
 | `disabled_tooltip` | any widget: tooltip shown while `enabled` is false |
 | `text_color`, `weak`, `strong`, `italics`, `text_size` | text widgets: Label, Heading, Small, Monospace, Button, Image + Text Button, Checkbox, Selectable Label, Link, Collapsing Header, and the title of a Group |
 | `flow` | containers, see above |
-| `fill_width`, `fill_height`, `lock_position`, `lock_size`, `keep_aspect` | any widget, default false. Stored only for now: Fill width/height, Lock position/size and Keep aspect ratio take effect in a later release and do not change the generated code. The inspector shows them in a "Layout" block |
+| `fill_width`, `fill_height`, `lock_position`, `lock_size`, `keep_aspect` | any widget, default false. The inspector shows them in a "Layout" block. Lock position, Lock size and Keep aspect ratio act on the GUI canvas only: a widget with `lock_position` is selected but not dragged by its strips and keeps its top-left corner when resized (right, bottom and bottom-right handles only), one with `lock_size` has no resize handles, and `keep_aspect` keeps the ratio while a handle resizes it; MCP and inspector edits ignore them, and so does the generated code. Fill width/height are stored only for now and take effect in a later release |
 | `striped`, `columns` | `striped`: Grid. `columns`: Columns and Grid |
 
 Example, with defaults left out:

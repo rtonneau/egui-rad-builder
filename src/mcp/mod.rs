@@ -396,9 +396,9 @@ fn props_schema() -> Value {
             "striped": { "type": "boolean", "description": "Shade every other row (grid only)." },
             "fill_width": { "type": "boolean", "description": "Fill the width of the parent (any widget). Stored only for now; it has no effect on the canvas or the generated code yet." },
             "fill_height": { "type": "boolean", "description": "Fill the height of the parent (any widget). Stored only for now; it has no effect on the canvas or the generated code yet." },
-            "lock_size": { "type": "boolean", "description": "Lock the size against resizing (any widget). Stored only for now; it has no effect yet." },
-            "lock_position": { "type": "boolean", "description": "Lock the position against moving (any widget). Stored only for now; it has no effect yet." },
-            "keep_aspect": { "type": "boolean", "description": "Keep the aspect ratio while resizing (any widget). Stored only for now; it has no effect yet." }
+            "lock_size": { "type": "boolean", "description": "Lock the size against resizing (any widget): the GUI canvas shows no resize handles on it. GUI only: MCP and inspector edits still change the size, and the generated code ignores it." },
+            "lock_position": { "type": "boolean", "description": "Lock the position against moving (any widget): on the GUI canvas a drag of its strips only selects it, a group drag leaves it in place, and a resize keeps its top-left corner (only the right, bottom and bottom-right handles, no Shift centring). A child in a flow can still be re-dropped. GUI only: MCP and inspector edits still change the position, and the generated code ignores it." },
+            "keep_aspect": { "type": "boolean", "description": "Keep the aspect ratio while resizing (any widget): a resize handle on the GUI canvas keeps the width to height ratio (an edge handle adjusts the other side too). GUI only: MCP and inspector edits ignore it, and so does the generated code." }
         }
     })
 }
