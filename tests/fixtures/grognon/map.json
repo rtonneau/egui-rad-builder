@@ -1,0 +1,495 @@
+{
+ "widgets": [
+  {
+   "area": "Free",
+   "id": 1,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 8,
+    "y": 8
+   },
+   "size": {
+    "x": 120,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Map: Sort 1",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 2,
+   "kind": {
+    "t": "Separator"
+   },
+   "pos": {
+    "x": 136,
+    "y": 6
+   },
+   "size": {
+    "x": 8,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 3,
+   "kind": {
+    "t": "ComboBox"
+   },
+   "pos": {
+    "x": 150,
+    "y": 6
+   },
+   "size": {
+    "x": 90,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [
+     "Grey",
+     "Heat"
+    ],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 1,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 4,
+   "kind": {
+    "t": "Slider"
+   },
+   "pos": {
+    "x": 250,
+    "y": 6
+   },
+   "size": {
+    "x": 300,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 8.0,
+    "min": 0.25,
+    "month": 1,
+    "selected": 0,
+    "text": "Zoom",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 1.0,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 5,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 560,
+    "y": 6
+   },
+   "size": {
+    "x": 60,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Fit",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 6,
+   "kind": {
+    "t": "Separator"
+   },
+   "pos": {
+    "x": 628,
+    "y": 6
+   },
+   "size": {
+    "x": 8,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 7,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 644,
+    "y": 8
+   },
+   "size": {
+    "x": 240,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "12345 events, max 87",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 8,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 8,
+    "y": 42
+   },
+   "size": {
+    "x": 16,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "0",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 9,
+   "kind": {
+    "t": "Placeholder"
+   },
+   "pos": {
+    "x": 28,
+    "y": 48
+   },
+   "size": {
+    "x": 160,
+    "y": 12
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Colour legend",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 10,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 194,
+    "y": 42
+   },
+   "size": {
+    "x": 40,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "87",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 11,
+   "kind": {
+    "t": "Placeholder"
+   },
+   "pos": {
+    "x": 8,
+    "y": 72
+   },
+   "size": {
+    "x": 884,
+    "y": 490
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Map image: one pixel per map pixel, coloured on the Grey or Heat scale, scaled to fit x zoom (click selects a pixel)",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 12,
+   "kind": {
+    "t": "Small"
+   },
+   "pos": {
+    "x": 8,
+    "y": 570
+   },
+   "size": {
+    "x": 884,
+    "y": 22
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Point at the map to read a pixel; click to keep it",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  }
+ ],
+ "canvas_size": {
+  "x": 900,
+  "y": 600
+ },
+ "panel_top_enabled": false,
+ "panel_bottom_enabled": false,
+ "panel_left_enabled": false,
+ "panel_right_enabled": false
+}

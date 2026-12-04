@@ -32,6 +32,9 @@ pub(crate) struct History {
     max_depth: usize,
     /// Pending snapshot captured at the start of an interactive action (drag, resize, slider, etc.)
     pending_snapshot: Option<HistorySnapshot>,
+    /// Counts the calls that change the stacks (`push`, `undo`, `redo`, `clear`), taken or not,
+    /// so that a caller can tell whether the history was touched between two points.
+    revision: u64,
 }
 
 impl History {
@@ -42,7 +45,13 @@ impl History {
             redo_stack: Vec::new(),
             max_depth: max_depth.max(1),
             pending_snapshot: None,
+            revision: 0,
         }
+    }
+
+    /// The number of calls so far that touch the stacks (`push`, `undo`, `redo`, `clear`).
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Returns `true` if there are actions that can be undone.
@@ -58,6 +67,7 @@ impl History {
     /// Pushes a discrete snapshot onto the undo stack.
     /// Clears any redo history and discards any pending interactive snapshot.
     pub(crate) fn push(&mut self, snapshot: HistorySnapshot) {
+        self.revision += 1;
         self.pending_snapshot = None;
         if let Some(top) = self.undo_stack.last()
             && top.project == snapshot.project
@@ -88,7 +98,6 @@ impl History {
     }
 
     /// Returns whether an interactive action is currently pending.
-    #[allow(dead_code)]
     pub(crate) fn has_pending(&self) -> bool {
         self.pending_snapshot.is_some()
     }
@@ -102,6 +111,7 @@ impl History {
     /// Undoes the last operation, moving the current state to the redo stack
     /// and returning the prior snapshot to be restored.
     pub(crate) fn undo(&mut self, current: HistorySnapshot) -> Option<HistorySnapshot> {
+        self.revision += 1;
         self.pending_snapshot = None;
         if let Some(prev) = self.undo_stack.pop() {
             self.redo_stack.push(current);
@@ -114,6 +124,7 @@ impl History {
     /// Redoes the last undone operation, moving the current state to the undo stack
     /// and returning the next snapshot to be restored.
     pub(crate) fn redo(&mut self, current: HistorySnapshot) -> Option<HistorySnapshot> {
+        self.revision += 1;
         self.pending_snapshot = None;
         if let Some(next) = self.redo_stack.pop() {
             self.undo_stack.push(current);
@@ -125,6 +136,7 @@ impl History {
 
     /// Clears all undo and redo history.
     pub(crate) fn clear(&mut self) {
+        self.revision += 1;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.pending_snapshot = None;
@@ -152,6 +164,7 @@ mod tests {
             z: id as i32,
             area: DockArea::Free,
             props: WidgetProps::default(),
+            parent: None,
         }
     }
 

@@ -105,6 +105,8 @@ pub enum WidgetCategory {
     Display,
     /// Layout, grouping, and window-like controls.
     Containers,
+    /// Invisible containers that place their children in a flow (rows, columns, grids).
+    Layout,
     /// Specialized controls with more complex behavior or generated code.
     Advanced,
 }
@@ -118,6 +120,7 @@ impl WidgetCategory {
             WidgetCategory::Input,
             WidgetCategory::Display,
             WidgetCategory::Containers,
+            WidgetCategory::Layout,
             WidgetCategory::Advanced,
         ]
     }
@@ -129,6 +132,7 @@ impl WidgetCategory {
             WidgetCategory::Input => "Input",
             WidgetCategory::Display => "Display",
             WidgetCategory::Containers => "Containers",
+            WidgetCategory::Layout => "Layout",
             WidgetCategory::Advanced => "Advanced",
         }
     }
@@ -156,6 +160,47 @@ pub struct Widget {
     pub area: DockArea,
     /// Kind-specific properties.
     pub props: WidgetProps,
+    /// Container this widget is nested in, if any. The link only counts while it is valid: the
+    /// parent exists, is a container, lies in the same dock area and does not close a cycle (see
+    /// [`crate::project::Project::parent_problems`]). `pos` stays in canvas coordinates, not
+    /// relative to the parent.
+    #[serde(default)]
+    pub parent: Option<WidgetId>,
+}
+
+impl Widget {
+    /// Whether this widget places its children in a flow, in list order, by egui's layout (the
+    /// x/y of a child then mean nothing): a Layout kind always does, and Group, CollapsingHeader,
+    /// Window and ScrollBox do while `flow` is set.
+    pub fn places_children_in_flow(&self) -> bool {
+        self.kind.is_layout() || (self.kind.has_flow_prop() && self.props.flow)
+    }
+
+    /// Design-time content origin of this widget as a container: the offset from the top-left
+    /// corner of its rect to the origin of its content, in canvas units (see
+    /// [`WidgetKind::content_inset`], which this refines). The generated code and the designer
+    /// read it to place the children of the container.
+    ///
+    /// A CollapsingHeader's body starts below its header row, and the row grows with the title
+    /// `text_size`: egui's row is the title's height (about 1.16 times the size plus 1.5 points,
+    /// measured against egui 0.33.3 from size 15 to 64, within a point) and at least 18, then
+    /// 3 points of spacing. The other kinds do not depend on their props.
+    pub fn content_inset(&self) -> Vec2 {
+        match self.kind {
+            WidgetKind::CollapsingHeader => {
+                let title = self
+                    .props
+                    .text_size
+                    .filter(|size| size.is_finite() && *size > 0.0)
+                    .map_or(0.0, |size| 1.163 * size + 1.55);
+                Vec2::new(
+                    COLLAPSING_HEADER_CONTENT_INSET.x,
+                    title.max(COLLAPSING_HEADER_MIN_ROW) + COLLAPSING_HEADER_SPACING,
+                )
+            }
+            kind => kind.content_inset(),
+        }
+    }
 }
 
 /// The egui control a [`Widget`] represents.
@@ -230,9 +275,95 @@ pub enum WidgetKind {
     Columns,
     /// Floating window with a title bar.
     Window,
+    /// Invisible container that places its children in a row, left to right.
+    Horizontal,
+    /// Invisible container that places its children in a column, top to bottom.
+    Vertical,
+    /// Invisible container that places its children in a row that wraps onto the next line.
+    HorizontalWrapped,
+    /// Invisible container that places its children in a row, right to left.
+    RightToLeft,
+    /// Invisible container that places its children in a grid with a fixed column count.
+    Grid,
 }
 
+/// Content origin of a [`WidgetKind::Group`] frame: the inner margin (6) and the stroke (1) of
+/// `egui::Frame::group`.
+const GROUP_CONTENT_INSET: Vec2 = Vec2::new(7.0, 7.0);
+
+/// Content origin of a [`WidgetKind::CollapsingHeader`] body with the default title size: the
+/// indent of the body (`spacing.indent`, 18) and the header row (18) plus `item_spacing.y` (3).
+const COLLAPSING_HEADER_CONTENT_INSET: Vec2 = Vec2::new(18.0, 21.0);
+
+/// Height of the header row of a collapsing header, at least this (`interact_size.y`).
+const COLLAPSING_HEADER_MIN_ROW: f32 = 18.0;
+
+/// Vertical space between the header row and the body of a collapsing header
+/// (`item_spacing.y`).
+const COLLAPSING_HEADER_SPACING: f32 = 3.0;
+
+/// Content origin of a [`WidgetKind::Window`]: the window margin (6) and the stroke (1) on the
+/// left, and the title bar (the heading font height plus the window margin) and the stroke
+/// below it on top.
+const WINDOW_CONTENT_INSET: Vec2 = Vec2::new(7.0, 40.7);
+
 impl WidgetKind {
+    /// Whether widgets of this kind are containers: they can hold other widgets as children (see
+    /// [`Widget::parent`]).
+    pub const fn is_container(&self) -> bool {
+        self.is_layout()
+            || matches!(
+                self,
+                WidgetKind::Group
+                    | WidgetKind::CollapsingHeader
+                    | WidgetKind::Window
+                    | WidgetKind::ScrollBox
+            )
+    }
+
+    /// Whether this kind is a Layout kind: an invisible container whose only job is to place its
+    /// children in a flow (Horizontal, Vertical, HorizontalWrapped, RightToLeft, Grid). It always
+    /// places them in order, so it has no `flow` prop.
+    pub const fn is_layout(&self) -> bool {
+        matches!(
+            self,
+            WidgetKind::Horizontal
+                | WidgetKind::Vertical
+                | WidgetKind::HorizontalWrapped
+                | WidgetKind::RightToLeft
+                | WidgetKind::Grid
+        )
+    }
+
+    /// Whether this kind is a visible container with a `flow` prop: Group, CollapsingHeader,
+    /// Window and ScrollBox.
+    pub const fn has_flow_prop(&self) -> bool {
+        self.is_container() && !self.is_layout()
+    }
+
+    /// Design-time content origin of a container: the offset, in canvas units, from the top-left
+    /// corner of its rect to the origin of its content. A child at canvas position `pos` of a
+    /// container at `container.pos` is placed at `pos - container.pos - inset` from the origin of
+    /// the container's content in the generated code. The designer and the generator both read
+    /// these constants, so they agree on where the children are.
+    ///
+    /// The values are what egui 0.33 lays out with its default style and fonts: a `Frame::group`
+    /// (Group), the indented body below the header row of a `CollapsingHeader`, and the content
+    /// below the title bar of a `Window`. A `ScrollArea` (ScrollBox) starts its content at its own
+    /// corner. Every other kind has no content and returns zero.
+    ///
+    /// This is the inset of a widget with the default styling. The header row of a
+    /// CollapsingHeader grows with the size of its title, so use [`Widget::content_inset`], which
+    /// knows the props, for a widget at hand.
+    pub const fn content_inset(&self) -> Vec2 {
+        match self {
+            WidgetKind::Group => GROUP_CONTENT_INSET,
+            WidgetKind::CollapsingHeader => COLLAPSING_HEADER_CONTENT_INSET,
+            WidgetKind::Window => WINDOW_CONTENT_INSET,
+            _ => Vec2::ZERO,
+        }
+    }
+
     /// Returns the category this widget belongs to (for palette organization)
     #[allow(dead_code)]
     pub const fn category(&self) -> WidgetCategory {
@@ -275,6 +406,13 @@ impl WidgetKind {
             | WidgetKind::TabBar
             | WidgetKind::Window
             | WidgetKind::CollapsingHeader => WidgetCategory::Containers,
+
+            // Layout: invisible containers that place their children in a flow
+            WidgetKind::Horizontal
+            | WidgetKind::Vertical
+            | WidgetKind::HorizontalWrapped
+            | WidgetKind::RightToLeft
+            | WidgetKind::Grid => WidgetCategory::Layout,
 
             // Advanced: complex or specialized widgets
             WidgetKind::MenuButton | WidgetKind::Tree | WidgetKind::Code => {
@@ -321,6 +459,11 @@ impl WidgetKind {
             WidgetKind::TabBar => "Tab Bar",
             WidgetKind::Columns => "Columns",
             WidgetKind::Window => "Window",
+            WidgetKind::Horizontal => "Horizontal",
+            WidgetKind::Vertical => "Vertical",
+            WidgetKind::HorizontalWrapped => "Horizontal Wrapped",
+            WidgetKind::RightToLeft => "Right To Left",
+            WidgetKind::Grid => "Grid",
         }
     }
 
@@ -328,39 +471,96 @@ impl WidgetKind {
     pub const fn description(&self) -> &'static str {
         match self {
             WidgetKind::MenuButton => "Drop-down menu button.",
-            WidgetKind::Label => "Plain text label.",
-            WidgetKind::Heading => "Large heading text.",
-            WidgetKind::Small => "Small secondary text.",
-            WidgetKind::Monospace => "Monospace text.",
-            WidgetKind::Button => "Clickable button.",
-            WidgetKind::ImageTextButton => "Button with an icon and text.",
-            WidgetKind::Checkbox => "Checkbox with a label.",
-            WidgetKind::TextEdit => "Single-line text input.",
-            WidgetKind::TextArea => "Multi-line text input.",
-            WidgetKind::Slider => "Numeric slider.",
+            WidgetKind::Label => {
+                "Plain text label. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::Heading => {
+                "Large heading text. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::Small => {
+                "Small secondary text. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::Monospace => {
+                "Monospace text. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::Button => {
+                "Clickable button. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::ImageTextButton => {
+                "Button with an icon and text. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::Checkbox => {
+                "Checkbox with a label. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
+            WidgetKind::TextEdit => {
+                "Single-line text input. `text` is the initial value, `hint` the placeholder."
+            }
+            WidgetKind::TextArea => {
+                "Multi-line text input. `text` is the initial value, `hint` the placeholder."
+            }
+            WidgetKind::Slider => {
+                "Numeric slider. Uses the number format props prefix, suffix, decimals, step and logarithmic."
+            }
             WidgetKind::ProgressBar => "Progress bar.",
             WidgetKind::RadioGroup => "Group of radio buttons.",
-            WidgetKind::Link => "Clickable link-style label.",
+            WidgetKind::Link => {
+                "Clickable link-style label. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
             WidgetKind::Hyperlink => "Hyperlink to a URL.",
-            WidgetKind::SelectableLabel => "Label that can be toggled selected.",
+            WidgetKind::SelectableLabel => {
+                "Label that can be toggled selected. Uses the text style props text_color, text_size, weak, strong and italics."
+            }
             WidgetKind::ComboBox => "Drop-down selection box.",
-            WidgetKind::Separator => "Horizontal separator line.",
-            WidgetKind::CollapsingHeader => "Collapsible section header.",
+            WidgetKind::Separator => {
+                "Separator line: horizontal, or vertical when the widget is taller than wide."
+            }
+            WidgetKind::CollapsingHeader => {
+                "Collapsible section header. Uses the text style props text_color, text_size, weak, strong and italics. With `flow` true its children are placed in order below the header, otherwise at their own x/y."
+            }
             WidgetKind::DatePicker => "Date picker button.",
-            WidgetKind::AngleSelector => "Angle selection control.",
-            WidgetKind::Password => "Password text input.",
+            WidgetKind::AngleSelector => {
+                "Angle selection control: a slider in degrees that always shows the degree sign."
+            }
+            WidgetKind::Password => {
+                "Password text input. `text` is the initial value, `hint` the placeholder."
+            }
             WidgetKind::Tree => "Tree of nested labels.",
-            WidgetKind::DragValue => "Compact draggable numeric input.",
-            WidgetKind::Spinner => "Loading spinner.",
+            WidgetKind::DragValue => {
+                "Compact draggable numeric input; `text` is the label on its left. Uses the number format props prefix, suffix, decimals and speed."
+            }
+            WidgetKind::Spinner => {
+                "Loading spinner; `text`, when not empty, is a label shown beside it."
+            }
             WidgetKind::ColorPicker => "RGBA color picker.",
             WidgetKind::Code => "Monospace code editor.",
             WidgetKind::Image => "Image placeholder with a URI.",
             WidgetKind::Placeholder => "Colored rectangle for layout mockups.",
-            WidgetKind::Group => "Bordered container with a title.",
-            WidgetKind::ScrollBox => "Scrollable content area.",
+            WidgetKind::Group => {
+                "Bordered container with a title. Uses (on the title) the text style props text_color, text_size, weak, strong and italics. With `flow` true its children are placed in order by the group's layout (`horizontal` lays them out in a row), otherwise at their own x/y."
+            }
+            WidgetKind::ScrollBox => {
+                "Scrollable content area. With `flow` true its children are placed in order by the scroll area's layout, otherwise at their own x/y."
+            }
             WidgetKind::TabBar => "Tab selection bar.",
             WidgetKind::Columns => "Multi-column layout container.",
-            WidgetKind::Window => "Floating window with a title bar.",
+            WidgetKind::Window => {
+                "Floating window with a title bar. With `flow` true its children are placed in order by the window's layout, otherwise at their own x/y."
+            }
+            WidgetKind::Horizontal => {
+                "Invisible layout: its children (in list order) are placed left to right, `ui.horizontal`. Placed by x/y and size only when it is not itself in a flow. Has no tooltip of its own: put tooltips on the children."
+            }
+            WidgetKind::Vertical => {
+                "Invisible layout: its children (in list order) are placed top to bottom, `ui.vertical`. Placed by x/y and size only when it is not itself in a flow. Has no tooltip of its own: put tooltips on the children."
+            }
+            WidgetKind::HorizontalWrapped => {
+                "Invisible layout: its children (in list order) are placed left to right and wrap onto the next line, `ui.horizontal_wrapped`. Placed by x/y and size only when it is not itself in a flow. Has no tooltip of its own: put tooltips on the children."
+            }
+            WidgetKind::RightToLeft => {
+                "Invisible layout: its children (in list order) are placed right to left, `Layout::right_to_left`. Placed by x/y and size only when it is not itself in a flow. Has no tooltip of its own: put tooltips on the children."
+            }
+            WidgetKind::Grid => {
+                "Invisible layout: its children (in list order) fill a grid row by row with `columns` columns, `egui::Grid`; `striped` shades every other row. Placed by x/y and size only when it is not itself in a flow. Has no tooltip of its own: put tooltips on the children."
+            }
         }
     }
 
@@ -412,6 +612,11 @@ impl WidgetKind {
             WidgetKind::MenuButton,
             WidgetKind::Tree,
             WidgetKind::Code,
+            WidgetKind::Horizontal,
+            WidgetKind::Vertical,
+            WidgetKind::HorizontalWrapped,
+            WidgetKind::RightToLeft,
+            WidgetKind::Grid,
         ]
     }
 
@@ -454,6 +659,11 @@ impl WidgetKind {
             WidgetKind::TabBar => vec2(300.0, 32.0),
             WidgetKind::Columns => vec2(300.0, 120.0),
             WidgetKind::Window => vec2(280.0, 180.0),
+            WidgetKind::Horizontal => vec2(300.0, 36.0),
+            WidgetKind::Vertical => vec2(200.0, 120.0),
+            WidgetKind::HorizontalWrapped => vec2(300.0, 72.0),
+            WidgetKind::RightToLeft => vec2(300.0, 36.0),
+            WidgetKind::Grid => vec2(300.0, 100.0),
         }
     }
 
@@ -487,7 +697,8 @@ impl WidgetKind {
                 ..Default::default()
             },
             WidgetKind::TextEdit => WidgetProps {
-                text: "Type here".into(),
+                text: "".into(),
+                hint: "Type here".into(),
                 ..Default::default()
             },
             WidgetKind::Slider => WidgetProps {
@@ -542,6 +753,7 @@ impl WidgetKind {
             WidgetKind::CollapsingHeader => WidgetProps {
                 text: "Section".into(),
                 checked: true, // default open
+                flow: true,
                 ..Default::default()
             },
             WidgetKind::DatePicker => WidgetProps {
@@ -559,7 +771,8 @@ impl WidgetKind {
                 ..Default::default()
             },
             WidgetKind::Password => WidgetProps {
-                text: "password".into(),
+                text: "".into(),
+                hint: "password".into(),
                 ..Default::default()
             },
             WidgetKind::Tree => {
@@ -591,7 +804,10 @@ impl WidgetKind {
                 max: 100.0,
                 ..Default::default()
             },
-            WidgetKind::Spinner => WidgetProps::default(),
+            WidgetKind::Spinner => WidgetProps {
+                text: "".into(),
+                ..Default::default()
+            },
             WidgetKind::ColorPicker => WidgetProps {
                 text: "Color".into(),
                 color: [100, 149, 237, 255],
@@ -625,10 +841,12 @@ impl WidgetKind {
             },
             WidgetKind::Group => WidgetProps {
                 text: "Group".into(),
+                flow: true,
                 ..Default::default()
             },
             WidgetKind::ScrollBox => WidgetProps {
                 text: "Scroll content here...".into(),
+                flow: true,
                 ..Default::default()
             },
             WidgetKind::TabBar => WidgetProps {
@@ -643,6 +861,20 @@ impl WidgetKind {
             },
             WidgetKind::Window => WidgetProps {
                 text: "Window Title".into(),
+                flow: true,
+                ..Default::default()
+            },
+            WidgetKind::Horizontal
+            | WidgetKind::Vertical
+            | WidgetKind::HorizontalWrapped
+            | WidgetKind::RightToLeft => WidgetProps {
+                text: self.display_name().into(),
+                ..Default::default()
+            },
+            WidgetKind::Grid => WidgetProps {
+                text: "Grid".into(),
+                columns: 2,
+                striped: true,
                 ..Default::default()
             },
         }
@@ -684,8 +916,104 @@ pub struct WidgetProps {
     pub horizontal: bool,
     /// Whether the widget is enabled.
     pub enabled: bool,
-    /// Column count (columns widget).
+    /// Column count (columns widget, grid).
     pub columns: usize,
+    /// Placeholder shown while a text input is empty.
+    pub hint: String,
+    /// Text shown before the number (drag value, slider).
+    pub prefix: String,
+    /// Text shown after the number (drag value, slider).
+    pub suffix: String,
+    /// Fixed number of decimals shown (drag value, slider); `None` for automatic.
+    pub decimals: Option<usize>,
+    /// Step the value snaps to (slider); `None` for continuous.
+    pub step: Option<f64>,
+    /// Drag speed in value units per pixel (drag value).
+    pub speed: f64,
+    /// Logarithmic scale (slider).
+    pub logarithmic: bool,
+    /// Tooltip shown while the widget is disabled (empty for none).
+    pub disabled_tooltip: String,
+    /// RGBA text color; `None` keeps the theme color.
+    pub text_color: Option<[u8; 4]>,
+    /// Weak (dimmed) text.
+    pub weak: bool,
+    /// Strong (emphasized) text.
+    pub strong: bool,
+    /// Italic text.
+    pub italics: bool,
+    /// Text size in points; `None` keeps the style's size.
+    pub text_size: Option<f32>,
+    /// Place the children in order by the container's layout instead of at their own x/y (group,
+    /// collapsing header, window, scroll box; a layout kind always does).
+    pub flow: bool,
+    /// Shade every other row (grid).
+    pub striped: bool,
+}
+
+impl WidgetProps {
+    /// `text` as an `egui::RichText` styled by `text_color`, `text_size`, `weak`, `strong` and
+    /// `italics`; unset props leave it plain. Used by the canvas for the text kinds.
+    pub fn rich_text(&self, text: impl Into<String>) -> egui::RichText {
+        let mut rich = egui::RichText::new(text);
+        if let Some([r, g, b, a]) = self.text_color {
+            rich = rich.color(egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+        }
+        if let Some(size) = self
+            .text_size
+            .filter(|size| size.is_finite() && *size > 0.0)
+        {
+            rich = rich.size(size);
+        }
+        if self.weak {
+            rich = rich.weak();
+        }
+        if self.strong {
+            rich = rich.strong();
+        }
+        if self.italics {
+            rich = rich.italics();
+        }
+        rich
+    }
+
+    /// Gives a slider the number format of the props: `prefix`, `suffix`, `decimals`, `step` and
+    /// `logarithmic`.
+    pub fn format_slider<'a>(&self, slider: egui::Slider<'a>) -> egui::Slider<'a> {
+        let mut slider = slider.logarithmic(self.logarithmic);
+        if !self.prefix.is_empty() {
+            slider = slider.prefix(&self.prefix);
+        }
+        if !self.suffix.is_empty() {
+            slider = slider.suffix(&self.suffix);
+        }
+        if let Some(decimals) = self.decimals {
+            slider = slider.fixed_decimals(decimals);
+        }
+        if let Some(step) = self.step.filter(|step| step.is_finite() && *step > 0.0) {
+            slider = slider.step_by(step);
+        }
+        slider
+    }
+
+    /// Gives a drag value the number format of the props: `prefix`, `suffix`, `decimals` and
+    /// `speed`.
+    pub fn format_drag_value<'a>(&self, drag: egui::DragValue<'a>) -> egui::DragValue<'a> {
+        let mut drag = drag;
+        if !self.prefix.is_empty() {
+            drag = drag.prefix(&self.prefix);
+        }
+        if !self.suffix.is_empty() {
+            drag = drag.suffix(&self.suffix);
+        }
+        if let Some(decimals) = self.decimals {
+            drag = drag.fixed_decimals(decimals);
+        }
+        if self.speed.is_finite() && self.speed > 0.0 {
+            drag = drag.speed(self.speed);
+        }
+        drag
+    }
 }
 
 impl Default for WidgetProps {
@@ -708,6 +1036,21 @@ impl Default for WidgetProps {
             horizontal: false,
             enabled: true,
             columns: 2,
+            hint: String::new(),
+            prefix: String::new(),
+            suffix: String::new(),
+            decimals: None,
+            step: None,
+            speed: 1.0,
+            logarithmic: false,
+            disabled_tooltip: String::new(),
+            text_color: None,
+            weak: false,
+            strong: false,
+            italics: false,
+            text_size: None,
+            flow: false,
+            striped: false,
         }
     }
 }
@@ -822,6 +1165,339 @@ mod tests {
     }
 
     #[test]
+    fn rich_text_applies_only_the_set_styles() {
+        let plain = WidgetProps::default().rich_text("x");
+        assert_eq!(plain, egui::RichText::new("x"));
+
+        let props = WidgetProps {
+            text_color: Some([1, 2, 3, 4]),
+            text_size: Some(20.0),
+            weak: true,
+            strong: true,
+            italics: true,
+            ..WidgetProps::default()
+        };
+        let expected = egui::RichText::new("x")
+            .color(egui::Color32::from_rgba_unmultiplied(1, 2, 3, 4))
+            .size(20.0)
+            .weak()
+            .strong()
+            .italics();
+        assert_eq!(props.rich_text("x"), expected);
+        // A size that is not positive and finite is ignored.
+        let bad = WidgetProps {
+            text_size: Some(f32::NAN),
+            ..WidgetProps::default()
+        };
+        assert_eq!(bad.rich_text("x"), egui::RichText::new("x"));
+    }
+
+    #[test]
+    fn kind_descriptions_say_which_props_they_use() {
+        for kind in [
+            WidgetKind::Label,
+            WidgetKind::Heading,
+            WidgetKind::Small,
+            WidgetKind::Monospace,
+            WidgetKind::Button,
+            WidgetKind::ImageTextButton,
+            WidgetKind::Checkbox,
+            WidgetKind::SelectableLabel,
+            WidgetKind::Link,
+            WidgetKind::CollapsingHeader,
+            WidgetKind::Group,
+        ] {
+            assert!(kind.description().contains("text_color"), "{kind:?}");
+        }
+        for (kind, props) in [
+            (WidgetKind::Slider, "logarithmic"),
+            (WidgetKind::DragValue, "speed"),
+            (WidgetKind::TextEdit, "hint"),
+            (WidgetKind::TextArea, "hint"),
+            (WidgetKind::Password, "hint"),
+            (WidgetKind::Spinner, "label"),
+            (WidgetKind::Separator, "vertical"),
+        ] {
+            assert!(kind.description().contains(props), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn layout_kinds_are_invisible_containers_that_always_flow() {
+        let layouts = [
+            WidgetKind::Horizontal,
+            WidgetKind::Vertical,
+            WidgetKind::HorizontalWrapped,
+            WidgetKind::RightToLeft,
+            WidgetKind::Grid,
+        ];
+        for kind in WidgetKind::all() {
+            assert_eq!(kind.is_layout(), layouts.contains(kind), "{kind:?}");
+            assert_eq!(
+                kind.category() == WidgetCategory::Layout,
+                kind.is_layout(),
+                "{kind:?}"
+            );
+            // A visible container has the `flow` prop; a layout kind needs none.
+            assert_eq!(
+                kind.has_flow_prop(),
+                kind.is_container() && !kind.is_layout(),
+                "{kind:?}"
+            );
+            let widget = Widget {
+                id: WidgetId::new(1),
+                kind: *kind,
+                pos: pos2(0.0, 0.0),
+                size: kind.default_size(),
+                z: 1,
+                area: DockArea::Free,
+                props: kind.default_props(),
+                parent: None,
+            };
+            // A new visible container flows, a leaf has no children to place.
+            assert_eq!(
+                widget.places_children_in_flow(),
+                kind.is_container(),
+                "{kind:?}"
+            );
+            assert_eq!(widget.props.flow, kind.has_flow_prop(), "{kind:?}");
+            assert!(kind.default_size().x > 0.0 && kind.default_size().y > 0.0);
+        }
+        // `flow` off makes a visible container place its children by x/y; a layout kind ignores it.
+        let mut group = WidgetKind::Group.default_props();
+        group.flow = false;
+        let group = Widget {
+            id: WidgetId::new(1),
+            kind: WidgetKind::Group,
+            pos: pos2(0.0, 0.0),
+            size: WidgetKind::Group.default_size(),
+            z: 1,
+            area: DockArea::Free,
+            props: group,
+            parent: None,
+        };
+        assert!(!group.places_children_in_flow());
+        let mut row = group.clone();
+        row.kind = WidgetKind::Horizontal;
+        assert!(row.places_children_in_flow());
+        // The grid has its own props: columns and striping.
+        let grid = WidgetKind::Grid.default_props();
+        assert_eq!(grid.columns, 2);
+        assert!(grid.striped);
+        assert!(!WidgetKind::Horizontal.default_props().striped);
+    }
+
+    #[test]
+    fn container_kinds_are_the_ones_that_hold_children() {
+        let containers: Vec<WidgetKind> = WidgetKind::all()
+            .iter()
+            .copied()
+            .filter(WidgetKind::is_container)
+            .collect();
+        assert_eq!(containers.len(), 9, "{containers:?}");
+        for kind in [
+            WidgetKind::Group,
+            WidgetKind::CollapsingHeader,
+            WidgetKind::Window,
+            WidgetKind::ScrollBox,
+            WidgetKind::Horizontal,
+            WidgetKind::Vertical,
+            WidgetKind::HorizontalWrapped,
+            WidgetKind::RightToLeft,
+            WidgetKind::Grid,
+        ] {
+            assert!(kind.is_container(), "{kind:?}");
+        }
+        // Only a container has a content origin of its own.
+        for kind in WidgetKind::all() {
+            if !kind.is_container() {
+                assert_eq!(kind.content_inset(), Vec2::ZERO, "{kind:?}");
+            }
+        }
+    }
+
+    /// Runs `show` for a few frames of a headless egui context (a window needs two to get through
+    /// its sizing pass) at `pixels_per_point`; only the last frame's measurements matter.
+    fn run_frames_at(pixels_per_point: f32, mut show: impl FnMut(&egui::Context)) {
+        let ctx = egui::Context::default();
+        for frame in 0..4 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 900.0),
+                )),
+                time: Some(f64::from(frame) * 0.1),
+                predicted_dt: 0.1,
+                ..Default::default()
+            };
+            if let Some(viewport) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+                viewport.native_pixels_per_point = Some(pixels_per_point);
+            }
+            let _ = ctx.run(input, |ctx| show(ctx));
+        }
+    }
+
+    fn run_frames(show: impl FnMut(&egui::Context)) {
+        run_frames_at(1.0, show);
+    }
+
+    /// The designer and the generator place the children of a container from
+    /// `WidgetKind::content_inset`; this is where egui really starts the content of each
+    /// container, measured the way the generated code measures it (`ui.min_rect().min` first
+    /// thing in the body). It fails when an egui update moves the content.
+    #[test]
+    fn content_insets_match_the_egui_layout() {
+        // For each container: where its rect starts and where its content starts.
+        let mut starts: Vec<(WidgetKind, Pos2, Pos2)> = Vec::new();
+        let mut scroll_content = None;
+        run_frames(|ctx| {
+            starts.clear();
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let canvas = ui.min_rect().min;
+                let rect_at = |x: f32, y: f32| {
+                    egui::Rect::from_min_size(canvas + egui::vec2(x, y), egui::vec2(250.0, 150.0))
+                };
+                let rect = rect_at(50.0, 40.0);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        starts.push((WidgetKind::Group, rect.min, ui.min_rect().min));
+                    });
+                });
+                let rect = rect_at(50.0, 240.0);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    egui::CollapsingHeader::new("Section")
+                        .id_salt("measure")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            starts.push((
+                                WidgetKind::CollapsingHeader,
+                                rect.min,
+                                ui.min_rect().min,
+                            ));
+                            ui.label("child");
+                        });
+                });
+                let rect = rect_at(400.0, 40.0);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    let output = egui::ScrollArea::both()
+                        .id_salt("measure")
+                        .max_width(196.0)
+                        .max_height(146.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            starts.push((WidgetKind::ScrollBox, rect.min, ui.min_rect().min));
+                            ui.set_min_size(egui::vec2(400.0, 300.0));
+                        });
+                    scroll_content = Some(output.content_size);
+                });
+                let at = canvas + egui::vec2(400.0, 300.0);
+                egui::Window::new("Title")
+                    .default_pos(at)
+                    .default_size(egui::vec2(280.0, 180.0))
+                    .show(ctx, |ui| {
+                        starts.push((WidgetKind::Window, at, ui.min_rect().min));
+                        ui.label("child");
+                    });
+            });
+        });
+        assert_eq!(starts.len(), 4, "{starts:?}");
+        for (kind, rect_min, content_min) in starts {
+            let measured = content_min - rect_min;
+            let inset = kind.content_inset();
+            assert!(
+                (measured - inset).abs().max_elem() < 0.05,
+                "{kind:?}: egui starts the content at {measured:?}, content_inset is {inset:?}"
+            );
+        }
+        // A scroll area scrolls over what its content ui allocates: `set_min_size` of the
+        // children's extent, as a generated ScrollBox does, is the content size.
+        assert_eq!(scroll_content, Some(egui::vec2(400.0, 300.0)));
+    }
+
+    /// A collapsing header whose title has `text_size`: its widget, and where egui starts the body
+    /// relative to the top of the header, at `pixels_per_point`.
+    fn header_with_title_size(text_size: Option<f32>, pixels_per_point: f32) -> (Widget, Vec2) {
+        let mut widget = Widget {
+            id: WidgetId::new(1),
+            kind: WidgetKind::CollapsingHeader,
+            pos: pos2(0.0, 0.0),
+            size: WidgetKind::CollapsingHeader.default_size(),
+            z: 1,
+            area: DockArea::Free,
+            props: WidgetKind::CollapsingHeader.default_props(),
+            parent: None,
+        };
+        widget.props.text_size = text_size;
+        let mut measured = None;
+        run_frames_at(pixels_per_point, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let rect = egui::Rect::from_min_size(
+                    ui.min_rect().min + egui::vec2(50.0, 40.0),
+                    egui::vec2(250.0, 150.0),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    egui::CollapsingHeader::new(widget.props.rich_text("Section"))
+                        .id_salt("measure")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            measured = Some(ui.min_rect().min - rect.min);
+                            ui.label("child");
+                        });
+                });
+            });
+        });
+        (widget, measured.expect("the body ran"))
+    }
+
+    /// The body of a collapsing header starts below a header row that grows with the title size;
+    /// `Widget::content_inset` follows it, within a point, so that children stay where the
+    /// designer drew them when the title is large.
+    #[test]
+    fn collapsing_header_inset_follows_the_title_size() {
+        let sizes = [
+            None,
+            Some(8.0),
+            Some(14.0),
+            Some(15.0),
+            Some(16.0),
+            Some(18.0),
+            Some(24.0),
+            Some(32.0),
+            Some(48.0),
+            Some(64.0),
+        ];
+        for pixels_per_point in [1.0, 1.5, 2.0] {
+            for text_size in sizes {
+                let (widget, measured) = header_with_title_size(text_size, pixels_per_point);
+                let inset = widget.content_inset();
+                assert!(
+                    (measured - inset).abs().max_elem() < 1.0,
+                    "title size {text_size:?} at {pixels_per_point} px per point: egui starts the                      body at {measured:?}, content_inset is {inset:?}"
+                );
+            }
+        }
+        // The default and the kind constant agree; an unusable size is ignored.
+        let (plain, _) = header_with_title_size(None, 1.0);
+        assert_eq!(
+            plain.content_inset(),
+            WidgetKind::CollapsingHeader.content_inset()
+        );
+        for text_size in [Some(f32::NAN), Some(-4.0), Some(0.0), Some(f32::INFINITY)] {
+            let (mut widget, _) = header_with_title_size(None, 1.0);
+            widget.props.text_size = text_size;
+            assert_eq!(
+                widget.content_inset(),
+                WidgetKind::CollapsingHeader.content_inset(),
+                "{text_size:?}"
+            );
+        }
+        // Only the header depends on its props.
+        let (mut group, _) = header_with_title_size(Some(40.0), 1.0);
+        group.kind = WidgetKind::Group;
+        assert_eq!(group.content_inset(), WidgetKind::Group.content_inset());
+    }
+
+    #[test]
     fn test_dock_area_default() {
         let area = DockArea::default();
         assert_eq!(area, DockArea::Free);
@@ -843,11 +1519,12 @@ mod tests {
     fn test_widget_category_all() {
         // All categories should be present
         let categories = WidgetCategory::all();
-        assert_eq!(categories.len(), 5);
+        assert_eq!(categories.len(), 6);
         assert!(categories.contains(&WidgetCategory::Basic));
         assert!(categories.contains(&WidgetCategory::Input));
         assert!(categories.contains(&WidgetCategory::Display));
         assert!(categories.contains(&WidgetCategory::Containers));
+        assert!(categories.contains(&WidgetCategory::Layout));
         assert!(categories.contains(&WidgetCategory::Advanced));
     }
 
@@ -860,7 +1537,14 @@ mod tests {
 
         assert_eq!(
             labels,
-            vec!["Basic", "Input", "Display", "Containers", "Advanced"]
+            vec![
+                "Basic",
+                "Input",
+                "Display",
+                "Containers",
+                "Layout",
+                "Advanced"
+            ]
         );
     }
 

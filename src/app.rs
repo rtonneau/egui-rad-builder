@@ -5,17 +5,20 @@
 //! the [`eframe::App`] implementation used by the binary.
 
 use crate::{
+    canvas::{self, CanvasAreas, CanvasOptions, CanvasOutput, DropTarget, WidgetDrag},
     codegen::{self, CodegenOptions},
     highlight::Highlighter,
     history::{History, HistorySnapshot},
-    ops::{self, Align, Axis, MatchSize},
+    ops::{self, Align, Axis, DropPlacement, MatchSize},
     project::{Project, ProjectError},
     widget::{DockArea, Widget, WidgetId, WidgetKind, snap_pos_with_grid},
 };
-use chrono::{Datelike, NaiveDate};
-use egui::{Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, UiBuilder, pos2, vec2};
-use egui_extras::DatePickerButton;
+use egui::{Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use std::collections::HashMap;
 use std::path::PathBuf;
+
+/// The colour of the outline of the dock area a dragged widget would land in.
+const AREA_HIGHLIGHT: Color32 = Color32::from_rgb(100, 170, 255);
 
 /// Output shape used when generating Rust source from the current project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -23,7 +26,7 @@ pub enum CodeGenFormat {
     /// Generate one complete `main.rs`-style file.
     #[default]
     SingleFile,
-    /// Generate conceptual `main.rs`, `state.rs`, and `ui.rs` sections.
+    /// Generate a `Cargo.toml` and a `src/main.rs`, each under a `// FILE:` header in one text.
     SeparateFiles,
     /// Generate only the state and UI function for embedding in an app.
     UiOnly,
@@ -58,13 +61,18 @@ pub struct RadBuilderApp {
     // Settings
     grid_size: f32,
     show_grid: bool,
-    live_top: Option<Rect>,
-    live_bottom: Option<Rect>,
-    live_left: Option<Rect>,
-    live_right: Option<Rect>,
-    live_center: Option<Rect>,
-    // Clipboard for copy/paste
-    clipboard: Option<Widget>,
+    /// Where the dock areas lay in the last frame of the canvas
+    areas: CanvasAreas,
+    /// Where the canvas drew each widget in its last frame, for the tests.
+    #[cfg(test)]
+    last_drawn: HashMap<WidgetId, Rect>,
+    /// While a widget is dragged by its strips: where the canvas drew the widgets when the drag
+    /// began. The drop is resolved against these rects, which the dragged widget does not change
+    /// (a container grows to hold a child dragged out of it, so the pointer would never leave it).
+    drag_rects: Option<(WidgetId, HashMap<WidgetId, Rect>)>,
+    /// Clipboard for copy/paste: the copied widget and everything nested in it, the widget first
+    /// (see [`ops::subtree_widgets`]); empty when nothing was copied.
+    clipboard: Vec<Widget>,
     /// Current project file path (for Save)
     current_file: Option<PathBuf>,
     /// Error/status message to display
@@ -101,12 +109,11 @@ impl Default for RadBuilderApp {
             generated: String::new(),
             grid_size: 1.0,
             show_grid: false,
-            live_top: None,
-            live_bottom: None,
-            live_left: None,
-            live_right: None,
-            live_center: None,
-            clipboard: None,
+            areas: CanvasAreas::default(),
+            #[cfg(test)]
+            last_drawn: HashMap::new(),
+            drag_rects: None,
+            clipboard: Vec::new(),
             current_file: None,
             status_message: None,
             drag_select_start: None,
@@ -156,6 +163,63 @@ impl RadBuilderApp {
         }
     }
 
+    /// Moves the selected widgets by `step` as one undo step, none left of or above the canvas
+    /// origin. Everything nested in a moved container moves with it; a selected widget nested in
+    /// another selected widget moves with it, once.
+    fn nudge_selected(&mut self, step: Vec2) {
+        self.push_undo();
+        for id in ops::outermost(&self.project, &self.selected) {
+            if let Some(w) = self.project.widget(id) {
+                let target = pos2((w.pos.x + step.x).max(0.0), (w.pos.y + step.y).max(0.0));
+                ops::move_widget_to(&mut self.project, id, target);
+            }
+        }
+    }
+
+    /// Deletes the widget `id` and everything nested in it as one undo step: the Delete button of
+    /// the inspector.
+    fn delete_widget(&mut self, id: WidgetId) {
+        self.push_undo();
+        ops::delete_widgets(&mut self.project, &[id]);
+        self.selected.clear();
+    }
+
+    /// Moves the widget `id`, and everything nested in it, to the dock area `area` as one undo
+    /// step: the Area picker of the inspector. The position stays, snapped to the grid.
+    fn move_to_area(&mut self, id: WidgetId, area: DockArea) {
+        self.push_undo();
+        if let Some(w) = self.project.widget(id) {
+            let snapped = snap_pos_with_grid(w.pos, self.grid_size);
+            ops::move_widget_to(&mut self.project, id, snapped);
+        }
+        ops::set_area(&mut self.project, id, area);
+    }
+
+    /// Runs `edit` on the project as one undo step, which is none when it changes nothing.
+    fn undoable_edit<R>(&mut self, edit: impl FnOnce(&mut Project) -> R) -> R {
+        let before = self.current_snapshot();
+        let result = edit(&mut self.project);
+        if self.project != before.project {
+            self.history.push(before);
+        }
+        result
+    }
+
+    /// Nests the widget `id` in the container `parent`, or makes it a root with `None`, as one undo
+    /// step: the Parent picker of the inspector. The widget goes last among its new siblings.
+    fn set_parent_of(&mut self, id: WidgetId, parent: Option<WidgetId>) {
+        if let Err(error) = self.undoable_edit(|project| ops::set_parent(project, id, parent, None))
+        {
+            self.set_status(error.to_string());
+        }
+    }
+
+    /// Moves the widget `id` by `delta` places among its siblings as one undo step: Move up and
+    /// Move down of the inspector. In a flow container this changes the order of the layout.
+    fn move_among_siblings(&mut self, id: WidgetId, delta: isize) {
+        self.undoable_edit(|project| ops::move_among_siblings(project, id, delta));
+    }
+
     fn delete_selected(&mut self) {
         if !self.selected.is_empty() {
             self.push_undo();
@@ -173,10 +237,25 @@ impl RadBuilderApp {
             ops::duplicate_widgets(&mut self.project, &mut self.next_id, &self.selected);
     }
 
+    /// Copies the first selected widget and everything nested in it to the clipboard.
+    fn copy_selected(&mut self) {
+        if let Some(&id) = self.selected.first() {
+            let copied = ops::subtree_widgets(&self.project, id);
+            if !copied.is_empty() {
+                self.clipboard = copied;
+            }
+        }
+    }
+
+    /// Pastes the clipboard, a container with everything nested in it, as one undo step.
     fn paste(&mut self) {
-        if let Some(w) = self.clipboard.clone() {
-            self.push_undo();
-            let new_id = ops::insert_copy(&mut self.project, &mut self.next_id, &w);
+        if self.clipboard.is_empty() {
+            return;
+        }
+        self.push_undo();
+        if let Some(new_id) =
+            ops::paste_widgets(&mut self.project, &mut self.next_id, &self.clipboard)
+        {
             self.selected = vec![new_id];
         }
     }
@@ -195,58 +274,194 @@ impl RadBuilderApp {
     }
 
     fn area_at(&self, pos: Pos2) -> DockArea {
-        if let Some(r) = self.live_top
-            && r.contains(pos)
-        {
-            return DockArea::Top;
-        }
-        if let Some(r) = self.live_bottom
-            && r.contains(pos)
-        {
-            return DockArea::Bottom;
-        }
-        if let Some(r) = self.live_left
-            && r.contains(pos)
-        {
-            return DockArea::Left;
-        }
-        if let Some(r) = self.live_right
-            && r.contains(pos)
-        {
-            return DockArea::Right;
-        }
-        if let Some(r) = self.live_center
-            && r.contains(pos)
-        {
-            return DockArea::Center;
-        }
-        DockArea::Free
+        self.areas.area_at(pos)
     }
 
+    /// The content origin of `area` on the screen (Free lies inside the center canvas): where the
+    /// widgets of the area are placed from.
     fn origin_for_area(&self, area: DockArea) -> Option<Pos2> {
-        match area {
-            DockArea::Top => self.live_top.map(|r| r.min),
-            DockArea::Bottom => self.live_bottom.map(|r| r.min),
-            DockArea::Left => self.live_left.map(|r| r.min),
-            DockArea::Right => self.live_right.map(|r| r.min),
-            DockArea::Center => self.live_center.map(|r| r.min),
-            DockArea::Free => self.live_center.map(|r| r.min), // place Free inside center canvas
+        self.areas.geometry(area).map(|g| g.origin)
+    }
+
+    /// The dock area a widget dropped at `at` lands in, and the content origin of that area: the
+    /// area of `target`, the container that takes the drop, else the area under the pointer.
+    fn drop_area(&self, at: Pos2, target: Option<&DropTarget>) -> Option<(DockArea, Pos2)> {
+        let area = target
+            .and_then(|t| self.project.widget(t.container))
+            .map_or_else(|| self.area_at(at), |container| container.area);
+        Some((area, self.origin_for_area(area)?))
+    }
+
+    /// How far the positions of the widgets placed by x/y in `parent` (a container, or with `None`
+    /// the dock area `area`) lie from the screen: `pos = screen + shift`. A root is placed from
+    /// the content origin of its area. A container draws its children at its own place on the
+    /// screen (`drawn`), which is not where its own `pos` says when a flow places it, so a child
+    /// lies where its `pos` differs from the container's by the distance from the container's
+    /// corner.
+    fn frame_shift(
+        &self,
+        parent: Option<WidgetId>,
+        area: DockArea,
+        drawn: &HashMap<WidgetId, Rect>,
+    ) -> Vec2 {
+        match parent.and_then(|id| Some((self.project.widget(id)?, drawn.get(&id)?))) {
+            Some((container, rect)) => container.pos.to_vec2() - rect.min.to_vec2(),
+            None => self
+                .origin_for_area(area)
+                .map_or(Vec2::ZERO, |origin| -origin.to_vec2()),
         }
     }
 
+    /// The room of the dock area `area`: its size from the content origin of its widgets.
+    fn area_bounds(&self, area: DockArea) -> Vec2 {
+        self.areas
+            .geometry(area)
+            .map_or(Vec2::splat(f32::INFINITY), |g| {
+                (g.rect.max - g.origin).max(Vec2::ZERO)
+            })
+    }
+
+    /// Spawns a widget of `kind`, centred on `at` (screen coordinates), as one undo step: in
+    /// `target`, the container that takes the drop, at its slot; else a root of the area under the
+    /// pointer. `drawn` is where the canvas drew the widgets.
     fn spawn_widget(
         &mut self,
         kind: WidgetKind,
-        at_global: Pos2,
-        area: DockArea,
-        area_origin: Pos2,
+        at: Pos2,
+        target: Option<&DropTarget>,
+        drawn: &HashMap<WidgetId, Rect>,
     ) {
+        let Some((area, _)) = self.drop_area(at, target) else {
+            return;
+        };
         self.push_undo();
         let size = kind.default_size();
-        let vecpos = at_global - area_origin - size * 0.5; // local to area
-        let pos = self.snap_pos(pos2(vecpos.x, vecpos.y));
+        let corner = at - size * 0.5;
+        let shift = self.frame_shift(target.map(|t| t.container), area, drawn);
+        let pos = ops::clamp_pos(
+            self.snap_pos(pos2(corner.x + shift.x, corner.y + shift.y)),
+            size,
+            self.area_bounds(area),
+        );
         let id = ops::spawn_widget(&mut self.project, &mut self.next_id, kind, pos, area);
+        if let Some(target) = target
+            && let Err(error) =
+                ops::set_parent(&mut self.project, id, Some(target.container), target.slot)
+        {
+            self.set_status(error.to_string());
+        }
         self.selected = vec![id];
+    }
+
+    /// Drops the widget `id`, dragged by its strips and released at `pointer`, as one undo step
+    /// (none when nothing changes): into `target`, the container that takes it, or out of its
+    /// container. See [`ops::drop_widget`].
+    fn drop_widget(
+        &mut self,
+        id: WidgetId,
+        target: Option<&DropTarget>,
+        pointer: Pos2,
+        drawn: &HashMap<WidgetId, Rect>,
+    ) {
+        let Some((size, old_area)) = self.project.widget(id).map(|w| (w.size, w.area)) else {
+            return;
+        };
+        let Some((area, _)) = self.drop_area(pointer, target) else {
+            return;
+        };
+        let old_parent = self.project.parent_of(id).map(|p| p.id);
+        let new_parent = target.map(|t| t.container);
+        let new_frame = self.frame_shift(new_parent, area, drawn);
+        let old_frame = self.frame_shift(old_parent, old_area, drawn);
+        let corner = pointer - size * 0.5;
+        // Whole points: the frames of a container are read from floats on the screen.
+        let shift = new_frame - old_frame;
+        let placement = DropPlacement {
+            area,
+            pos: self.snap_pos(pos2(corner.x + new_frame.x, corner.y + new_frame.y)),
+            shift: vec2(shift.x.round(), shift.y.round()),
+            bounds: self.area_bounds(area),
+        };
+        let container = target.map(|t| t.container);
+        let slot = target.and_then(|t| t.slot);
+        // The frame takes the undo step: the drag so far and the drop are one (see `run_frame`).
+        match ops::drop_widget(&mut self.project, id, container, slot, placement) {
+            Ok(_) => {
+                if !self.selected.contains(&id) {
+                    self.selected = vec![id];
+                }
+            }
+            Err(error) => self.set_status(error.to_string()),
+        }
+    }
+
+    /// Outlines the dock area under `pointer` (the one a widget dropped there lands in).
+    fn paint_area_highlight(&self, ctx: &egui::Context, pointer: Pos2) {
+        if let Some(panel) = self.areas.geometry(self.area_at(pointer)) {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                Id::new("rb_area_highlight"),
+            ));
+            painter.rect_stroke(
+                panel.rect,
+                CornerRadius::same(6),
+                Stroke::new(2.0_f32, AREA_HIGHLIGHT),
+                egui::StrokeKind::Outside,
+            );
+        }
+    }
+
+    /// The feedback of a widget being dragged by its strips: the container that would take it (or,
+    /// with none, the dock area it would land in), the insertion line in a flow, and a ghost of a
+    /// widget in a flow, which does not follow the pointer by itself. On release, the drop.
+    fn drag_widget(&mut self, ctx: &egui::Context, output: &CanvasOutput, drag: WidgetDrag) {
+        let Some(pointer) = drag.pointer else {
+            return;
+        };
+        let drawn = match self.drag_rects.take() {
+            Some((id, rects)) if id == drag.id => rects,
+            _ => output.drawn.clone(),
+        };
+        let target = canvas::resolve_drop_in_zone(
+            &self.project,
+            &drawn,
+            Some(drag.id),
+            pointer,
+            Some(drag.zone),
+        );
+        if drag.released {
+            self.drop_widget(drag.id, target.as_ref(), pointer, &drawn);
+            return;
+        }
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        if let Some(target) = &target {
+            canvas::paint_drop_target(ctx, target);
+        } else {
+            self.paint_area_highlight(ctx, pointer);
+        }
+        let in_flow = self
+            .project
+            .parent_of(drag.id)
+            .is_some_and(Widget::places_children_in_flow);
+        if in_flow && let Some(rect) = drawn.get(&drag.id) {
+            let ghost = Rect::from_center_size(pointer, rect.size());
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                Id::new("rb_drag_ghost"),
+            ));
+            painter.rect_filled(
+                ghost,
+                4.0,
+                Color32::from_rgba_unmultiplied(100, 160, 255, 50),
+            );
+            painter.rect_stroke(
+                ghost,
+                CornerRadius::same(4),
+                Stroke::new(1.0_f32, Color32::LIGHT_BLUE),
+                egui::StrokeKind::Outside,
+            );
+        }
+        self.drag_rects = Some((drag.id, drawn));
     }
 
     /// Returns the first selected widget for editing (inspector uses this)
@@ -299,7 +514,7 @@ impl RadBuilderApp {
                 self.set_status(format!("Saved to {}", path.display()));
             }
             Err(ProjectError::Io(e)) => self.set_status(format!("Save failed: {}", e)),
-            Err(ProjectError::Json(e)) => self.set_status(format!("Serialization failed: {}", e)),
+            Err(e) => self.set_status(format!("Serialization failed: {}", e)),
         }
     }
 
@@ -314,8 +529,8 @@ impl RadBuilderApp {
                 self.current_file = Some(path.clone());
                 self.set_status(format!("Loaded {}", path.display()));
             }
-            Err(ProjectError::Json(e)) => self.set_status(format!("Parse failed: {}", e)),
             Err(ProjectError::Io(e)) => self.set_status(format!("Load failed: {}", e)),
+            Err(e) => self.set_status(format!("Parse failed: {}", e)),
         }
     }
 
@@ -338,701 +553,67 @@ impl RadBuilderApp {
             .collect()
     }
 
+    /// Draws the panels and the design canvas with [`canvas::show`], then the ghost of a widget
+    /// being dragged from the palette and its drop.
     fn preview_panels_ui(&mut self, ctx: &egui::Context) {
-        use DockArea::*;
-
-        // Optional: stable visual order
-        self.project.widgets.sort_by_key(|w| w.z);
-
-        // Reset live rects each frame
-        self.live_top = None;
-        self.live_bottom = None;
-        self.live_left = None;
-        self.live_right = None;
-        self.live_center = None;
-
-        // -------- 1) Bucket INDICES (not &mut) by area in a read-only pass --------
-        let mut top_idx = Vec::new();
-        let mut bottom_idx = Vec::new();
-        let mut left_idx = Vec::new();
-        let mut right_idx = Vec::new();
-        let mut center_idx = Vec::new();
-        let mut free_idx = Vec::new();
-
-        for (i, w) in self.project.widgets.iter().enumerate() {
-            match w.area {
-                Top => top_idx.push(i),
-                Bottom => bottom_idx.push(i),
-                Left => left_idx.push(i),
-                Right => right_idx.push(i),
-                Center => center_idx.push(i),
-                Free => free_idx.push(i),
-            }
-        }
-
-        // Top
-        if self.project.panel_top_enabled {
-            egui::TopBottomPanel::top("rb_top")
-                .resizable(true)
-                .show(ctx, |ui| {
-                    let panel_rect = ui.clip_rect();
-                    self.live_top = Some(panel_rect);
-                    if self.show_grid {
-                        self.draw_grid(ui, panel_rect);
-                    }
-                    for &i in &top_idx {
-                        let w = &mut self.project.widgets[i];
-                        Self::draw_widget(ui, panel_rect, self.grid_size, &mut self.selected, w);
-                    }
-                });
-        }
-
-        // Bottom
-        if self.project.panel_bottom_enabled {
-            egui::TopBottomPanel::bottom("rb_bottom")
-                .resizable(true)
-                .show(ctx, |ui| {
-                    let panel_rect = ui.clip_rect();
-                    self.live_bottom = Some(panel_rect);
-                    if self.show_grid {
-                        self.draw_grid(ui, panel_rect);
-                    }
-                    for &i in &bottom_idx {
-                        let w = &mut self.project.widgets[i];
-                        Self::draw_widget(ui, panel_rect, self.grid_size, &mut self.selected, w);
-                    }
-                });
-        }
-
-        // Left
-        if self.project.panel_left_enabled {
-            egui::SidePanel::left("rb_left")
-                .resizable(true)
-                .show(ctx, |ui| {
-                    let panel_rect = ui.clip_rect();
-                    self.live_left = Some(panel_rect);
-                    if self.show_grid {
-                        self.draw_grid(ui, panel_rect);
-                    }
-                    for &i in &left_idx {
-                        let w = &mut self.project.widgets[i];
-                        Self::draw_widget(ui, panel_rect, self.grid_size, &mut self.selected, w);
-                    }
-                });
-        }
-
-        // Right
-        if self.project.panel_right_enabled {
-            egui::SidePanel::right("rb_right")
-                .resizable(true)
-                .show(ctx, |ui| {
-                    let panel_rect = ui.clip_rect();
-                    self.live_right = Some(panel_rect);
-                    if self.show_grid {
-                        self.draw_grid(ui, panel_rect);
-                    }
-                    for &i in &right_idx {
-                        let w = &mut self.project.widgets[i];
-                        Self::draw_widget(ui, panel_rect, self.grid_size, &mut self.selected, w);
-                    }
-                });
-        }
-
-        // Center (design canvas)
-        egui::CentralPanel::default().show(ctx, |ui| {
-            // Fixed canvas to mirror generated app
-            let canvas = egui::Rect::from_min_size(ui.min_rect().min, self.project.canvas_size);
-            self.live_center = Some(canvas);
-
-            let (resp, _) = ui.allocate_painter(canvas.size(), egui::Sense::hover());
-            let painter_rect = egui::Rect::from_min_size(canvas.min, canvas.size());
-
-            if self.show_grid {
-                self.draw_grid(ui, painter_rect);
-            }
-
-            // Draw Center + Free widgets inside the center canvas
-            for &i in &center_idx {
-                let w = &mut self.project.widgets[i];
-                Self::draw_widget(ui, painter_rect, self.grid_size, &mut self.selected, w);
-            }
-            for &i in &free_idx {
-                let w = &mut self.project.widgets[i];
-                Self::draw_widget(ui, painter_rect, self.grid_size, &mut self.selected, w);
-            }
-
-            // --- Drag ghost + drop ---
-            if let Some(kind) = self.spawning {
-                if let Some(mouse) = ui.ctx().pointer_interact_pos() {
-                    // Use centralized default_size from WidgetKind
-                    let ghost_size = kind.default_size();
-                    let ghost = egui::Rect::from_center_size(mouse, ghost_size);
-                    let layer = egui::LayerId::new(egui::Order::Tooltip, Id::new("ghost"));
-                    let painter = ui.ctx().layer_painter(layer);
-                    painter.rect_filled(ghost, 4.0, Color32::from_gray(40));
-                    painter.rect_stroke(
-                        ghost,
-                        CornerRadius::same(4),
-                        Stroke::new(1.0_f32, Color32::LIGHT_BLUE),
-                        egui::StrokeKind::Outside,
-                    );
-
-                    // highlight target panel
-                    let area = self.area_at(mouse);
-                    if let Some(hilite) = match area {
-                        DockArea::Top => self.live_top,
-                        DockArea::Bottom => self.live_bottom,
-                        DockArea::Left => self.live_left,
-                        DockArea::Right => self.live_right,
-                        DockArea::Center | DockArea::Free => self.live_center,
-                    } {
-                        painter.rect_stroke(
-                            hilite,
-                            CornerRadius::same(6),
-                            Stroke::new(2.0_f32, Color32::LIGHT_BLUE),
-                            egui::StrokeKind::Outside,
-                        );
-                    }
-                }
-
-                if ui.input(|i| i.pointer.any_released()) {
-                    if let Some(pos) = ui.ctx().pointer_interact_pos() {
-                        let area = self.area_at(pos);
-                        if let Some(origin) = self.origin_for_area(area) {
-                            self.spawn_widget(kind, pos, area, origin);
-                        }
-                    }
-                    self.spawning = None;
-                }
-            }
-
-            if resp.clicked() {
-                self.selected.clear();
-            }
-        });
-    }
-
-    fn draw_grid(&self, ui: &mut egui::Ui, rect: Rect) {
-        let painter = ui.painter_at(rect);
-        let g = self.grid_size;
-        let cols = (rect.width() / g) as i32;
-        let rows = (rect.height() / g) as i32;
-        for c in 0..=cols {
-            let x = rect.left() + c as f32 * g;
-            painter.line_segment(
-                [pos2(x, rect.top()), pos2(x, rect.bottom())],
-                Stroke::new(1.0_f32, Color32::from_gray(40)),
-            );
-        }
-        for r in 0..=rows {
-            let y = rect.top() + r as f32 * g;
-            painter.line_segment(
-                [pos2(rect.left(), y), pos2(rect.right(), y)],
-                Stroke::new(1.0_f32, Color32::from_gray(40)),
-            );
-        }
-    }
-
-    fn draw_widget(
-        ui: &mut egui::Ui,
-        canvas_rect: Rect,
-        grid: f32,
-        selected: &mut Vec<WidgetId>,
-        w: &mut Widget,
-    ) {
-        let rect = Rect::from_min_size(canvas_rect.min + w.pos.to_vec2(), w.size);
-        ui.push_id(("widget", w.id), |ui| {
-            ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-                match w.kind {
-                    WidgetKind::MenuButton => {
-                        let items = if w.props.items.is_empty() {
-                            vec!["Item".into()]
-                        } else {
-                            w.props.items.clone()
-                        };
-                        let mut sel = w.props.selected.min(items.len() - 1);
-                        ui.push_id(("menu_button", w.id), |ui| {
-                            ui.menu_button(&w.props.text, |ui| {
-                                for (i, it) in items.iter().enumerate() {
-                                    if ui.button(it).clicked() {
-                                        sel = i;
-                                        ui.close_kind(egui::UiKind::Menu);
-                                    }
-                                }
-                            });
-                        });
-                        w.props.selected = sel;
-                    }
-                    WidgetKind::Label => {
-                        ui.vertical_centered(|ui| {
-                            ui.label(&w.props.text);
-                        });
-                    }
-                    WidgetKind::Button => {
-                        ui.add_sized(w.size, egui::Button::new(&w.props.text));
-                    }
-                    WidgetKind::ImageTextButton => {
-                        // We keep it simple: icon + text as the button label.
-                        // Users can change `icon` to any emoji / short string.
-                        let label = format!("{}  {}", w.props.icon, w.props.text);
-                        ui.add_sized(w.size, egui::Button::new(label));
-                    }
-                    WidgetKind::Checkbox => {
-                        let mut checked = w.props.checked;
-                        ui.add_sized(w.size, egui::Checkbox::new(&mut checked, &w.props.text));
-                        w.props.checked = checked;
-                    }
-                    WidgetKind::TextEdit => {
-                        let mut buf = w.props.text.clone();
-                        let resp = egui::TextEdit::singleline(&mut buf)
-                            .id_salt(("text_edit", w.id))
-                            .hint_text("text");
-                        ui.add_sized(w.size, resp);
-                        w.props.text = buf;
-                    }
-                    WidgetKind::Slider => {
-                        let mut v = w.props.value;
-                        let slider = egui::Slider::new(&mut v, w.props.min..=w.props.max)
-                            .text(&w.props.text);
-                        ui.add_sized(w.size, slider);
-                        w.props.value = v;
-                    }
-                    WidgetKind::ProgressBar => {
-                        let bar =
-                            egui::ProgressBar::new(w.props.value.clamp(0.0, 1.0)).show_percentage();
-                        ui.add_sized(w.size, bar);
-                    }
-                    WidgetKind::RadioGroup => {
-                        let mut sel = w.props.selected.min(w.props.items.len().saturating_sub(1));
-                        ui.vertical(|ui| {
-                            for (i, it) in w.props.items.iter().enumerate() {
-                                if ui.add(egui::RadioButton::new(sel == i, it)).clicked() {
-                                    sel = i;
-                                }
-                            }
-                        });
-                        w.props.selected = sel;
-                    }
-                    WidgetKind::Link => {
-                        let _ = ui.link(&w.props.text);
-                    }
-                    WidgetKind::Hyperlink => {
-                        ui.hyperlink_to(&w.props.text, &w.props.url);
-                    }
-                    WidgetKind::SelectableLabel => {
-                        let mut on = w.props.checked;
-                        if ui
-                            .add(egui::Button::selectable(on, &w.props.text))
-                            .clicked()
-                        {
-                            on = !on;
-                        }
-                        w.props.checked = on;
-                    }
-                    WidgetKind::ComboBox => {
-                        let items = if w.props.items.is_empty() {
-                            vec!["Item".into()]
-                        } else {
-                            w.props.items.clone()
-                        };
-                        let mut sel = w.props.selected.min(items.len() - 1);
-                        egui::ComboBox::from_id_salt(w.id)
-                            .width(w.size.x)
-                            .selected_text(items[sel].clone())
-                            .show_ui(ui, |ui| {
-                                for (i, it) in items.iter().enumerate() {
-                                    ui.selectable_value(&mut sel, i, it.clone());
-                                }
-                            });
-                        w.props.selected = sel;
-                    }
-                    WidgetKind::Separator => {
-                        ui.separator();
-                    }
-                    WidgetKind::CollapsingHeader => {
-                        egui::CollapsingHeader::new(&w.props.text)
-                            .id_salt(("collapsing_header", w.id))
-                            .default_open(w.props.checked)
-                            .show(ui, |ui| {
-                                ui.label("… place your inner content here …");
-                            });
-                    }
-                    WidgetKind::DatePicker => {
-                        let mut date = NaiveDate::from_ymd_opt(
-                            w.props.year,
-                            w.props.month.clamp(1, 12),
-                            w.props.day.clamp(1, 28), // simple clamp
-                        )
-                        .unwrap_or_else(|| NaiveDate::from_ymd_opt(2025, 1, 1).unwrap());
-                        ui.horizontal(|ui| {
-                            ui.label(&w.props.text);
-                            let date_picker_id = format!("date_picker_{}", w.id);
-                            ui.add(DatePickerButton::new(&mut date).id_salt(&date_picker_id));
-                        });
-                        w.props.year = date.year();
-                        w.props.month = date.month();
-                        w.props.day = date.day();
-                    }
-                    WidgetKind::AngleSelector => {
-                        // Angle editor as slider in degrees
-                        let mut v = w.props.value.clamp(w.props.min, w.props.max);
-                        let slider = egui::Slider::new(&mut v, w.props.min..=w.props.max)
-                            .suffix("°")
-                            .text(&w.props.text);
-                        ui.add_sized(w.size, slider);
-                        w.props.value = v;
-                    }
-                    WidgetKind::Password => {
-                        let mut buf = w.props.text.clone();
-                        let resp = egui::TextEdit::singleline(&mut buf)
-                            .id_salt(("password_edit", w.id))
-                            .password(true)
-                            .hint_text("password");
-                        ui.add_sized(w.size, resp);
-                        w.props.text = buf;
-                    }
-                    WidgetKind::Tree => {
-                        // Parse items (two leading spaces per level) into nodes:
-                        #[derive(Clone)]
-                        struct Node {
-                            label: String,
-                            children: Vec<Node>,
-                        }
-
-                        fn parse_nodes(lines: &[String]) -> Vec<Node> {
-                            // (indent, label)
-                            let mut items: Vec<(usize, String)> = lines
-                                .iter()
-                                .map(|s| {
-                                    let indent = s.chars().take_while(|c| *c == ' ').count() / 2;
-                                    (indent, s.trim().to_string())
-                                })
-                                .collect();
-                            // Remove empties
-                            items.retain(|(_, s)| !s.is_empty());
-
-                            fn build<I: Iterator<Item = (usize, String)>>(
-                                iter: &mut std::iter::Peekable<I>,
-                                level: usize,
-                            ) -> Vec<Node> {
-                                let mut out = Vec::new();
-                                while let Some((ind, _)) = iter.peek().cloned() {
-                                    if ind < level {
-                                        break;
-                                    }
-                                    if ind > level {
-                                        // child of previous; let outer loop handle
-                                        break;
-                                    }
-                                    // ind == level
-                                    let (_, label) = iter.next().unwrap();
-                                    // gather children (ind + 1)
-                                    let children = build(iter, level + 1);
-                                    out.push(Node { label, children });
-                                }
-                                out
-                            }
-
-                            let mut it = items.into_iter().peekable();
-                            build(&mut it, 0)
-                        }
-
-                        fn show_nodes(ui: &mut egui::Ui, nodes: &[Node], path: &mut Vec<usize>) {
-                            for (idx, n) in nodes.iter().enumerate() {
-                                if n.children.is_empty() {
-                                    ui.label(&n.label);
-                                } else {
-                                    path.push(idx);
-                                    egui::CollapsingHeader::new(&n.label)
-                                        .id_salt(("tree_node", path.clone()))
-                                        .show(ui, |ui| {
-                                            show_nodes(ui, &n.children, path);
-                                        });
-                                    path.pop();
-                                }
-                            }
-                        }
-
-                        let lines = if w.props.items.is_empty() {
-                            vec!["Root".into(), "  Child".into()]
-                        } else {
-                            w.props.items.clone()
-                        };
-                        let nodes = parse_nodes(&lines);
-
-                        // Constrain content to the widget rect:
-                        egui::Frame::NONE.show(ui, |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt(("tree_scroll", w.id))
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    let mut path = Vec::new();
-                                    show_nodes(ui, &nodes, &mut path);
-                                });
-                        });
-                    }
-                    WidgetKind::TextArea => {
-                        let mut buf = w.props.text.clone();
-                        let resp = egui::TextEdit::multiline(&mut buf)
-                            .id_salt(("text_area", w.id))
-                            .desired_width(w.size.x)
-                            .desired_rows(5);
-                        ui.add_sized(w.size, resp);
-                        w.props.text = buf;
-                    }
-                    WidgetKind::DragValue => {
-                        let mut v = w.props.value;
-                        ui.horizontal(|ui| {
-                            ui.label(&w.props.text);
-                            ui.add(egui::DragValue::new(&mut v).range(w.props.min..=w.props.max));
-                        });
-                        w.props.value = v;
-                    }
-                    WidgetKind::Spinner => {
-                        ui.add(egui::Spinner::new());
-                    }
-                    WidgetKind::ColorPicker => {
-                        let mut color = Color32::from_rgba_unmultiplied(
-                            w.props.color[0],
-                            w.props.color[1],
-                            w.props.color[2],
-                            w.props.color[3],
-                        );
-                        ui.horizontal(|ui| {
-                            ui.label(&w.props.text);
-                            egui::color_picker::color_edit_button_srgba(
-                                ui,
-                                &mut color,
-                                egui::color_picker::Alpha::OnlyBlend,
-                            );
-                        });
-                        w.props.color = [color.r(), color.g(), color.b(), color.a()];
-                    }
-                    WidgetKind::Code => {
-                        let mut buf = w.props.text.clone();
-                        egui::ScrollArea::vertical()
-                            .id_salt(("code_scroll", w.id))
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut buf)
-                                        .id_salt(("code_editor", w.id))
-                                        .code_editor()
-                                        .desired_width(w.size.x)
-                                        .desired_rows(8),
-                                );
-                            });
-                        w.props.text = buf;
-                    }
-                    WidgetKind::Heading => {
-                        ui.heading(&w.props.text);
-                    }
-                    WidgetKind::Small => {
-                        ui.small(&w.props.text);
-                    }
-                    WidgetKind::Monospace => {
-                        ui.monospace(&w.props.text);
-                    }
-                    WidgetKind::Image => {
-                        // Show placeholder with image info
-                        let color = Color32::from_rgba_unmultiplied(80, 80, 80, 200);
-                        egui::Frame::NONE
-                            .fill(color)
-                            .stroke(Stroke::new(1.0_f32, Color32::GRAY))
-                            .show(ui, |ui| {
-                                ui.set_min_size(w.size);
-                                ui.centered_and_justified(|ui| {
-                                    ui.label(format!(
-                                        "🖼 {}\n{}x{}",
-                                        w.props.text, w.size.x as i32, w.size.y as i32
-                                    ));
-                                });
-                            });
-                    }
-                    WidgetKind::Placeholder => {
-                        let color = Color32::from_rgba_unmultiplied(
-                            w.props.color[0],
-                            w.props.color[1],
-                            w.props.color[2],
-                            w.props.color[3],
-                        );
-                        egui::Frame::NONE
-                            .fill(color)
-                            .stroke(Stroke::new(1.0_f32, Color32::GRAY))
-                            .corner_radius(4.0)
-                            .show(ui, |ui| {
-                                ui.set_min_size(w.size);
-                                ui.centered_and_justified(|ui| {
-                                    ui.label(&w.props.text);
-                                });
-                            });
-                    }
-                    WidgetKind::Group => {
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui.set_min_size(w.size - vec2(12.0, 12.0));
-                            let add_contents = |ui: &mut egui::Ui| {
-                                if !w.props.text.is_empty() {
-                                    ui.strong(&w.props.text);
-                                    ui.separator();
-                                }
-                                ui.label("(group contents)");
-                            };
-                            if w.props.horizontal {
-                                ui.horizontal(add_contents);
-                            } else {
-                                ui.vertical(add_contents);
-                            }
-                        });
-                    }
-                    WidgetKind::ScrollBox => {
-                        egui::Frame::NONE
-                            .stroke(Stroke::new(1.0_f32, Color32::GRAY))
-                            .corner_radius(4.0)
-                            .show(ui, |ui| {
-                                egui::ScrollArea::both()
-                                    .id_salt(("scroll_box", w.id))
-                                    .max_width(w.size.x - 4.0)
-                                    .max_height(w.size.y - 4.0)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        ui.label(&w.props.text);
-                                    });
-                            });
-                    }
-                    WidgetKind::TabBar => {
-                        ui.horizontal(|ui| {
-                            for (i, item) in w.props.items.iter().enumerate() {
-                                let selected = i == w.props.selected;
-                                if ui.selectable_label(selected, item).clicked() {
-                                    w.props.selected = i;
-                                }
-                            }
-                        });
-                    }
-                    WidgetKind::Columns => {
-                        let cols = w.props.columns.max(1);
-                        egui::Frame::NONE
-                            .stroke(Stroke::new(1.0_f32, Color32::GRAY))
-                            .corner_radius(4.0)
-                            .show(ui, |ui| {
-                                ui.columns(cols, |columns| {
-                                    for (i, col) in columns.iter_mut().enumerate() {
-                                        col.label(format!("Col {}", i + 1));
-                                        col.label(&w.props.text);
-                                    }
-                                });
-                            });
-                    }
-                    WidgetKind::Window => {
-                        egui::Frame::window(ui.style()).show(ui, |ui| {
-                            ui.set_min_size(w.size - vec2(16.0, 16.0));
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.strong(&w.props.text);
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.small("✕");
-                                        },
-                                    );
-                                });
-                                ui.separator();
-                                ui.label("(window contents)");
-                            });
-                        });
-                    }
-                }
-            });
-        });
-        let is_edit_mode = ui
-            .ctx()
-            .data(|d| d.get_temp::<bool>(Id::new("edit_mode")))
-            .unwrap_or(true);
-        let painter = ui.painter();
-        let is_selected = selected.contains(&w.id);
-        let stroke = if is_selected {
-            Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
-        } else {
-            Stroke::new(1.0_f32, Color32::from_gray(90))
-        };
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(6),
-            stroke,
-            egui::StrokeKind::Outside,
+        let output = canvas::show(
+            ctx,
+            &mut self.project,
+            &mut self.selected,
+            &CanvasOptions {
+                grid_size: self.grid_size,
+                show_grid: self.show_grid,
+                edit_mode: !self.preview_mode,
+            },
         );
-        if is_edit_mode {
-            let pad = 6.0;
-            let expanded = rect.expand(pad);
-            let top = Rect::from_min_max(expanded.min, pos2(expanded.max.x, rect.min.y));
-            let bottom = Rect::from_min_max(pos2(expanded.min.x, rect.max.y), expanded.max);
-            let left = Rect::from_min_max(
-                pos2(expanded.min.x, rect.min.y),
-                pos2(rect.min.x, rect.max.y),
-            );
-            let right = Rect::from_min_max(
-                pos2(rect.max.x, rect.min.y),
-                pos2(expanded.max.x, rect.max.y),
+        self.areas = output.areas;
+        #[cfg(test)]
+        {
+            self.last_drawn = output.drawn.clone();
+        }
+
+        // --- A widget dragged by its strips: feedback, and the drop ---
+        if let Some(drag) = output.drag {
+            self.drag_widget(ctx, &output, drag);
+        } else {
+            self.drag_rects = None;
+        }
+
+        // --- Drag ghost + drop of a palette item ---
+        let Some(kind) = self.spawning else {
+            return;
+        };
+        let target = ctx
+            .pointer_interact_pos()
+            .and_then(|at| canvas::resolve_drop(&self.project, &output.drawn, None, at));
+        if let Some(mouse) = ctx.pointer_interact_pos() {
+            // Use centralized default_size from WidgetKind
+            let ghost_size = kind.default_size();
+            let ghost = egui::Rect::from_center_size(mouse, ghost_size);
+            let layer = egui::LayerId::new(egui::Order::Tooltip, Id::new("ghost"));
+            let painter = ctx.layer_painter(layer);
+            painter.rect_filled(ghost, 4.0, Color32::from_gray(40));
+            painter.rect_stroke(
+                ghost,
+                CornerRadius::same(4),
+                Stroke::new(1.0_f32, Color32::LIGHT_BLUE),
+                egui::StrokeKind::Outside,
             );
 
-            let mut any_clicked = false;
-            let mut drag_delta = egui::Vec2::ZERO;
-            for (i, edge) in [top, right, bottom, left].into_iter().enumerate() {
-                let id = ui.make_persistent_id(("edge", w.id, i as u8));
-                let resp = ui.interact(edge, id, Sense::click_and_drag());
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-                }
-                if resp.clicked() {
-                    any_clicked = true;
-                }
-                if resp.dragged() {
-                    drag_delta += resp.drag_delta();
-                }
+            if let Some(target) = &target {
+                // The container that takes the widget, and the slot in a flow.
+                canvas::paint_drop_target(ctx, target);
+            } else {
+                // highlight target panel
+                self.paint_area_highlight(ctx, mouse);
             }
-            if any_clicked {
-                // Check if Shift is held for multi-select
-                let shift_held = ui.ctx().input(|i| i.modifiers.shift);
-                if shift_held {
-                    // Toggle selection
-                    if let Some(pos) = selected.iter().position(|&x| x == w.id) {
-                        selected.remove(pos);
-                    } else {
-                        selected.push(w.id);
-                    }
-                } else {
-                    // Single select
-                    selected.clear();
-                    selected.push(w.id);
-                }
-            }
-            if drag_delta != egui::Vec2::ZERO {
-                w.pos += drag_delta;
-                w.pos = snap_pos_with_grid(w.pos, grid);
-                let maxx = (canvas_rect.width() - w.size.x).max(0.0);
-                let maxy = (canvas_rect.height() - w.size.y).max(0.0);
-                w.pos.x = w.pos.x.clamp(0.0, maxx);
-                w.pos.y = w.pos.y.clamp(0.0, maxy);
-            }
+        }
 
-            // resize handle unchanged, plus clamp
-            let handle = {
-                let hs = 12.0;
-                Rect::from_min_size(expanded.max - vec2(hs, hs), vec2(hs, hs))
-            };
-            let rid = ui.make_persistent_id(("resize", w.id));
-            let rresp = ui.interact(handle, rid, Sense::click_and_drag());
-            if rresp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+        if ctx.input(|i| i.pointer.any_released()) {
+            if let Some(pos) = ctx.pointer_interact_pos() {
+                self.spawn_widget(kind, pos, target.as_ref(), &output.drawn);
             }
-            if rresp.dragged() {
-                let delta = rresp.drag_delta();
-                w.size += delta;
-                w.size.x = w.size.x.max(20.0).min(canvas_rect.width());
-                w.size.y = w.size.y.max(16.0).min(canvas_rect.height());
-            }
-            ui.painter()
-                .rect_filled(handle, 2.0, Color32::from_rgb(100, 160, 255));
+            self.spawning = None;
         }
     }
 
@@ -1117,6 +698,21 @@ impl RadBuilderApp {
                             );
                         });
 
+                    egui::CollapsingHeader::new("Layout")
+                        .id_salt("palette_layout")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            self.palette_item(ui, "Horizontal", WidgetKind::Horizontal);
+                            self.palette_item(ui, "Vertical", WidgetKind::Vertical);
+                            self.palette_item(
+                                ui,
+                                "Horizontal Wrapped",
+                                WidgetKind::HorizontalWrapped,
+                            );
+                            self.palette_item(ui, "Right To Left", WidgetKind::RightToLeft);
+                            self.palette_item(ui, "Grid", WidgetKind::Grid);
+                        });
+
                     egui::CollapsingHeader::new("Advanced")
                         .id_salt("palette_advanced")
                         .default_open(false)
@@ -1154,7 +750,11 @@ impl RadBuilderApp {
     }
 
     fn inspector_ui(&mut self, ui: &mut egui::Ui) {
-        let grid = self.grid_size; // read before mutably borrowing self
+        // Where the selected widget stands in the tree, read before `w` borrows the project.
+        let hierarchy = self
+            .selected
+            .first()
+            .and_then(|&id| Hierarchy::of(&self.project, id));
         ui.push_id("inspector_ui", |ui| {
             ui.heading("Inspector");
             ui.separator();
@@ -1168,14 +768,12 @@ impl RadBuilderApp {
                     | WidgetKind::Monospace
                     | WidgetKind::Button
                     | WidgetKind::ImageTextButton
-                    | WidgetKind::TextEdit
                     | WidgetKind::Checkbox
                     | WidgetKind::Slider
                     | WidgetKind::Link
                     | WidgetKind::Hyperlink
                     | WidgetKind::SelectableLabel
                     | WidgetKind::CollapsingHeader
-                    | WidgetKind::Password
                     | WidgetKind::AngleSelector
                     | WidgetKind::DatePicker
                     | WidgetKind::DragValue
@@ -1195,8 +793,26 @@ impl RadBuilderApp {
                     | WidgetKind::ComboBox
                     | WidgetKind::Tree
                     | WidgetKind::Separator
-                    | WidgetKind::Spinner
-                    | WidgetKind::TabBar => {}
+                    | WidgetKind::TabBar
+                    | WidgetKind::Horizontal
+                    | WidgetKind::Vertical
+                    | WidgetKind::HorizontalWrapped
+                    | WidgetKind::RightToLeft
+                    | WidgetKind::Grid => {}
+                    WidgetKind::TextEdit | WidgetKind::Password => {
+                        ui.label("Value");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut w.props.text)
+                                .id_salt(("inspector_text", w.id)),
+                        );
+                    }
+                    WidgetKind::Spinner => {
+                        ui.label("Label (optional, shown beside the spinner)");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut w.props.text)
+                                .id_salt(("inspector_spinner_text", w.id)),
+                        );
+                    }
                     WidgetKind::MenuButton => {
                         ui.label("Text");
                         ui.add(
@@ -1205,7 +821,11 @@ impl RadBuilderApp {
                         );
                     }
                     WidgetKind::TextArea | WidgetKind::Code | WidgetKind::ScrollBox => {
-                        ui.label("Content");
+                        ui.label(if w.kind == WidgetKind::TextArea {
+                            "Value"
+                        } else {
+                            "Content"
+                        });
                         ui.add(
                             egui::TextEdit::multiline(&mut w.props.text)
                                 .id_salt(("inspector_content", w.id))
@@ -1321,7 +941,6 @@ impl RadBuilderApp {
                                 .text("max (deg)"),
                         );
                     }
-                    WidgetKind::Password => { /* no extra props */ }
                     WidgetKind::DragValue => {
                         ui.add(
                             egui::Slider::new(&mut w.props.value, w.props.min..=w.props.max)
@@ -1357,12 +976,45 @@ impl RadBuilderApp {
                     WidgetKind::Columns => {
                         ui.horizontal(|ui| {
                             ui.label("Columns");
-                            ui.add(egui::DragValue::new(&mut w.props.columns).range(1..=10));
+                            ui.add(egui::DragValue::new(&mut w.props.columns).range(1..=32));
                         });
+                    }
+                    WidgetKind::Grid => {
+                        ui.horizontal(|ui| {
+                            ui.label("Columns");
+                            ui.add(egui::DragValue::new(&mut w.props.columns).range(1..=32));
+                        });
+                        ui.checkbox(&mut w.props.striped, "striped rows");
                     }
                     _ => {}
                 }
+                if w.kind.has_flow_prop() {
+                    ui.checkbox(&mut w.props.flow, "flow (children placed in order)")
+                        .on_hover_text(
+                            "On: the children are placed one after another by the layout. \
+                             Off: each child is placed at its own x/y.",
+                        );
+                }
+                if matches!(
+                    w.kind,
+                    WidgetKind::TextEdit | WidgetKind::TextArea | WidgetKind::Password
+                ) {
+                    ui.label("Hint (shown while the value is empty)");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut w.props.hint)
+                            .id_salt(("inspector_hint", w.id)),
+                    );
+                }
+                text_style_ui(ui, w);
+                number_format_ui(ui, w);
                 ui.separator();
+                let pos_before = w.pos;
+                let mut new_parent = None;
+                let mut move_by = None;
+                if let Some(hierarchy) = &hierarchy {
+                    hierarchy.ui(ui, w.id, &mut new_parent, &mut move_by);
+                }
+                let mut new_area = None;
                 ui.horizontal(|ui| {
                     ui.label("Area");
                     let mut area = w.area;
@@ -1381,9 +1033,9 @@ impl RadBuilderApp {
                             }
                         });
                     if area != w.area {
-                        w.area = area;
-                        // reset pos within new area (keeps roughly same coords snapped)
-                        w.pos = snap_pos_with_grid(w.pos, grid);
+                        // The area of the widget and of everything nested in it changes below,
+                        // where the project is at hand.
+                        new_area = Some(area);
                     }
                 });
                 ui.label("Position / Size");
@@ -1401,17 +1053,36 @@ impl RadBuilderApp {
                 });
 
                 ui.separator();
+                ui.checkbox(&mut w.props.enabled, "enabled");
                 ui.label("Tooltip (optional)");
                 ui.add(
                     egui::TextEdit::singleline(&mut w.props.tooltip)
                         .id_salt(("inspector_tooltip", w.id)),
                 );
+                ui.label("Tooltip while disabled (optional)");
+                ui.add(
+                    egui::TextEdit::singleline(&mut w.props.disabled_tooltip)
+                        .id_salt(("inspector_disabled_tooltip", w.id)),
+                );
 
                 ui.add_space(6.0);
+                let id = w.id; // capture
+                let moved = w.pos - pos_before;
                 if ui.button("Delete").clicked() {
-                    let id = w.id; // capture
-                    self.project.widgets.retain(|w| w.id != id);
-                    self.selected.clear();
+                    self.delete_widget(id);
+                } else {
+                    // Children keep canvas coordinates: they move and change area with their
+                    // container.
+                    ops::translate_descendants(&mut self.project, id, moved);
+                    if let Some(area) = new_area {
+                        self.move_to_area(id, area);
+                    }
+                    if let Some(parent) = new_parent {
+                        self.set_parent_of(id, parent);
+                    }
+                    if let Some(delta) = move_by {
+                        self.move_among_siblings(id, delta);
+                    }
                 }
             } else {
                 ui.weak("No selection");
@@ -1516,11 +1187,14 @@ impl RadBuilderApp {
                     .on_hover_text("Import project from the editor below")
                     .clicked()
                 {
-                    if let Ok(p) = Project::from_json(&self.generated) {
-                        self.project = p;
-                        self.normalize_project_widget_ids();
-                        self.selected.clear();
-                        self.history.clear();
+                    match Project::from_json(&self.generated) {
+                        Ok(p) => {
+                            self.project = p;
+                            self.normalize_project_widget_ids();
+                            self.selected.clear();
+                            self.history.clear();
+                        }
+                        Err(e) => self.set_status(format!("Import failed: {}", e)),
                     }
                     ui.close_kind(egui::UiKind::Menu);
                 }
@@ -1573,16 +1247,12 @@ impl RadBuilderApp {
                         .on_hover_text("Copy selected (Ctrl+C)")
                         .clicked()
                     {
-                        if let Some(&sel_id) = self.selected.first()
-                            && let Some(w) = self.project.widgets.iter().find(|w| w.id == sel_id)
-                        {
-                            self.clipboard = Some(w.clone());
-                        }
+                        self.copy_selected();
                         ui.close_kind(egui::UiKind::Menu);
                     }
                 });
                 if ui
-                    .add_enabled(self.clipboard.is_some(), egui::Button::new("Paste"))
+                    .add_enabled(!self.clipboard.is_empty(), egui::Button::new("Paste"))
                     .on_hover_text("Paste from clipboard (Ctrl+V)")
                     .clicked()
                 {
@@ -1801,8 +1471,19 @@ impl RadBuilderApp {
     }
 
     // Alignment functions
+    /// Refuses a layout operation on children of a flow container: tells the user why.
+    fn refuse_flow_children(&mut self, operation: &str) -> bool {
+        match ops::flow_child_refusal(&self.project, &self.selected, operation) {
+            Some(message) => {
+                self.set_status(message);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn align(&mut self, how: Align) {
-        if self.selected.len() < 2 {
+        if self.selected.len() < 2 || self.refuse_flow_children("align") {
             return;
         }
         self.push_undo();
@@ -1834,7 +1515,7 @@ impl RadBuilderApp {
     }
 
     fn distribute(&mut self, axis: Axis) {
-        if self.selected.len() < 3 {
+        if self.selected.len() < 3 || self.refuse_flow_children("distribute") {
             return;
         }
         self.push_undo();
@@ -1850,7 +1531,7 @@ impl RadBuilderApp {
     }
 
     fn match_size(&mut self, what: MatchSize) {
-        if self.selected.len() < 2 {
+        if self.selected.len() < 2 || self.refuse_flow_children("match the size of") {
             return;
         }
         self.push_undo();
@@ -1914,9 +1595,220 @@ impl RadBuilderApp {
     }
 }
 
+/// The kinds whose text the text styling props (colour, size, weak, strong, italics) apply to.
+const fn uses_text_style(kind: WidgetKind) -> bool {
+    matches!(
+        kind,
+        WidgetKind::Label
+            | WidgetKind::Heading
+            | WidgetKind::Small
+            | WidgetKind::Monospace
+            | WidgetKind::Button
+            | WidgetKind::ImageTextButton
+            | WidgetKind::Checkbox
+            | WidgetKind::SelectableLabel
+            | WidgetKind::Link
+            | WidgetKind::CollapsingHeader
+            | WidgetKind::Group
+    )
+}
+
+/// An optional value edited with a checkbox that turns it on (starting at `default`) and `edit`
+/// for the value while it is on.
+fn optional_ui<T: Copy>(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut Option<T>,
+    default: T,
+    edit: impl FnOnce(&mut egui::Ui, &mut T),
+) {
+    ui.horizontal(|ui| {
+        let mut on = value.is_some();
+        if ui.checkbox(&mut on, label).changed() {
+            *value = on.then_some(default);
+        }
+        if let Some(v) = value {
+            edit(ui, v);
+        }
+    });
+}
+
+/// The text styling props of the text kinds.
+fn text_style_ui(ui: &mut egui::Ui, w: &mut Widget) {
+    if !uses_text_style(w.kind) {
+        return;
+    }
+    let p = &mut w.props;
+    ui.add_space(4.0);
+    ui.label("Text style");
+    optional_ui(
+        ui,
+        "color",
+        &mut p.text_color,
+        [255, 255, 255, 255],
+        |ui, c| {
+            let mut color = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+            egui::color_picker::color_edit_button_srgba(
+                ui,
+                &mut color,
+                egui::color_picker::Alpha::OnlyBlend,
+            );
+            *c = [color.r(), color.g(), color.b(), color.a()];
+        },
+    );
+    optional_ui(ui, "size", &mut p.text_size, 14.0, |ui, size| {
+        ui.add(egui::DragValue::new(size).range(1.0..=200.0).speed(0.25));
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut p.weak, "weak");
+        ui.checkbox(&mut p.strong, "strong");
+        ui.checkbox(&mut p.italics, "italics");
+    });
+}
+
+/// The number format props of the Slider and the DragValue.
+fn number_format_ui(ui: &mut egui::Ui, w: &mut Widget) {
+    let is_slider = w.kind == WidgetKind::Slider;
+    if !is_slider && w.kind != WidgetKind::DragValue {
+        return;
+    }
+    let p = &mut w.props;
+    ui.add_space(4.0);
+    ui.label("Number format");
+    ui.horizontal(|ui| {
+        ui.label("prefix");
+        ui.add(
+            egui::TextEdit::singleline(&mut p.prefix)
+                .id_salt(("inspector_prefix", w.id))
+                .desired_width(60.0),
+        );
+        ui.label("suffix");
+        ui.add(
+            egui::TextEdit::singleline(&mut p.suffix)
+                .id_salt(("inspector_suffix", w.id))
+                .desired_width(60.0),
+        );
+    });
+    optional_ui(ui, "decimals", &mut p.decimals, 2, |ui, decimals| {
+        ui.add(egui::DragValue::new(decimals).range(0..=15));
+    });
+    if is_slider {
+        optional_ui(ui, "step", &mut p.step, 1.0, |ui, step| {
+            ui.add(
+                egui::DragValue::new(step)
+                    .range(0.000_001..=1_000_000.0)
+                    .speed(0.01),
+            );
+        });
+        ui.checkbox(&mut p.logarithmic, "logarithmic");
+    } else {
+        ui.horizontal(|ui| {
+            ui.label("drag speed");
+            ui.add(
+                egui::DragValue::new(&mut p.speed)
+                    .range(0.000_001..=1_000_000.0)
+                    .speed(0.01),
+            );
+        });
+    }
+}
+
+/// Where a widget stands in the tree of the project: what the parent picker and the Move up and
+/// Move down buttons of the inspector show.
+struct Hierarchy {
+    /// The container the widget is nested in.
+    parent: Option<WidgetId>,
+    /// The containers it can be nested in, with the label of each.
+    candidates: Vec<(WidgetId, String)>,
+    /// Its place among its siblings, and how many there are.
+    index: usize,
+    count: usize,
+}
+
+impl Hierarchy {
+    fn of(project: &Project, id: WidgetId) -> Option<Self> {
+        let (index, count) = ops::sibling_position(project, id)?;
+        let label = |id: WidgetId| {
+            project.widget(id).map_or_else(
+                || id.to_string(),
+                |w| format!("{} {}", w.kind.display_name(), id),
+            )
+        };
+        Some(Self {
+            parent: project.parent_of(id).map(|p| p.id),
+            candidates: ops::parent_candidates(project, id)
+                .into_iter()
+                .map(|candidate| (candidate, label(candidate)))
+                .collect(),
+            index,
+            count,
+        })
+    }
+
+    /// Shows the Parent picker and the Move up and Move down buttons. A choice is stored in
+    /// `new_parent` (the outer `Option` is whether the user chose, the inner one is the choice:
+    /// `None` makes the widget a root) or `move_by`, for the caller to apply.
+    fn ui(
+        &self,
+        ui: &mut egui::Ui,
+        id: WidgetId,
+        new_parent: &mut Option<Option<WidgetId>>,
+        move_by: &mut Option<isize>,
+    ) {
+        let current = self
+            .parent
+            .and_then(|parent| self.candidates.iter().find(|(c, _)| *c == parent))
+            .map_or("None", |(_, label)| label.as_str());
+        ui.horizontal(|ui| {
+            ui.label("Parent");
+            egui::ComboBox::from_id_salt(("parent", id))
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(self.parent.is_none(), "None").clicked()
+                        && self.parent.is_some()
+                    {
+                        *new_parent = Some(None);
+                    }
+                    for (candidate, label) in &self.candidates {
+                        let is_current = self.parent == Some(*candidate);
+                        if ui.selectable_label(is_current, label).clicked() && !is_current {
+                            *new_parent = Some(Some(*candidate));
+                        }
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            ui.label(format!("Order {} of {}", self.index + 1, self.count));
+            if ui
+                .add_enabled(self.index > 0, egui::Button::new("Move up"))
+                .on_hover_text("Earlier among the siblings (the order of a flow)")
+                .clicked()
+            {
+                *move_by = Some(-1);
+            }
+            if ui
+                .add_enabled(self.index + 1 < self.count, egui::Button::new("Move down"))
+                .on_hover_text("Later among the siblings (the order of a flow)")
+                .clicked()
+            {
+                *move_by = Some(1);
+            }
+        });
+    }
+}
+
 impl eframe::App for RadBuilderApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.run_frame(ctx);
+    }
+}
+
+impl RadBuilderApp {
+    /// One frame of the application: shortcuts, panels, canvas and the undo history. It needs no
+    /// `eframe::Frame`, so tests run it in a headless [`egui::Context`].
+    fn run_frame(&mut self, ctx: &egui::Context) {
         let snapshot_before_frame = self.current_snapshot();
+        let history_before_frame = self.history.revision();
 
         // Keyboard shortcuts - check input first, then apply changes
         let wants_kb = ctx.wants_keyboard_input();
@@ -1985,28 +1877,12 @@ impl eframe::App for RadBuilderApp {
 
         // Arrow keys: Nudge all selected widgets
         if !self.selected.is_empty() && (arrow_up || arrow_down || arrow_left || arrow_right) {
-            self.push_undo();
             let nudge = self.grid_size.max(1.0);
-            let selected_ids: Vec<_> = self.selected.clone();
-            for sel_id in selected_ids {
-                if let Some(w) = self.project.widgets.iter_mut().find(|w| w.id == sel_id) {
-                    if arrow_up {
-                        w.pos.y -= nudge;
-                    }
-                    if arrow_down {
-                        w.pos.y += nudge;
-                    }
-                    if arrow_left {
-                        w.pos.x -= nudge;
-                    }
-                    if arrow_right {
-                        w.pos.x += nudge;
-                    }
-                    // Clamp position
-                    w.pos.x = w.pos.x.max(0.0);
-                    w.pos.y = w.pos.y.max(0.0);
-                }
-            }
+            let step = vec2(
+                if arrow_right { nudge } else { 0.0 } - if arrow_left { nudge } else { 0.0 },
+                if arrow_down { nudge } else { 0.0 } - if arrow_up { nudge } else { 0.0 },
+            );
+            self.nudge_selected(step);
         }
 
         // Z-order controls (apply to all selected)
@@ -2031,16 +1907,13 @@ impl eframe::App for RadBuilderApp {
             }
         }
 
-        // Ctrl+C: Copy first selected widget
-        if copy_pressed
-            && let Some(&sel_id) = self.selected.first()
-            && let Some(w) = self.project.widgets.iter().find(|w| w.id == sel_id)
-        {
-            self.clipboard = Some(w.clone());
+        // Ctrl+C: Copy first selected widget, with everything nested in it
+        if copy_pressed {
+            self.copy_selected();
         }
 
         // Ctrl+V: Paste widget from clipboard
-        if paste_pressed && self.clipboard.is_some() {
+        if paste_pressed && !self.clipboard.is_empty() {
             self.paste();
         }
 
@@ -2089,9 +1962,6 @@ impl eframe::App for RadBuilderApp {
                 }
             });
 
-        // Set edit mode for widget rendering (inverse of preview mode)
-        ctx.data_mut(|d| d.insert_temp(Id::new("edit_mode"), !self.preview_mode));
-
         self.preview_panels_ui(ctx);
 
         // Auto-generate code if enabled and widgets exist
@@ -2111,14 +1981,1357 @@ impl eframe::App for RadBuilderApp {
                 self.history.set_pending_if_none(snapshot_before_frame);
             }
         } else {
+            let was_pending = self.history.has_pending();
             self.history.commit_pending_if_changed(&self.project);
+            // A click changes the project in the frame the button is released, when no button is
+            // down any more: a toggled checkbox, a chosen entry of a list. That is a step of its
+            // own, unless the frame already took one (an operation, an undo) or ended a drag.
+            if !was_pending
+                && self.history.revision() == history_before_frame
+                && self.project != snapshot_before_frame.project
+            {
+                self.history.push(snapshot_before_frame);
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::CodeGenFormat;
+    use super::{AREA_HIGHLIGHT, CodeGenFormat, RadBuilderApp};
+    use crate::project::Project;
+    use crate::widget::{DockArea, Widget, WidgetId, WidgetKind};
+    use egui::{Color32, Event, PointerButton, Pos2, Rect, pos2, vec2};
+
+    /// A widget of `kind` in the Free area, nested in `parent`. A container places its children
+    /// by their x/y, unless a test sets `flow`.
+    fn widget(id: u64, kind: WidgetKind, pos: Pos2, parent: Option<u64>) -> Widget {
+        let mut props = kind.default_props();
+        props.flow = false;
+        Widget {
+            id: WidgetId::new(id),
+            kind,
+            pos,
+            size: kind.default_size(),
+            z: id as i32,
+            area: DockArea::Free,
+            props,
+            parent: parent.map(WidgetId::new),
+        }
+    }
+
+    /// 1 Group (100, 100) > [2 Label (120, 140), 3 CollapsingHeader (120, 180) > 4 Button
+    /// (150, 230)]; 5 Label (600, 100). The Group has the highest z.
+    fn nested_app() -> RadBuilderApp {
+        let mut group = widget(1, WidgetKind::Group, pos2(100.0, 100.0), None);
+        group.z = 90;
+        let mut app = RadBuilderApp {
+            project: Project {
+                widgets: vec![
+                    group,
+                    widget(2, WidgetKind::Label, pos2(120.0, 140.0), Some(1)),
+                    widget(3, WidgetKind::CollapsingHeader, pos2(120.0, 180.0), Some(1)),
+                    widget(4, WidgetKind::Button, pos2(150.0, 230.0), Some(3)),
+                    widget(5, WidgetKind::Label, pos2(600.0, 100.0), None),
+                ],
+                ..Project::default()
+            },
+            ..RadBuilderApp::default()
+        };
+        app.next_id = 6;
+        app
+    }
+
+    /// The text painted by a frame, with where it starts.
+    fn painted_text(output: &egui::FullOutput) -> Vec<(String, Pos2)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, Pos2)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((text.galley.text().to_owned(), text.pos)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// A frame of headless input of `size` at `time`, with `events`.
+    fn input(size: egui::Vec2, time: f64, events: Vec<Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(time),
+            predicted_dt: 0.1,
+            events,
+            ..Default::default()
+        }
+    }
+
+    /// Runs one headless frame of the canvas with `events`; returns the text it painted.
+    fn canvas_frame(
+        app: &mut RadBuilderApp,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<Event>,
+    ) -> Vec<(String, Pos2)> {
+        let output = ctx.run(input(vec2(1000.0, 800.0), time, events), |ctx| {
+            app.preview_panels_ui(ctx);
+        });
+        painted_text(&output)
+    }
+
+    /// Runs one headless frame of the inspector with `events`; returns the text it painted.
+    fn inspector_frame(
+        app: &mut RadBuilderApp,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<Event>,
+    ) -> Vec<(String, Pos2)> {
+        // Tall enough for the whole inspector of a container.
+        let output = ctx.run(input(vec2(600.0, 3000.0), time, events), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.inspector_ui(ui));
+        });
+        painted_text(&output)
+    }
+
+    fn button(pressed: bool, at: Pos2) -> Event {
+        Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// Clicks the text `label` of the inspector (a button, or the entry of a list), and runs a
+    /// frame after the click.
+    fn click_text(app: &mut RadBuilderApp, ctx: &egui::Context, time: &mut f64, label: &str) {
+        let texts = inspector_frame(app, ctx, *time, Vec::new());
+        *time += 0.1;
+        let (_, at) = texts
+            .iter()
+            .rev()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("the inspector shows no {label:?}: {texts:?}"));
+        let at = *at + vec2(4.0, 4.0);
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![button(true, at)],
+            vec![button(false, at)],
+            Vec::new(),
+        ] {
+            inspector_frame(app, ctx, *time, events);
+            *time += 0.1;
+        }
+    }
+
+    /// Runs one headless frame of the whole application (`run_frame`: panels, canvas, undo
+    /// history) with `events`; returns the text it painted.
+    fn app_frame(
+        app: &mut RadBuilderApp,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<Event>,
+    ) -> Vec<(String, Pos2)> {
+        let output = ctx.run(input(vec2(1600.0, 1200.0), time, events), |ctx| {
+            app.run_frame(ctx)
+        });
+        painted_text(&output)
+    }
+
+    /// Where the text `label` of the application lies after a few frames without input (the last
+    /// one painted, as the inspector comes after the menus).
+    fn app_text(app: &mut RadBuilderApp, ctx: &egui::Context, time: &mut f64, label: &str) -> Pos2 {
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = app_frame(app, ctx, *time, Vec::new());
+            *time += 0.1;
+        }
+        texts
+            .iter()
+            .rev()
+            .find(|(text, _)| text == label)
+            .map(|(_, at)| *at)
+            .unwrap_or_else(|| panic!("the application shows no {label:?}: {texts:?}"))
+    }
+
+    /// Presses on the text `label` of the application, moves the pointer by `by` in two steps and
+    /// releases; a plain click when `by` is zero.
+    fn app_press_drag(
+        app: &mut RadBuilderApp,
+        ctx: &egui::Context,
+        time: &mut f64,
+        label: &str,
+        by: egui::Vec2,
+    ) {
+        let from = app_text(app, ctx, time, label) + vec2(4.0, 4.0);
+        let mut frames = vec![vec![Event::PointerMoved(from)], vec![button(true, from)]];
+        if by != vec2(0.0, 0.0) {
+            frames.push(vec![Event::PointerMoved(from + by * 0.5)]);
+            frames.push(vec![Event::PointerMoved(from + by)]);
+        }
+        frames.push(vec![button(false, from + by)]);
+        frames.push(Vec::new());
+        for events in frames {
+            app_frame(app, ctx, *time, events);
+            *time += 0.1;
+        }
+    }
+
+    fn pos_of(app: &RadBuilderApp, id: u64) -> Pos2 {
+        app.project.widget(WidgetId::new(id)).unwrap().pos
+    }
+
+    #[test]
+    fn the_canvas_keeps_the_widget_list_in_order() {
+        let mut app = nested_app();
+        let before: Vec<u64> = app.project.widgets.iter().map(|w| w.id.get()).collect();
+        let ctx = egui::Context::default();
+        for frame in 0..3 {
+            canvas_frame(&mut app, &ctx, f64::from(frame) * 0.1, Vec::new());
+        }
+        // The Group has the highest z but the list is not sorted by z: the draw order is.
+        let after: Vec<u64> = app.project.widgets.iter().map(|w| w.id.get()).collect();
+        assert_eq!(after, before);
+        // Root 5 (z 5) first, then root 1 (z 90) before its children.
+        assert_eq!(app.project.draw_order(), vec![4, 0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn dragging_a_container_moves_its_descendants_by_the_same_delta() {
+        let mut app = nested_app();
+        let ctx = egui::Context::default();
+        // The canvas starts at (8, 8); the strip above the Group's top edge is 6 points high.
+        let press = pos2(8.0 + 200.0, 8.0 + 97.0);
+        let moved = press + vec2(30.0, 20.0);
+        canvas_frame(&mut app, &ctx, 0.0, Vec::new());
+        canvas_frame(&mut app, &ctx, 0.1, vec![Event::PointerMoved(press)]);
+        canvas_frame(&mut app, &ctx, 0.2, vec![button(true, press)]);
+        canvas_frame(&mut app, &ctx, 0.3, vec![Event::PointerMoved(moved)]);
+        canvas_frame(&mut app, &ctx, 0.4, vec![button(false, moved)]);
+        canvas_frame(&mut app, &ctx, 0.5, Vec::new());
+
+        let group = pos_of(&app, 1);
+        let delta = group - pos2(100.0, 100.0);
+        assert_eq!(delta, vec2(30.0, 20.0), "the Group follows the drag");
+        // Everything nested in it moved by the same delta, whatever the depth ...
+        assert_eq!(pos_of(&app, 2), pos2(120.0, 140.0) + delta);
+        assert_eq!(pos_of(&app, 3), pos2(120.0, 180.0) + delta);
+        assert_eq!(pos_of(&app, 4), pos2(150.0, 230.0) + delta);
+        // ... and nothing else.
+        assert_eq!(pos_of(&app, 5), pos2(600.0, 100.0));
+    }
+
+    #[test]
+    fn deleting_and_duplicating_a_container_take_its_subtree_in_one_undo_step() {
+        let mut app = nested_app();
+        let before = app.project.clone();
+        app.selected = vec![WidgetId::new(1)];
+        app.duplicate_selected();
+        // The copy of the Group and of its three descendants; the copy is what is selected.
+        assert_eq!(app.project.widgets.len(), 5 + 4);
+        assert_eq!(app.selected, vec![WidgetId::new(6)]);
+        assert_eq!(app.project.descendants(WidgetId::new(6)).len(), 3);
+        assert!(app.project.parent_problems().is_empty());
+        app.undo();
+        assert_eq!(app.project, before);
+
+        app.selected = vec![WidgetId::new(3)];
+        app.delete_selected();
+        let left: Vec<u64> = app.project.widgets.iter().map(|w| w.id.get()).collect();
+        assert_eq!(left, vec![1, 2, 5]);
+        assert!(app.selected.is_empty());
+        app.undo();
+        assert_eq!(app.project, before);
+    }
+
+    #[test]
+    fn the_delete_button_of_the_inspector_is_one_undo_step() {
+        let mut app = nested_app();
+        let before = app.project.clone();
+        app.selected = vec![WidgetId::new(3)];
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        click_text(&mut app, &ctx, &mut time, "Delete");
+        // The header and the Button inside it are gone; nothing else is.
+        let left: Vec<u64> = app.project.widgets.iter().map(|w| w.id.get()).collect();
+        assert_eq!(left, vec![1, 2, 5]);
+        assert!(app.selected.is_empty());
+        assert!(app.history.can_undo());
+        app.undo();
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn the_area_picker_of_the_inspector_is_one_undo_step() {
+        let mut app = nested_app();
+        app.grid_size = 10.0;
+        app.project.widgets[0].pos = pos2(103.0, 107.0); // the Group, off the grid
+        app.project.widgets[1].pos = pos2(123.0, 147.0); // its Label
+        let before = app.project.clone();
+        app.selected = vec![WidgetId::new(1)];
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        // Open the picker and choose Top.
+        click_text(&mut app, &ctx, &mut time, "Free");
+        click_text(&mut app, &ctx, &mut time, "Top");
+        let area =
+            |app: &RadBuilderApp, id: u64| app.project.widget(WidgetId::new(id)).unwrap().area;
+        // The Group and everything nested in it lie in the new area, and the Group is snapped
+        // to the grid with its children following.
+        for id in [1, 2, 3, 4] {
+            assert_eq!(area(&app, id), DockArea::Top, "widget {id}");
+        }
+        assert_eq!(area(&app, 5), DockArea::Free);
+        assert_eq!(pos_of(&app, 1), pos2(100.0, 110.0));
+        assert_eq!(pos_of(&app, 2), pos2(120.0, 150.0));
+        assert!(app.project.parent_problems().is_empty());
+        // One step back restores the area and the exact positions.
+        app.undo();
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn a_horizontal_group_does_not_change_how_the_canvas_draws_its_children() {
+        // The canvas draws the children of a container as widgets of their own, at their canvas
+        // positions, never inside the layout of the group: a horizontal group must not centre
+        // them in their rects, as it would a scope inside its layout.
+        let painted = |horizontal: bool, label_width: f32| {
+            let mut app = nested_app();
+            app.project.widgets[0].props.horizontal = horizontal;
+            // The Label, much taller than its text.
+            app.project.widgets[1].size = vec2(label_width, 60.0);
+            app.project.widgets[1].props.text = "CHILD".to_owned();
+            let ctx = egui::Context::default();
+            let mut texts = Vec::new();
+            for frame in 0..3 {
+                texts = canvas_frame(&mut app, &ctx, f64::from(frame) * 0.1, Vec::new());
+            }
+            texts
+        };
+        let label = |texts: &[(String, Pos2)]| {
+            texts
+                .iter()
+                .find(|(text, _)| text == "CHILD")
+                .map(|(_, at)| *at)
+                .expect("the label is painted")
+        };
+        assert_eq!(label(&painted(true, 100.0)), label(&painted(false, 100.0)));
+        // The text of a label does follow the rect it is drawn in (the canvas centres it), so the
+        // comparison above sees a change of layout.
+        assert_ne!(label(&painted(false, 100.0)), label(&painted(false, 200.0)));
+    }
+
+    #[test]
+    fn nudging_a_container_moves_its_descendants_once() {
+        let mut app = nested_app();
+        // The Group and the Button inside it are both selected: the Button moves with the Group,
+        // not on its own as well.
+        app.selected = vec![WidgetId::new(4), WidgetId::new(1)];
+        app.nudge_selected(vec2(10.0, 0.0));
+        assert_eq!(pos_of(&app, 1), pos2(110.0, 100.0));
+        assert_eq!(pos_of(&app, 2), pos2(130.0, 140.0));
+        assert_eq!(pos_of(&app, 4), pos2(160.0, 230.0));
+        assert_eq!(pos_of(&app, 5), pos2(600.0, 100.0));
+        // A widget does not leave the canvas through the top left corner.
+        app.selected = vec![WidgetId::new(5)];
+        app.nudge_selected(vec2(-1000.0, -1000.0));
+        assert_eq!(pos_of(&app, 5), pos2(0.0, 0.0));
+        // One step to undo each nudge.
+        app.undo();
+        assert_eq!(pos_of(&app, 5), pos2(600.0, 100.0));
+        app.undo();
+        assert_eq!(pos_of(&app, 1), pos2(100.0, 100.0));
+        assert_eq!(pos_of(&app, 4), pos2(150.0, 230.0));
+    }
+
+    /// A Layout kind of `kind` at (200, 100) with a Label "FIRST" and a Label "SECOND" nested in
+    /// it, at positions of their own.
+    fn layout_app(kind: WidgetKind) -> RadBuilderApp {
+        let mut layout = widget(1, kind, pos2(200.0, 100.0), None);
+        layout.size = vec2(300.0, 120.0);
+        let mut first = widget(2, WidgetKind::Label, pos2(210.0, 110.0), Some(1));
+        first.props.text = "FIRST".to_owned();
+        let mut second = widget(3, WidgetKind::Label, pos2(210.0, 150.0), Some(1));
+        second.props.text = "SECOND".to_owned();
+        let mut app = RadBuilderApp {
+            project: Project {
+                widgets: vec![layout, first, second],
+                ..Project::default()
+            },
+            ..RadBuilderApp::default()
+        };
+        app.next_id = 4;
+        app
+    }
+
+    #[test]
+    fn every_layout_kind_renders_its_name_and_lays_out_its_children_on_the_canvas() {
+        for kind in WidgetKind::all().iter().filter(|k| k.is_layout()) {
+            let mut app = layout_app(*kind);
+            let ctx = egui::Context::default();
+            let mut texts = Vec::new();
+            for frame in 0..3 {
+                texts = canvas_frame(&mut app, &ctx, f64::from(frame) * 0.1, Vec::new());
+            }
+            let painted = |text: &str| texts.iter().find(|(t, _)| t == text).map(|(_, at)| *at);
+            let name = painted(kind.display_name())
+                .unwrap_or_else(|| panic!("{kind:?} paints no name: {texts:?}"));
+            // The name sits in the outline of the layout, which starts at its own position
+            // (the canvas starts at (8, 8)).
+            assert_eq!(name, pos2(8.0 + 200.0 + 4.0, 8.0 + 100.0 + 2.0), "{kind:?}");
+            // The children are laid out by the layout, whatever their own x/y: the first starts
+            // at the corner of the layout (the Grid and the reversed row aside, which begin
+            // elsewhere on the line), and they do not lie where their x/y put them.
+            let first = painted("FIRST").expect("the first child is painted");
+            let second = painted("SECOND").expect("the second child is painted");
+            assert_ne!(
+                first,
+                pos2(8.0 + 210.0, 8.0 + 110.0),
+                "{kind:?}: the x/y of a flow child"
+            );
+            match kind {
+                WidgetKind::Vertical => assert!(second.y > first.y && second.x == first.x),
+                WidgetKind::RightToLeft => assert!(second.x < first.x && second.y == first.y),
+                WidgetKind::Grid => assert!(second.x > first.x && second.y == first.y),
+                // A label in a wrapped row paints its text from the start of the row (egui
+                // indents the first line inside the galley); the rects are checked in the tests
+                // of the canvas.
+                WidgetKind::HorizontalWrapped => {}
+                _ => assert!(second.x > first.x && second.y == first.y, "{kind:?}"),
+            }
+            // The widget list is not reordered by drawing.
+            let ids: Vec<u64> = app.project.widgets.iter().map(|w| w.id.get()).collect();
+            assert_eq!(ids, vec![1, 2, 3], "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_inspector_of_a_layout_kind_and_of_a_container_shows_the_flow_props() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut shown = |kind: WidgetKind| {
+            let mut app = layout_app(kind);
+            app.selected = vec![WidgetId::new(1)];
+            let mut texts = Vec::new();
+            for _ in 0..2 {
+                texts = inspector_frame(&mut app, &ctx, time, Vec::new());
+                time += 0.1;
+            }
+            texts.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        let has = |texts: &[String], needle: &str| texts.iter().any(|t| t.contains(needle));
+        let grid = shown(WidgetKind::Grid);
+        assert!(
+            has(&grid, "Columns") && has(&grid, "striped rows"),
+            "{grid:?}"
+        );
+        assert!(
+            !has(&grid, "flow ("),
+            "a layout kind has no flow prop: {grid:?}"
+        );
+        for kind in [
+            WidgetKind::Horizontal,
+            WidgetKind::Vertical,
+            WidgetKind::HorizontalWrapped,
+            WidgetKind::RightToLeft,
+        ] {
+            let texts = shown(kind);
+            assert!(
+                !has(&texts, "striped") && !has(&texts, "flow ("),
+                "{kind:?}"
+            );
+        }
+        for kind in [
+            WidgetKind::Group,
+            WidgetKind::CollapsingHeader,
+            WidgetKind::Window,
+            WidgetKind::ScrollBox,
+        ] {
+            let texts = shown(kind);
+            assert!(has(&texts, "flow (children placed in order)"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn layout_operations_on_flow_children_are_refused_with_a_message() {
+        let mut app = layout_app(WidgetKind::Horizontal);
+        let before = app.project.clone();
+        app.selected = vec![WidgetId::new(2), WidgetId::new(3)];
+        app.align_left();
+        app.match_width();
+        assert_eq!(app.project, before);
+        assert!(
+            !app.history.can_undo(),
+            "a refused operation is no undo step"
+        );
+        let (message, _) = app.status_message.clone().expect("the user is told why");
+        assert!(
+            message.contains("widget 2 is a child of Horizontal 1"),
+            "{message}"
+        );
+        // With `flow` off the Group's children are aligned as before.
+        let mut app = layout_app(WidgetKind::Group);
+        app.project.widgets[0].props.flow = false;
+        app.project.widgets[2].pos.x = 260.0;
+        app.selected = vec![WidgetId::new(2), WidgetId::new(3)];
+        app.align_left();
+        assert_eq!(pos_of(&app, 3).x, 210.0);
+        assert!(app.history.can_undo());
+    }
+
+    #[test]
+    fn the_parent_picker_offers_the_containers_that_are_no_descendants_and_is_one_undo_step() {
+        let mut app = nested_app();
+        app.project
+            .widgets
+            .push(widget(6, WidgetKind::Window, pos2(400.0, 300.0), None));
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+
+        // The Group 1 holds the header 3 and, through it, the Button 4: it is offered neither
+        // itself nor them, only the Window.
+        app.selected = vec![WidgetId::new(1)];
+        click_text(&mut app, &ctx, &mut time, "None");
+        let texts: Vec<String> = inspector_frame(&mut app, &ctx, time, Vec::new())
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert!(texts.contains(&"Window 6".to_owned()), "{texts:?}");
+        for hidden in ["Group 1", "Collapsing Header 3"] {
+            assert!(!texts.contains(&hidden.to_owned()), "{hidden}: {texts:?}");
+        }
+        assert_eq!(
+            crate::ops::parent_candidates(&app.project, WidgetId::new(1)),
+            vec![WidgetId::new(6)]
+        );
+
+        // Nest the Label 5 in the header 3: it goes last among its children, and the area stays.
+        let mut app = nested_app();
+        let before_label = app.project.clone();
+        app.selected = vec![WidgetId::new(5)];
+        click_text(&mut app, &ctx, &mut time, "None");
+        click_text(&mut app, &ctx, &mut time, "Collapsing Header 3");
+        assert_eq!(
+            app.project.widget(WidgetId::new(5)).unwrap().parent,
+            Some(WidgetId::new(3))
+        );
+        let children: Vec<u64> = app
+            .project
+            .children(WidgetId::new(3))
+            .iter()
+            .map(|w| w.id.get())
+            .collect();
+        assert_eq!(children, vec![4, 5]);
+        assert!(app.project.parent_problems().is_empty());
+        // One step back un-nests it; there is no second step.
+        app.undo();
+        assert_eq!(app.project, before_label);
+        assert!(!app.history.can_undo());
+
+        // Choosing None makes a child a root, as one step again.
+        app.selected = vec![WidgetId::new(2)];
+        click_text(&mut app, &ctx, &mut time, "Group 1");
+        click_text(&mut app, &ctx, &mut time, "None");
+        assert_eq!(app.project.widget(WidgetId::new(2)).unwrap().parent, None);
+        app.undo();
+        assert_eq!(app.project, before_label);
+        assert!(!app.history.can_undo());
+        let _ = before;
+    }
+
+    #[test]
+    fn move_up_and_move_down_reorder_the_siblings_one_undo_step_each() {
+        let mut app = layout_app(WidgetKind::Horizontal);
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let order = |app: &RadBuilderApp| -> Vec<u64> {
+            app.project.widgets.iter().map(|w| w.id.get()).collect()
+        };
+
+        app.selected = vec![WidgetId::new(3)];
+        click_text(&mut app, &ctx, &mut time, "Move up");
+        assert_eq!(order(&app), vec![1, 3, 2]);
+        app.undo();
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+
+        // The first child cannot move up, and a refused click is no undo step.
+        app.selected = vec![WidgetId::new(2)];
+        click_text(&mut app, &ctx, &mut time, "Move up");
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+        click_text(&mut app, &ctx, &mut time, "Move down");
+        assert_eq!(order(&app), vec![1, 3, 2]);
+        assert!(app.history.can_undo());
+        app.undo();
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn the_flow_toggle_striped_and_columns_edits_are_one_undo_step_each() {
+        let ctx = egui::Context::default();
+
+        // `flow` of a Group: a click, which changes the project in the frame the button is
+        // released.
+        let mut app = layout_app(WidgetKind::Group);
+        let before = app.project.clone();
+        app.selected = vec![WidgetId::new(1)];
+        let mut time = 0.0;
+        app_press_drag(
+            &mut app,
+            &ctx,
+            &mut time,
+            "flow (children placed in order)",
+            vec2(0.0, 0.0),
+        );
+        assert!(app.project.widgets[0].props.flow);
+        assert!(app.history.can_undo());
+        app.undo();
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo(), "one step for one toggle");
+
+        // `striped` of a Grid.
+        let mut app = layout_app(WidgetKind::Grid);
+        let before = app.project.clone();
+        app.selected = vec![WidgetId::new(1)];
+        let striped = app.project.widgets[0].props.striped;
+        app_press_drag(&mut app, &ctx, &mut time, "striped rows", vec2(0.0, 0.0));
+        assert_eq!(app.project.widgets[0].props.striped, !striped);
+        app.undo();
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+
+        // `columns` of a Grid, dragged over many frames: still one step.
+        let columns = app.project.widgets[0].props.columns;
+        let label = app_text(&mut app, &ctx, &mut time, "Columns");
+        let value = app_text(&mut app, &ctx, &mut time, &columns.to_string());
+        assert!(value.x > label.x, "the value is right of its label");
+        // The value starts where the drag does: press on it.
+        let from = value + vec2(3.0, 4.0);
+        let button_at = |pressed, at| button(pressed, at);
+        for events in [
+            vec![Event::PointerMoved(from)],
+            vec![button_at(true, from)],
+            vec![Event::PointerMoved(from + vec2(10.0, 0.0))],
+            vec![Event::PointerMoved(from + vec2(20.0, 0.0))],
+            vec![Event::PointerMoved(from + vec2(30.0, 0.0))],
+            vec![button_at(false, from + vec2(30.0, 0.0))],
+            Vec::new(),
+        ] {
+            app_frame(&mut app, &ctx, time, events);
+            time += 0.1;
+        }
+        assert_ne!(
+            app.project.widgets[0].props.columns, columns,
+            "the drag changed it"
+        );
+        app.undo();
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo(), "one step for one drag");
+    }
+
+    #[test]
+    fn the_palette_has_a_layout_section_with_the_five_layout_kinds() {
+        let mut app = RadBuilderApp::default();
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for frame in 0..3 {
+            let output = ctx.run(
+                input(vec2(600.0, 3000.0), f64::from(frame) * 0.1, Vec::new()),
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.palette_ui(ui));
+                },
+            );
+            texts = painted_text(&output)
+                .into_iter()
+                .map(|(text, _)| text)
+                .collect();
+        }
+        for name in [
+            "Layout",
+            "Horizontal",
+            "Vertical",
+            "Horizontal Wrapped",
+            "Right To Left",
+            "Grid",
+        ] {
+            assert!(texts.contains(&name.to_owned()), "{name}: {texts:?}");
+        }
+    }
+
+    /// The pointer of a drag: press at `from`, move to `to` in steps, hold there for a frame,
+    /// release. Returns how many highlight rects and insertion lines the drag feedback painted in
+    /// the last frame before the release.
+    fn app_drag(
+        app: &mut RadBuilderApp,
+        ctx: &egui::Context,
+        time: &mut f64,
+        from: Pos2,
+        to: Pos2,
+    ) -> (usize, usize) {
+        drop_feedback(&app_drag_frame(app, ctx, time, from, to))
+    }
+
+    /// Like [`app_drag`]; returns the last frame before the release.
+    fn app_drag_frame(
+        app: &mut RadBuilderApp,
+        ctx: &egui::Context,
+        time: &mut f64,
+        from: Pos2,
+        to: Pos2,
+    ) -> egui::FullOutput {
+        let mid = from + (to - from) * 0.5;
+        let mut last = None;
+        let frames = [
+            vec![Event::PointerMoved(from)],
+            vec![button(true, from)],
+            vec![Event::PointerMoved(mid)],
+            vec![Event::PointerMoved(to)],
+            Vec::new(),
+            vec![button(false, to)],
+            Vec::new(),
+            Vec::new(),
+        ];
+        for (n, events) in frames.into_iter().enumerate() {
+            let output = ctx.run(input(vec2(1600.0, 1200.0), *time, events), |ctx| {
+                app.run_frame(ctx)
+            });
+            *time += 0.1;
+            if n == 4 {
+                last = Some(output);
+            }
+        }
+        last.expect("the frames ran")
+    }
+
+    /// The drop highlights (green rect strokes) and insertion lines (amber segments) of a frame.
+    fn drop_feedback(output: &egui::FullOutput) -> (usize, usize) {
+        fn walk(shape: &egui::Shape, rects: &mut usize, lines: &mut usize) {
+            match shape {
+                egui::Shape::Rect(rect)
+                    if rect.stroke.color == Color32::from_rgb(120, 220, 120) =>
+                {
+                    *rects += 1;
+                }
+                egui::Shape::LineSegment { stroke, .. }
+                    if stroke.color == Color32::from_rgb(255, 200, 60) =>
+                {
+                    *lines += 1;
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, rects, lines)),
+                _ => {}
+            }
+        }
+        let (mut rects, mut lines) = (0, 0);
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut rects, &mut lines);
+        }
+        (rects, lines)
+    }
+
+    /// Undoes one step without the "Undo" message, which would push the canvas down a line.
+    fn undo_quietly(app: &mut RadBuilderApp) {
+        app.undo();
+        app.status_message = None;
+    }
+
+    fn label_text(id: u64, text: &str, pos: Pos2, parent: Option<u64>) -> Widget {
+        let mut w = widget(id, WidgetKind::Label, pos, parent);
+        w.props.text = text.to_owned();
+        w
+    }
+
+    /// 1 Group (50, 50), 300 x 200, by x/y > 6 Label "CHILD" (80, 100); 2 Horizontal (50, 300) >
+    /// [3 Label "FIRST", 4 Label "SECOND"]; 5 Label "DRAG" (500, 60).
+    fn drop_app() -> RadBuilderApp {
+        let mut group = widget(1, WidgetKind::Group, pos2(50.0, 50.0), None);
+        group.size = vec2(300.0, 200.0);
+        let mut app = RadBuilderApp {
+            project: Project {
+                widgets: vec![
+                    group,
+                    widget(2, WidgetKind::Horizontal, pos2(50.0, 300.0), None),
+                    label_text(3, "FIRST", pos2(0.0, 0.0), Some(2)),
+                    label_text(4, "SECOND", pos2(0.0, 0.0), Some(2)),
+                    label_text(5, "DRAG", pos2(500.0, 60.0), None),
+                    label_text(6, "CHILD", pos2(80.0, 100.0), Some(1)),
+                ],
+                ..Project::default()
+            },
+            ..RadBuilderApp::default()
+        };
+        app.next_id = 7;
+        app
+    }
+
+    /// Runs a few frames so that the layout has settled; returns the origin of the canvas.
+    fn settle(app: &mut RadBuilderApp, ctx: &egui::Context, time: &mut f64) -> Pos2 {
+        app_text(app, ctx, time, "FIRST");
+        app.areas.center.expect("the canvas was shown").origin
+    }
+
+    /// The point on the strip above a widget of the Free area placed by x/y: where a drag of it
+    /// starts.
+    fn strip_above(app: &RadBuilderApp, origin: Pos2, id: u64) -> Pos2 {
+        let w = app.project.widget(WidgetId::new(id)).unwrap();
+        origin + w.pos.to_vec2() + vec2(w.size.x * 0.5, -3.0)
+    }
+
+    /// The point on the strip above a label in a flow, which starts at `text`.
+    fn strip_above_text(text: Pos2) -> Pos2 {
+        text + vec2(6.0, -3.0)
+    }
+
+    fn children_ids(app: &RadBuilderApp, id: u64) -> Vec<u64> {
+        app.project
+            .children(WidgetId::new(id))
+            .iter()
+            .map(|w| w.id.get())
+            .collect()
+    }
+
+    fn parent_id(app: &RadBuilderApp, id: u64) -> Option<u64> {
+        app.project
+            .widget(WidgetId::new(id))
+            .unwrap()
+            .parent
+            .map(|p| p.get())
+    }
+
+    #[test]
+    fn dragging_a_widget_onto_a_container_by_xy_nests_it_where_it_lies_in_one_undo_step() {
+        let mut app = drop_app();
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let origin = settle(&mut app, &ctx, &mut time);
+
+        // The Label 5 dragged into the empty part of the Group 1: its highlight is shown, and
+        // no insertion line, as the Group places its children by x/y.
+        let from = strip_above(&app, origin, 5);
+        let to = origin + vec2(250.0, 200.0);
+        let feedback = app_drag(&mut app, &ctx, &mut time, from, to);
+        assert_eq!(feedback, (1, 0));
+        assert_eq!(parent_id(&app, 5), Some(1));
+        assert_eq!(children_ids(&app, 1), vec![6, 5]);
+        // It kept the position of the drag: it followed the pointer by the distance dragged.
+        let moved = pos_of(&app, 5) - (pos2(500.0, 60.0) + (to - from));
+        assert!(moved.length() < 2.0, "{moved:?}");
+        assert!(app.project.parent_problems().is_empty());
+        assert_eq!(app.selected, vec![WidgetId::new(5)]);
+
+        // The drag and the drop are one step.
+        assert!(app.history.can_undo());
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo(), "one step for the whole drop");
+    }
+
+    #[test]
+    fn dragging_a_child_out_of_every_container_un_nests_it_in_one_undo_step() {
+        let mut app = drop_app();
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let origin = settle(&mut app, &ctx, &mut time);
+
+        // The Label 6 of the Group 1, dragged to the empty right of the canvas.
+        let from = strip_above(&app, origin, 6);
+        let to = origin + vec2(450.0, 400.0);
+        let feedback = app_drag(&mut app, &ctx, &mut time, from, to);
+        assert_eq!(feedback, (0, 0), "no container is under the pointer");
+        assert_eq!(parent_id(&app, 6), None);
+        assert_eq!(
+            app.project.widget(WidgetId::new(6)).unwrap().area,
+            DockArea::Free
+        );
+        let moved = pos_of(&app, 6) - (pos2(80.0, 100.0) + (to - from));
+        assert!(moved.length() < 2.0, "{moved:?}");
+        assert!(app.project.parent_problems().is_empty());
+
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn dragging_onto_a_flow_container_shows_the_slot_and_inserts_there() {
+        let mut app = drop_app();
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let origin = settle(&mut app, &ctx, &mut time);
+        let first = app_text(&mut app, &ctx, &mut time, "FIRST");
+        let second = app_text(&mut app, &ctx, &mut time, "SECOND");
+        assert!(second.x > first.x);
+
+        // Between the two labels, on the row: the slot is 1, and a line shows it.
+        let gap = pos2((first.x + second.x) * 0.5 + 12.0, first.y + 6.0);
+        let from = strip_above(&app, origin, 5);
+        let feedback = app_drag(&mut app, &ctx, &mut time, from, gap);
+        assert_eq!(
+            feedback,
+            (1, 1),
+            "the Horizontal is highlighted and a line is shown"
+        );
+        assert_eq!(parent_id(&app, 5), Some(2));
+        assert_eq!(children_ids(&app, 2), vec![3, 5, 4]);
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+
+        // Before the first label: slot 0.
+        let feedback = app_drag(&mut app, &ctx, &mut time, from, first + vec2(1.0, 6.0));
+        assert_eq!(feedback, (1, 1));
+        assert_eq!(children_ids(&app, 2), vec![5, 3, 4]);
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        // After the last: the end.
+        app_drag(&mut app, &ctx, &mut time, from, second + vec2(40.0, 6.0));
+        assert_eq!(children_ids(&app, 2), vec![3, 4, 5]);
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn a_flow_child_is_reordered_by_dragging_and_an_unchanged_drop_is_no_step() {
+        let mut app = drop_app();
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        settle(&mut app, &ctx, &mut time);
+        let first = app_text(&mut app, &ctx, &mut time, "FIRST");
+        let second = app_text(&mut app, &ctx, &mut time, "SECOND");
+
+        // SECOND, grabbed by the strip above it, dropped on the left of FIRST.
+        app_drag(
+            &mut app,
+            &ctx,
+            &mut time,
+            strip_above_text(second),
+            first + vec2(1.0, 6.0),
+        );
+        assert_eq!(children_ids(&app, 2), vec![4, 3]);
+        assert_eq!(parent_id(&app, 4), Some(2), "it stays in the Horizontal");
+        // The list order is the flow order: the labels were swapped, the others stay.
+        let order: Vec<u64> = app.project.widgets.iter().map(|w| w.id.get()).collect();
+        assert_eq!(order, vec![1, 2, 4, 3, 5, 6]);
+        assert!(app.history.can_undo());
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+
+        // Dragged and dropped on itself: nothing changes, so there is nothing to undo.
+        app_drag(
+            &mut app,
+            &ctx,
+            &mut time,
+            strip_above_text(second),
+            second + vec2(8.0, 6.0),
+        );
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo(), "an unchanged drop adds no step");
+
+        // Dropped after FIRST, where it already is: nothing either.
+        app_drag(
+            &mut app,
+            &ctx,
+            &mut time,
+            strip_above_text(second),
+            first + vec2(30.0, 6.0),
+        );
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn a_flow_child_dragged_out_of_its_container_is_placed_where_it_is_dropped() {
+        let mut app = drop_app();
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let origin = settle(&mut app, &ctx, &mut time);
+        let second = app_text(&mut app, &ctx, &mut time, "SECOND");
+
+        // To the empty canvas: a root again, its corner at the pointer less half its size.
+        let to = origin + vec2(450.0, 450.0);
+        app_drag(&mut app, &ctx, &mut time, strip_above_text(second), to);
+        assert_eq!(parent_id(&app, 4), None);
+        let size = app.project.widget(WidgetId::new(4)).unwrap().size;
+        assert_eq!(pos_of(&app, 4), pos2(450.0, 450.0) - size * 0.5);
+        assert_eq!(children_ids(&app, 2), vec![3]);
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+
+        // Into the Group, which places by x/y: nested there, placed at the drop.
+        let to = origin + vec2(250.0, 210.0);
+        app_drag(&mut app, &ctx, &mut time, strip_above_text(second), to);
+        assert_eq!(parent_id(&app, 4), Some(1));
+        assert_eq!(pos_of(&app, 4), pos2(250.0, 210.0) - size * 0.5);
+        assert!(app.project.parent_problems().is_empty());
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn a_dragged_container_is_no_target_for_itself_and_carries_its_subtree_into_another() {
+        let mut app = nested_app();
+        // A second root container, away from the Group 1.
+        app.project
+            .widgets
+            .push(widget(6, WidgetKind::Window, pos2(450.0, 300.0), None));
+        app.next_id = 7;
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        app_text(&mut app, &ctx, &mut time, "Group");
+        let origin = app.areas.center.unwrap().origin;
+
+        // Over its own header and Button: no target, so the drag only moves it.
+        let from = origin + vec2(100.0 + 125.0, 100.0 - 3.0);
+        app_drag(&mut app, &ctx, &mut time, from, from + vec2(40.0, 200.0));
+        assert_eq!(parent_id(&app, 1), None);
+        assert_eq!(parent_id(&app, 3), Some(1));
+        assert_eq!(parent_id(&app, 4), Some(3));
+        assert_eq!(pos_of(&app, 1), pos2(140.0, 300.0));
+        assert_eq!(pos_of(&app, 4), pos2(190.0, 430.0));
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+
+        // Over the Window 6: the Group is nested there with all it holds, nothing left behind.
+        let to = origin + vec2(500.0, 340.0);
+        app_drag(&mut app, &ctx, &mut time, from, to);
+        assert_eq!(parent_id(&app, 1), Some(6));
+        assert_eq!(parent_id(&app, 3), Some(1));
+        assert_eq!(parent_id(&app, 4), Some(3));
+        assert!(app.project.parent_problems().is_empty());
+        let delta = pos_of(&app, 1) - pos2(100.0, 100.0);
+        assert_eq!(pos_of(&app, 2), pos2(120.0, 140.0) + delta);
+        assert_eq!(pos_of(&app, 4), pos2(150.0, 230.0) + delta);
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+    }
+
+    /// Drops the palette item `kind` at `at`: the pointer moves there, then the button is
+    /// released. Returns the drop feedback of the last frame before the release.
+    fn palette_drop(
+        app: &mut RadBuilderApp,
+        ctx: &egui::Context,
+        time: &mut f64,
+        kind: WidgetKind,
+        at: Pos2,
+    ) -> (usize, usize) {
+        app.spawning = Some(kind);
+        let mut feedback = (0, 0);
+        for (n, events) in [
+            vec![Event::PointerMoved(at)],
+            Vec::new(),
+            vec![button(false, at)],
+            Vec::new(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let output = ctx.run(input(vec2(1600.0, 1200.0), *time, events), |ctx| {
+                app.run_frame(ctx)
+            });
+            *time += 0.1;
+            if n == 1 {
+                feedback = drop_feedback(&output);
+            }
+        }
+        feedback
+    }
+
+    #[test]
+    fn a_palette_item_is_dropped_into_the_container_under_the_pointer_in_one_undo_step() {
+        let mut app = drop_app();
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let origin = settle(&mut app, &ctx, &mut time);
+        let first = app_text(&mut app, &ctx, &mut time, "FIRST");
+
+        // Into the Group, which places by x/y: centred on the pointer.
+        let at = origin + vec2(250.0, 200.0);
+        let feedback = palette_drop(&mut app, &ctx, &mut time, WidgetKind::Button, at);
+        assert_eq!(feedback, (1, 0));
+        assert!(app.spawning.is_none());
+        assert_eq!(parent_id(&app, 7), Some(1));
+        let size = WidgetKind::Button.default_size();
+        assert_eq!(pos_of(&app, 7), pos2(250.0, 200.0) - size * 0.5);
+        assert_eq!(app.selected, vec![WidgetId::new(7)]);
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+
+        // Into the Horizontal, before the first label.
+        app.next_id = 7;
+        let feedback = palette_drop(
+            &mut app,
+            &ctx,
+            &mut time,
+            WidgetKind::Button,
+            first + vec2(1.0, 6.0),
+        );
+        assert_eq!(feedback, (1, 1));
+        assert_eq!(children_ids(&app, 2), vec![7, 3, 4]);
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+
+        // Outside every container: a root of the area, as before.
+        app.next_id = 7;
+        let feedback = palette_drop(
+            &mut app,
+            &ctx,
+            &mut time,
+            WidgetKind::Button,
+            origin + vec2(450.0, 450.0),
+        );
+        assert_eq!(feedback, (0, 0));
+        assert_eq!(parent_id(&app, 7), None);
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+    }
+
+    #[test]
+    fn copying_a_container_pastes_it_with_everything_nested_in_one_undo_step() {
+        let mut app = nested_app();
+        let before = app.project.clone();
+        app.selected = vec![WidgetId::new(1)];
+        app.copy_selected();
+        assert_eq!(app.clipboard.len(), 4, "the Group, 2, 3 and 4");
+        // Pasting does not need the original any more.
+        app.paste();
+        assert_eq!(app.project.widgets.len(), 5 + 4);
+        let copy = app.selected[0];
+        assert_eq!(app.project.descendants(copy).len(), 3);
+        assert!(app.project.parent_problems().is_empty());
+        // A second paste is a second copy.
+        app.paste();
+        assert_eq!(app.project.widgets.len(), 5 + 8);
+        undo_quietly(&mut app);
+        assert_eq!(app.project.widgets.len(), 5 + 4);
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+        // Copying a child pastes the child with what it holds, back into its container.
+        app.selected = vec![WidgetId::new(3)];
+        app.copy_selected();
+        app.paste();
+        let copy = app.selected[0];
+        assert_eq!(
+            app.project.widget(copy).unwrap().parent,
+            Some(WidgetId::new(1))
+        );
+        assert_eq!(app.project.descendants(copy).len(), 1);
+    }
+
+    /// How many dock-area outlines (the drop feedback of a drag outside every container) a frame
+    /// painted around `rect`.
+    fn area_outlines(output: &egui::FullOutput, rect: Rect) -> usize {
+        fn walk(shape: &egui::Shape, rect: Rect, count: &mut usize) {
+            match shape {
+                egui::Shape::Rect(r) if r.stroke.color == AREA_HIGHLIGHT && r.rect == rect => {
+                    *count += 1;
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, rect, count)),
+                _ => {}
+            }
+        }
+        let mut count = 0;
+        for clipped in &output.shapes {
+            walk(&clipped.shape, rect, &mut count);
+        }
+        count
+    }
+
+    fn drawn_rect(app: &RadBuilderApp, id: u64) -> Rect {
+        app.last_drawn[&WidgetId::new(id)]
+    }
+
+    /// 1 Horizontal (50, 300) > [2 Label "FIRST", 3 Group by x/y at (200, 150), 260 x 140 > 4 Label
+    /// "INSIDE" at (220, 180)]; 5 Label "DRAG" (500, 60). The Group is placed by the flow of the
+    /// Horizontal, so it is drawn nowhere near its own (200, 150), and its children are drawn from
+    /// where it is.
+    fn flowed_group_app() -> RadBuilderApp {
+        let mut group = widget(3, WidgetKind::Group, pos2(200.0, 150.0), Some(1));
+        group.size = vec2(260.0, 140.0);
+        let mut app = RadBuilderApp {
+            project: Project {
+                widgets: vec![
+                    widget(1, WidgetKind::Horizontal, pos2(50.0, 300.0), None),
+                    label_text(2, "FIRST", pos2(0.0, 0.0), Some(1)),
+                    group,
+                    label_text(4, "INSIDE", pos2(220.0, 180.0), Some(3)),
+                    label_text(5, "DRAG", pos2(500.0, 60.0), None),
+                ],
+                ..Project::default()
+            },
+            ..RadBuilderApp::default()
+        };
+        app.next_id = 6;
+        app
+    }
+
+    /// Asserts that the rect of widget `id` lies where `expected` says, within a point and a half
+    /// (the drag is snapped to the grid).
+    fn assert_drawn_at(app: &RadBuilderApp, id: u64, expected: Rect) {
+        let drawn = drawn_rect(app, id);
+        assert!(
+            (drawn.min - expected.min).length() < 1.5
+                && (drawn.size() - expected.size()).length() < 0.5,
+            "widget {id} is drawn at {drawn:?}, expected {expected:?}"
+        );
+    }
+
+    #[test]
+    fn a_widget_dropped_into_an_x_y_container_that_a_flow_places_is_drawn_under_the_drop() {
+        let mut app = flowed_group_app();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let origin = settle(&mut app, &ctx, &mut time);
+        let group = drawn_rect(&app, 3);
+        // The children of the Group lie from where it is drawn, not from its own x/y.
+        let inside = drawn_rect(&app, 4);
+        assert!((inside.min - (group.min + vec2(20.0, 30.0))).length() < 1.5);
+        assert!((group.min - (origin + vec2(200.0, 150.0))).length() > 50.0);
+        let before = app.project.clone();
+
+        // The Label 5 dragged in, its strip first: it is drawn where the drag left it.
+        let start = drawn_rect(&app, 5);
+        let from = start.center_top() + vec2(0.0, -3.0);
+        let to = group.min + vec2(200.0, 100.0);
+        let output = app_drag_frame(&mut app, &ctx, &mut time, from, to);
+        assert_eq!(drop_feedback(&output), (1, 0));
+        assert_eq!(parent_id(&app, 5), Some(3));
+        assert_drawn_at(&app, 5, start.translate(to - from));
+        assert!(app.project.parent_problems().is_empty());
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+        app_text(&mut app, &ctx, &mut time, "FIRST");
+
+        // The Label 4 dragged out of it onto the empty canvas: drawn where the drag left it,
+        // and a root, whose x/y are from the canvas.
+        let start = drawn_rect(&app, 4);
+        let from = start.center_top() + vec2(0.0, -3.0);
+        let to = origin + vec2(400.0, 500.0);
+        app_drag(&mut app, &ctx, &mut time, from, to);
+        assert_eq!(parent_id(&app, 4), None);
+        assert_drawn_at(&app, 4, start.translate(to - from));
+        assert!(app.history.can_undo());
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn a_palette_item_dropped_into_an_x_y_container_that_a_flow_places_is_centred_on_the_drop() {
+        let mut app = flowed_group_app();
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        settle(&mut app, &ctx, &mut time);
+        let group = drawn_rect(&app, 3);
+        let at = group.min + vec2(200.0, 100.0);
+        let feedback = palette_drop(&mut app, &ctx, &mut time, WidgetKind::Button, at);
+        assert_eq!(feedback, (1, 0));
+        assert_eq!(parent_id(&app, 6), Some(3));
+        let size = WidgetKind::Button.default_size();
+        assert_drawn_at(&app, 6, Rect::from_center_size(at, size));
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn a_drop_stays_inside_the_canvas_and_a_drag_outlines_the_area_it_would_land_in() {
+        let mut app = drop_app();
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let origin = settle(&mut app, &ctx, &mut time);
+        let second = app_text(&mut app, &ctx, &mut time, "SECOND");
+        let canvas = app.areas.center.unwrap().rect;
+
+        // A child of the Horizontal dropped far right of the canvas (700 x 600): a root, at the
+        // edge of it, not beyond.
+        let to = origin + vec2(900.0, 100.0);
+        let output = app_drag_frame(&mut app, &ctx, &mut time, strip_above_text(second), to);
+        assert_eq!(area_outlines(&output, canvas), 1, "no container: the area");
+        let size = app.project.widget(WidgetId::new(4)).unwrap().size;
+        assert_eq!(parent_id(&app, 4), None);
+        assert_eq!(pos_of(&app, 4).x, 700.0 - size.x);
+        assert!(pos_of(&app, 4).y >= 0.0);
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+
+        // Over a container the container is outlined instead, and the area is not.
+        let origin = settle(&mut app, &ctx, &mut time);
+        let from = strip_above(&app, origin, 5);
+        let output = app_drag_frame(&mut app, &ctx, &mut time, from, origin + vec2(250.0, 200.0));
+        assert_eq!(area_outlines(&output, canvas), 0);
+        assert_eq!(drop_feedback(&output).0, 1);
+    }
+
+    #[test]
+    fn a_child_held_on_its_own_strip_and_released_there_is_not_moved() {
+        let mut app = drop_app();
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        settle(&mut app, &ctx, &mut time);
+        let second = app_text(&mut app, &ctx, &mut time, "SECOND");
+        // The strip above a label of a root Horizontal lies outside the Horizontal, which hugs
+        // its children: a drag that does not leave it keeps the label where it is.
+        let from = strip_above_text(second);
+        let output = app_drag_frame(&mut app, &ctx, &mut time, from, from + vec2(12.0, 0.5));
+        assert_eq!(
+            drop_feedback(&output),
+            (1, 0),
+            "the container shows it stays"
+        );
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn a_layout_in_a_flow_released_on_its_own_strips_stays_in_its_parent() {
+        // 1 Vertical > 2 Horizontal > [3 "FIRST", 4 "SECOND"]; 5 "DRAG" outside.
+        let mut app = drop_app();
+        app.project.widgets[0].kind = WidgetKind::Vertical;
+        app.project.widgets[1].parent = Some(WidgetId::new(1));
+        app.project.widgets.retain(|w| w.id.get() != 6);
+        let before = app.project.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        settle(&mut app, &ctx, &mut time);
+        let first = app_text(&mut app, &ctx, &mut time, "FIRST");
+        // The strips of the Horizontal lie around the ones of its labels: the strip above it is
+        // a strip width above the strip of FIRST, outside the rect of the Horizontal and a strip
+        // around it.
+        let row = app.last_drawn[&WidgetId::new(2)];
+        let from = pos2(first.x + 6.0, row.min.y - crate::canvas::STRIP_WIDTH - 3.0);
+        assert!(!row.expand(crate::canvas::STRIP_WIDTH).contains(from));
+        app_drag(&mut app, &ctx, &mut time, from, from + vec2(10.0, 0.5));
+        assert_eq!(app.project, before, "the Horizontal stays in the Vertical");
+        assert!(!app.history.can_undo(), "an unchanged drop adds no step");
+    }
 
     #[test]
     fn test_codegen_format_display_names() {

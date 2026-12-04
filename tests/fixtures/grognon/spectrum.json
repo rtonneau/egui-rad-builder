@@ -1,0 +1,332 @@
+{
+ "widgets": [
+  {
+   "area": "Free",
+   "id": 1,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 8,
+    "y": 6
+   },
+   "size": {
+    "x": 150,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Lin>Sqr>Log: Lin",
+    "tooltip": "Change the vertical scale",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 2,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 166,
+    "y": 6
+   },
+   "size": {
+    "x": 70,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Reset",
+    "tooltip": "Show the whole spectrum",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 3,
+   "kind": {
+    "t": "Separator"
+   },
+   "pos": {
+    "x": 244,
+    "y": 6
+   },
+   "size": {
+    "x": 8,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 4,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 258,
+    "y": 6
+   },
+   "size": {
+    "x": 120,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Clear markers",
+    "tooltip": "Click in the plot to place markers A and B",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 5,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 390,
+    "y": 8
+   },
+   "size": {
+    "x": 250,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Markers 120–340: 15234 counts",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 6,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 650,
+    "y": 6
+   },
+   "size": {
+    "x": 90,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Make map",
+    "tooltip": "Map the events between the markers",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 7,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 790,
+    "y": 8
+   },
+   "size": {
+    "x": 100,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Total 482113",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 8,
+   "kind": {
+    "t": "Placeholder"
+   },
+   "pos": {
+    "x": 8,
+    "y": 44
+   },
+   "size": {
+    "x": 884,
+    "y": 468
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Spectrum plot (egui_plot): Counts (Lin) vs Channel; line of counts, span between markers, vertical lines A and B; hover: Channel n: c counts; click places a marker; double click resets",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  }
+ ],
+ "canvas_size": {
+  "x": 900,
+  "y": 520
+ },
+ "panel_top_enabled": false,
+ "panel_bottom_enabled": false,
+ "panel_left_enabled": false,
+ "panel_right_enabled": false
+}

@@ -1,0 +1,1372 @@
+{
+ "widgets": [
+  {
+   "area": "Free",
+   "id": 1,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 8,
+    "y": 8
+   },
+   "size": {
+    "x": 150,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Profile: Lab",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 2,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 170,
+    "y": 6
+   },
+   "size": {
+    "x": 90,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Test all",
+    "tooltip": "Wait for the running test to finish (when disabled; with the Camera view capturing: \"The Camera view is capturing: stop it there first (it holds the camera).\")",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 3,
+   "kind": {
+    "t": "Separator"
+   },
+   "pos": {
+    "x": 8,
+    "y": 40
+   },
+   "size": {
+    "x": 960,
+    "y": 8
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 4,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 8,
+    "y": 56
+   },
+   "size": {
+    "x": 150,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "CAEN DT5724",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 5,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 170,
+    "y": 56
+   },
+   "size": {
+    "x": 100,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Digitiser",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 6,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 280,
+    "y": 56
+   },
+   "size": {
+    "x": 110,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "OK",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 7,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 690,
+    "y": 54
+   },
+   "size": {
+    "x": 60,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Test",
+    "tooltip": "Open the device, read its identity and close it. Nothing moves | disabled: Wait for the running test to finish",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 8,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 760,
+    "y": 54
+   },
+   "size": {
+    "x": 90,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": false,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Live read",
+    "tooltip": "Read the device's current values once. Nothing moves and no output changes | disabled: Wait for the running test to finish",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 9,
+   "kind": {
+    "t": "CollapsingHeader"
+   },
+   "pos": {
+    "x": 170,
+    "y": 88
+   },
+   "size": {
+    "x": 420,
+    "y": 26
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Test result (3 fields)",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 10,
+   "kind": {
+    "t": "CollapsingHeader"
+   },
+   "pos": {
+    "x": 170,
+    "y": 118
+   },
+   "size": {
+    "x": 420,
+    "y": 26
+   },
+   "z": 1,
+   "props": {
+    "checked": true,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Vendor calls (2)",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 11,
+   "kind": {
+    "t": "Monospace"
+   },
+   "pos": {
+    "x": 190,
+    "y": 146
+   },
+   "size": {
+    "x": 520,
+    "y": 20
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "CAEN_DGTZ_OpenDigitizer(link 0, node 0) → 0 Success",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 12,
+   "kind": {
+    "t": "Monospace"
+   },
+   "pos": {
+    "x": 190,
+    "y": 168
+   },
+   "size": {
+    "x": 520,
+    "y": 20
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "CAEN_DGTZ_GetInfo(handle 0) → 0 Success",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 13,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 8,
+    "y": 200
+   },
+   "size": {
+    "x": 150,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "PCI-215E #1 (DDI)",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 14,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 170,
+    "y": 200
+   },
+   "size": {
+    "x": 100,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "DDI card",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 15,
+   "kind": {
+    "t": "Small"
+   },
+   "pos": {
+    "x": 280,
+    "y": 200
+   },
+   "size": {
+    "x": 110,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "No driver yet",
+    "tooltip": "grognon has no driver for this device yet: it cannot be tested",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 16,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 8,
+    "y": 232
+   },
+   "size": {
+    "x": 150,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "SmarAct MCS1",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 17,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 170,
+    "y": 232
+   },
+   "size": {
+    "x": 100,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Stage",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 18,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 280,
+    "y": 232
+   },
+   "size": {
+    "x": 110,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "OK",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 19,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 400,
+    "y": 232
+   },
+   "size": {
+    "x": 90,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Connected",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 20,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 495,
+    "y": 230
+   },
+   "size": {
+    "x": 80,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": false,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Connect",
+    "tooltip": "Open the stage controller and read its channels. Nothing moves until moves are enabled",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 21,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 580,
+    "y": 230
+   },
+   "size": {
+    "x": 90,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Disconnect",
+    "tooltip": "Close the controller. A channel that is moving goes on: use Stop stage first",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 22,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 690,
+    "y": 230
+   },
+   "size": {
+    "x": 60,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Test",
+    "tooltip": "Open the device, read its identity and close it. Nothing moves | disabled: Wait for the running test to finish",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 23,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 760,
+    "y": 230
+   },
+   "size": {
+    "x": 90,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Live read",
+    "tooltip": "Read the device's current values once. Nothing moves and no output changes | disabled: Wait for the running test to finish",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 24,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 8,
+    "y": 264
+   },
+   "size": {
+    "x": 150,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "ZWO ASI camera",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 25,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 170,
+    "y": 264
+   },
+   "size": {
+    "x": 100,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Camera",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 26,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 280,
+    "y": 264
+   },
+   "size": {
+    "x": 110,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Not tested",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 27,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 690,
+    "y": 262
+   },
+   "size": {
+    "x": 60,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Test",
+    "tooltip": "Open the device, read its identity and close it. Nothing moves | disabled: Wait for the running test to finish",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 28,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 760,
+    "y": 262
+   },
+   "size": {
+    "x": 90,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Live read",
+    "tooltip": "Read the device's current values once. Nothing moves and no output changes | disabled: Wait for the running test to finish",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 29,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 860,
+    "y": 262
+   },
+   "size": {
+    "x": 110,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Show camera",
+    "tooltip": "Opens the Camera view (or shows it if it is open). The view's Start camera initialises the camera and takes images until Stop camera.",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 30,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 8,
+    "y": 420
+   },
+   "size": {
+    "x": 60,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Notes",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 31,
+   "kind": {
+    "t": "TextArea"
+   },
+   "pos": {
+    "x": 8,
+    "y": 446
+   },
+   "size": {
+    "x": 960,
+    "y": 70
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "What you saw and did; OMDAQ-3's X, Y, Z, R if you noted them",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 32,
+   "kind": {
+    "t": "Button"
+   },
+   "pos": {
+    "x": 8,
+    "y": 524
+   },
+   "size": {
+    "x": 110,
+    "y": 28
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Save report",
+    "tooltip": "Write the results, the vendor calls, the vendor library check and the notes into the reports folder next to grognon's exe, as text and JSON | disabled: Wait for the running test to finish",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 33,
+   "kind": {
+    "t": "Label"
+   },
+   "pos": {
+    "x": 130,
+    "y": 526
+   },
+   "size": {
+    "x": 800,
+    "y": 24
+   },
+   "z": 1,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Report saved: E:\\grognon\\reports\\connection-LAB-20261201-140322.txt, E:\\grognon\\reports\\connection-LAB-20261201-140322.json",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  },
+  {
+   "area": "Free",
+   "id": 34,
+   "kind": {
+    "t": "Group"
+   },
+   "pos": {
+    "x": 0,
+    "y": 410
+   },
+   "size": {
+    "x": 980,
+    "y": 150
+   },
+   "z": 0,
+   "props": {
+    "checked": false,
+    "color": [
+     100,
+     149,
+     237,
+     255
+    ],
+    "columns": 2,
+    "day": 1,
+    "enabled": true,
+    "horizontal": false,
+    "icon": "🖼️",
+    "items": [],
+    "max": 1.0,
+    "min": 0.0,
+    "month": 1,
+    "selected": 0,
+    "text": "Report panel (bottom, not resizable)",
+    "tooltip": "",
+    "url": "https://example.com",
+    "value": 0.5,
+    "year": 2024
+   }
+  }
+ ],
+ "canvas_size": {
+  "x": 980,
+  "y": 600
+ },
+ "panel_top_enabled": false,
+ "panel_bottom_enabled": false,
+ "panel_left_enabled": false,
+ "panel_right_enabled": false
+}

@@ -1,0 +1,2687 @@
+//! The design canvas: draws a project's dock areas with real egui layouts.
+//!
+//! [`show`](crate::canvas::show) is everything the builder draws of a project, and it needs nothing of the application:
+//! an [`egui::Context`], the project, the selection and a few [`CanvasOptions`](crate::canvas::CanvasOptions). The GUI calls it
+//! from its update loop; a headless caller (a test, the PNG renderer) calls it from
+//! [`egui::Context::run`]. It returns where it drew each widget ([`CanvasOutput`](crate::canvas::CanvasOutput)).
+//!
+//! The canvas draws what the generated code of [`crate::codegen`] draws, and reads the same
+//! helpers for the rules both share (`WidgetKind::content_inset`, `Widget::content_inset`,
+//! `grid_rows`, `has_default_size`):
+//!
+//! * the widgets of a dock area are placed from the content origin of the panel, which is
+//!   `ui.min_rect().min` at the top of the panel, exactly as `generated_ui` reads it, and from the
+//!   corner of the canvas in the central panel;
+//! * a container draws its children inside its own body: an absolute child is placed at its canvas
+//!   position relative to the content origin of its container (`origin + pos - container.pos -
+//!   inset`), and a flow child is simply added to the layout of the container (`ui.horizontal`,
+//!   `egui::Grid`, ...), after the previous one, in list order;
+//! * a child in a flow is sized the way the generated code sizes it: only when its size is not the
+//!   default of its kind and its kind has a size setting of its own.
+//!
+//! Where this differs from the generated program, on purpose: an empty Layout kind draws its name,
+//! so that it can be seen and selected; a Window placed absolutely is a frame in its rect (a real
+//! `egui::Window` floats and would leave the canvas), and its children are placed from where the
+//! generated window starts its content, whatever the height of the title row of the frame; an
+//! Image is a placeholder box; the frame and the title of a disabled container that has children
+//! are not greyed, its children are, one by one, so that they stay selectable (a disabled `Ui`
+//! registers no selection strips).
+//!
+//! In edit mode every widget has a selection outline, and the four edge strips around its rect
+//! select it. A widget placed absolutely is also resized by the handle at its bottom-right
+//! corner; a widget in a flow is selected by the strips around the rect egui gave it, and has no
+//! handle: its place is its order in the container.
+//!
+//! Every widget is dragged by its strips: one placed by x/y follows the pointer, one in a flow
+//! stays where it is, and the caller shows where the drag would drop and applies the drop when
+//! [`CanvasOutput::drag`](crate::canvas::CanvasOutput::drag) reports the release. The drop target
+//! (the deepest container under the pointer, and the slot in a flow) is the pure function
+//! [`resolve_drop`](crate::canvas::resolve_drop), and [`paint_drop_target`](crate::canvas::paint_drop_target)
+//! draws it.
+
+use crate::codegen::{grid_rows, has_default_height, has_default_size, has_default_width};
+use crate::ops;
+use crate::project::Project;
+use crate::widget::{DockArea, Widget, WidgetId, WidgetKind, snap_pos_with_grid};
+use chrono::{Datelike, NaiveDate};
+use egui::{
+    Color32, CornerRadius, Frame, Id, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder,
+    Vec2, pos2, vec2,
+};
+use egui_extras::DatePickerButton;
+use std::collections::{HashMap, HashSet};
+
+/// Width of the selection strips around a widget, in points.
+pub const STRIP_WIDTH: f32 = 6.0;
+
+/// What [`show`] needs besides the project and the selection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CanvasOptions {
+    /// Grid size in points: a dragged widget snaps to it, and the grid lines are this far apart.
+    pub grid_size: f32,
+    /// Whether to draw the grid lines.
+    pub show_grid: bool,
+    /// Edit mode (selection handles, dragging and resizing) rather than preview mode, which draws
+    /// the widgets to be used.
+    pub edit_mode: bool,
+}
+
+impl Default for CanvasOptions {
+    fn default() -> Self {
+        Self {
+            grid_size: 1.0,
+            show_grid: false,
+            edit_mode: true,
+        }
+    }
+}
+
+/// Where a dock area lies on the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AreaGeometry {
+    /// The whole panel (or, for the central area, the canvas): where a drop lands in the area.
+    pub rect: Rect,
+    /// The content origin: where `x = 0, y = 0` of the widgets of the area lies. It is the origin
+    /// the generated code places them from.
+    pub origin: Pos2,
+}
+
+/// Where the dock areas of the last frame lie; an area that is not enabled has none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CanvasAreas {
+    /// The top panel.
+    pub top: Option<AreaGeometry>,
+    /// The bottom panel.
+    pub bottom: Option<AreaGeometry>,
+    /// The left panel.
+    pub left: Option<AreaGeometry>,
+    /// The right panel.
+    pub right: Option<AreaGeometry>,
+    /// The central panel: the design canvas, which holds the Center and Free areas.
+    pub center: Option<AreaGeometry>,
+}
+
+impl CanvasAreas {
+    /// The geometry of `area`; the Free area lies in the central canvas.
+    pub fn geometry(&self, area: DockArea) -> Option<AreaGeometry> {
+        match area {
+            DockArea::Top => self.top,
+            DockArea::Bottom => self.bottom,
+            DockArea::Left => self.left,
+            DockArea::Right => self.right,
+            DockArea::Center | DockArea::Free => self.center,
+        }
+    }
+
+    /// The area `pos` lies in: the panels first, then the canvas, and Free outside all of them.
+    pub fn area_at(&self, pos: Pos2) -> DockArea {
+        [
+            (DockArea::Top, self.top),
+            (DockArea::Bottom, self.bottom),
+            (DockArea::Left, self.left),
+            (DockArea::Right, self.right),
+            (DockArea::Center, self.center),
+        ]
+        .into_iter()
+        .find(|(_, geometry)| geometry.is_some_and(|g| g.rect.contains(pos)))
+        .map_or(DockArea::Free, |(area, _)| area)
+    }
+}
+
+/// What [`show`] reports.
+#[derive(Clone, Debug, Default)]
+pub struct CanvasOutput {
+    /// Where the dock areas lie.
+    pub areas: CanvasAreas,
+    /// The rect each widget was drawn in, in screen coordinates: its own rect when placed
+    /// absolutely, and the rect egui gave it in the layout of its container when placed in a flow.
+    /// A widget that was not drawn (a project with a widget in a disabled area) has none.
+    pub drawn: HashMap<WidgetId, Rect>,
+    /// The widget being dragged by its selection strips, if any: the caller decides where it
+    /// lands ([`resolve_drop`]) and applies the drop when `released`.
+    pub drag: Option<WidgetDrag>,
+}
+
+/// A widget dragged by the strips around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WidgetDrag {
+    /// The dragged widget.
+    pub id: WidgetId,
+    /// The pointer, in screen coordinates.
+    pub pointer: Option<Pos2>,
+    /// Whether the button was released in this frame: the drop.
+    pub released: bool,
+    /// The area its strips cover: its rect, or for a container in a flow the rect with the
+    /// strips of its children, and the width of a strip around it. While the pointer is in it a
+    /// child of a flow stays where it is ([`resolve_drop_in_zone`]).
+    pub zone: Rect,
+}
+
+/// Draws the dock areas of `project` and returns where it drew them.
+///
+/// Panels are shown for the enabled areas, then the central panel with the design canvas. In
+/// edit mode the user's drags and clicks change `project` (positions, sizes) and `selected`; so do
+/// the interactive widgets in either mode (a toggled checkbox, a typed text).
+pub fn show(
+    ctx: &egui::Context,
+    project: &mut Project,
+    selected: &mut Vec<WidgetId>,
+    options: &CanvasOptions,
+) -> CanvasOutput {
+    let enabled = [
+        project.panel_top_enabled,
+        project.panel_bottom_enabled,
+        project.panel_left_enabled,
+        project.panel_right_enabled,
+    ];
+    let canvas_size = project.canvas_size;
+    let mut canvas = Canvas::new(project, selected, *options);
+    let mut areas = CanvasAreas::default();
+
+    if enabled[0] {
+        egui::TopBottomPanel::top("rb_top")
+            .resizable(true)
+            .show(ctx, |ui| {
+                areas.top = Some(canvas.panel(ui, DockArea::Top));
+            });
+    }
+    if enabled[1] {
+        egui::TopBottomPanel::bottom("rb_bottom")
+            .resizable(true)
+            .show(ctx, |ui| {
+                areas.bottom = Some(canvas.panel(ui, DockArea::Bottom));
+            });
+    }
+    if enabled[2] {
+        egui::SidePanel::left("rb_left")
+            .resizable(true)
+            .show(ctx, |ui| {
+                areas.left = Some(canvas.panel(ui, DockArea::Left));
+            });
+    }
+    if enabled[3] {
+        egui::SidePanel::right("rb_right")
+            .resizable(true)
+            .show(ctx, |ui| {
+                areas.right = Some(canvas.panel(ui, DockArea::Right));
+            });
+    }
+    egui::CentralPanel::default().show(ctx, |ui| {
+        // Fixed canvas to mirror the generated app.
+        let rect = Rect::from_min_size(ui.min_rect().min, canvas_size);
+        areas.center = Some(AreaGeometry {
+            rect,
+            origin: rect.min,
+        });
+        ui.allocate_painter(rect.size(), Sense::hover());
+        canvas.bounds = rect.size();
+        if canvas.options.show_grid {
+            draw_grid(ui, rect, canvas.options.grid_size);
+        }
+        for area in [DockArea::Center, DockArea::Free] {
+            canvas.draw_roots(ui, area, rect.min);
+        }
+    });
+    CanvasOutput {
+        areas,
+        drawn: canvas.drawn,
+        drag: canvas.drag,
+    }
+}
+
+/// Draws the grid lines inside `rect`, `grid` points apart.
+fn draw_grid(ui: &Ui, rect: Rect, grid: f32) {
+    let painter = ui.painter_at(rect);
+    let g = grid.max(1.0);
+    let cols = (rect.width() / g) as i32;
+    let rows = (rect.height() / g) as i32;
+    let stroke = Stroke::new(1.0_f32, Color32::from_gray(40));
+    for c in 0..=cols {
+        let x = rect.left() + c as f32 * g;
+        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], stroke);
+    }
+    for r in 0..=rows {
+        let y = rect.top() + r as f32 * g;
+        painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], stroke);
+    }
+}
+
+/// The state of one drawing of the canvas.
+struct Canvas<'a> {
+    project: &'a mut Project,
+    selected: &'a mut Vec<WidgetId>,
+    options: CanvasOptions,
+    /// For each widget of the list, the indices of its children in list order.
+    kids: Vec<Vec<usize>>,
+    /// The indices of the widgets that are not nested in a container, by dock area, in list order.
+    roots: Vec<(DockArea, Vec<usize>)>,
+    /// The size of the area being drawn: a dragged or resized widget stays inside it.
+    bounds: Vec2,
+    /// Whether a container being drawn is disabled: its children are drawn disabled one by one,
+    /// not in one disabled scope, because a disabled `Ui` would not register the selection strips
+    /// of the children.
+    inherited_disabled: bool,
+    drawn: HashMap<WidgetId, Rect>,
+    /// For each widget drawn so far, the outer boundary of the area its selection strips cover.
+    zones: HashMap<WidgetId, Rect>,
+    /// The widget being dragged by its strips.
+    drag: Option<WidgetDrag>,
+}
+
+impl<'a> Canvas<'a> {
+    fn new(
+        project: &'a mut Project,
+        selected: &'a mut Vec<WidgetId>,
+        options: CanvasOptions,
+    ) -> Self {
+        // The nesting of the project: a widget is a root or the child of one container.
+        let parent = project.parent_indices();
+        let mut kids = vec![Vec::new(); project.widgets.len()];
+        let mut roots: Vec<(DockArea, Vec<usize>)> = [
+            DockArea::Top,
+            DockArea::Bottom,
+            DockArea::Left,
+            DockArea::Right,
+            DockArea::Center,
+            DockArea::Free,
+        ]
+        .into_iter()
+        .map(|area| (area, Vec::new()))
+        .collect();
+        for (i, w) in project.widgets.iter().enumerate() {
+            match parent[i] {
+                Some(container) => kids[container].push(i),
+                None => {
+                    if let Some((_, indices)) = roots.iter_mut().find(|(area, _)| *area == w.area) {
+                        indices.push(i);
+                    }
+                }
+            }
+        }
+        Self {
+            project,
+            selected,
+            options,
+            kids,
+            roots,
+            bounds: Vec2::ZERO,
+            inherited_disabled: false,
+            drawn: HashMap::new(),
+            zones: HashMap::new(),
+            drag: None,
+        }
+    }
+
+    /// Draws a dock panel: its widgets, placed from the content origin of the panel.
+    fn panel(&mut self, ui: &mut Ui, area: DockArea) -> AreaGeometry {
+        let rect = ui.clip_rect();
+        let origin = ui.min_rect().min;
+        // The widgets lie from the content origin, so the room they have ends at the panel's edge.
+        self.bounds = (rect.max - origin).max(Vec2::ZERO);
+        if self.options.show_grid {
+            draw_grid(
+                ui,
+                Rect::from_min_max(origin, rect.max.max(origin)),
+                self.options.grid_size,
+            );
+        }
+        self.draw_roots(ui, area, origin);
+        AreaGeometry { rect, origin }
+    }
+
+    /// Draws the widgets of `area` that are not nested, in z order (equal z in list order: the
+    /// later is painted over the earlier), placed from `origin`.
+    fn draw_roots(&mut self, ui: &mut Ui, area: DockArea, origin: Pos2) {
+        let mut roots = self
+            .roots
+            .iter()
+            .find(|(candidate, _)| *candidate == area)
+            .map(|(_, roots)| roots.clone())
+            .unwrap_or_default();
+        roots.sort_by_key(|&i| self.project.widgets[i].z);
+        for index in roots {
+            self.draw_absolute(ui, index, origin, Vec2::ZERO);
+        }
+    }
+
+    /// Draws the children of the container `container`, the widget at `index`. In a flow they are
+    /// added to the layout of `ui` in list order, a Grid ending its rows where the generated code
+    /// does. Otherwise they are placed at their canvas positions from `origin`, the content origin
+    /// of the container, in z order.
+    fn draw_children(&mut self, ui: &mut Ui, index: usize, container: &Widget, origin: Pos2) {
+        let outer_disabled = self.inherited_disabled;
+        self.inherited_disabled |= !container.props.enabled;
+        let mut kids = self.kids[index].clone();
+        if container.places_children_in_flow() {
+            let kinds: Vec<WidgetKind> = kids
+                .iter()
+                .map(|&child| self.project.widgets[child].kind)
+                .collect();
+            let rows = grid_rows(container, &kinds);
+            for (child, ends_row) in kids.into_iter().zip(rows.end_row_after) {
+                self.draw_flow_child(ui, child);
+                if ends_row {
+                    ui.end_row();
+                }
+            }
+            if rows.end_row_last {
+                ui.end_row();
+            }
+        } else {
+            let offset = container.pos.to_vec2() + container.content_inset();
+            kids.sort_by_key(|&child| self.project.widgets[child].z);
+            for child in kids {
+                self.draw_absolute(ui, child, origin, offset);
+            }
+        }
+        self.inherited_disabled = outer_disabled;
+    }
+
+    /// Whether the widget `w` is drawn disabled: it is, or a container around it is.
+    fn is_disabled(&self, w: &Widget) -> bool {
+        !w.props.enabled || self.inherited_disabled
+    }
+
+    /// Draws the widget at `index` at its own x/y: its rect lies at `pos - offset` from `origin`,
+    /// the content origin of its container (zero offset in a dock area).
+    fn draw_absolute(&mut self, ui: &mut Ui, index: usize, origin: Pos2, offset: Vec2) {
+        let mut w = self.project.widgets[index].clone();
+        let rect = Rect::from_min_size(origin + (w.pos.to_vec2() - offset), w.size);
+        let backdrop = backdrop(ui, &w);
+        // A container with children is not disabled as a whole (see `inherited_disabled`).
+        let disabled =
+            self.is_disabled(&w) && !(w.kind.is_container() && !self.kids[index].is_empty());
+        ui.push_id(("widget", w.id), |ui| {
+            let mut builder = UiBuilder::new().max_rect(rect);
+            if disabled {
+                builder = builder.disabled();
+            }
+            ui.scope_builder(builder, |ui| {
+                self.draw_body(ui, index, &mut w, false, rect);
+            });
+            disabled_tooltip(ui, &w, rect);
+        });
+        self.store_props(index, &w);
+        self.chrome(ui, index, rect, true, backdrop);
+    }
+
+    /// Draws the widget at `index` as the next cell of the layout of `ui`.
+    fn draw_flow_child(&mut self, ui: &mut Ui, index: usize) {
+        let mut w = self.project.widgets[index].clone();
+        let backdrop = backdrop(ui, &w);
+        let disabled =
+            self.is_disabled(&w) && !(w.kind.is_container() && !self.kids[index].is_empty());
+        let rect = if w.kind == WidgetKind::Window {
+            self.floating_window(ui, index, &w)
+        } else if disabled {
+            ui.add_enabled_ui(false, |ui| {
+                self.draw_body(ui, index, &mut w, true, Rect::NOTHING)
+            })
+            .inner
+        } else {
+            self.draw_body(ui, index, &mut w, true, Rect::NOTHING)
+        };
+        disabled_tooltip(ui, &w, rect);
+        self.store_props(index, &w);
+        self.chrome(ui, index, rect, false, backdrop);
+    }
+
+    /// Keeps the props the drawing of `w` changed (a toggled checkbox, a typed text).
+    fn store_props(&mut self, index: usize, w: &Widget) {
+        if self.project.widgets[index].props != w.props {
+            self.project.widgets[index].props = w.props.clone();
+        }
+    }
+
+    /// Draws the body of `w` (the widget at `index`) in `ui` and returns the rect it takes.
+    /// `in_flow` is whether it is a cell of a flow; otherwise it is placed in `placed`.
+    fn draw_body(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        w: &mut Widget,
+        in_flow: bool,
+        placed: Rect,
+    ) -> Rect {
+        match w.kind {
+            WidgetKind::Group => self.group(ui, index, w, in_flow),
+            WidgetKind::CollapsingHeader => self.collapsing_header(ui, index, w),
+            WidgetKind::ScrollBox => self.scroll_box(ui, index, w, in_flow),
+            WidgetKind::Window => self.window_frame(ui, index, w, placed),
+            kind if kind.is_layout() => self.layout(ui, index, w),
+            _ => leaf(ui, w, in_flow),
+        }
+    }
+
+    fn group(&mut self, ui: &mut Ui, index: usize, w: &Widget, in_flow: bool) -> Rect {
+        let has_children = !self.kids[index].is_empty();
+        let inset = w.content_inset();
+        let content_size = vec2(
+            (w.size.x - 2.0 * inset.x).max(0.0),
+            (w.size.y - 2.0 * inset.y).max(0.0),
+        );
+        let frame = Frame::group(ui.style()).show(ui, |ui| {
+            if !has_children {
+                ui.set_min_size(w.size - vec2(12.0, 12.0));
+                let contents = |ui: &mut Ui| {
+                    group_title(ui, w);
+                    ui.label("(group contents)");
+                };
+                if w.props.horizontal {
+                    ui.horizontal(contents);
+                } else {
+                    ui.vertical(contents);
+                }
+            } else if w.places_children_in_flow() {
+                // Placed by rect the group is as large as its rect; in a flow it is as large as
+                // its content unless the size is not the default.
+                if !(in_flow && has_default_size(w)) {
+                    ui.set_min_size(content_size);
+                }
+                // The frame takes the layout of the container the group is in, so the content
+                // gets a layout of its own: the title and the separator are part of it.
+                let contents = |ui: &mut Ui| {
+                    group_title(ui, w);
+                    self.draw_children(ui, index, w, Pos2::ZERO);
+                };
+                if w.props.horizontal {
+                    ui.horizontal(contents);
+                } else {
+                    ui.vertical(contents);
+                }
+            } else {
+                // The layout of the group arranges its title and the separator, and nothing
+                // else: the children are placed by rect, outside a horizontal layout.
+                ui.set_min_size(content_size);
+                let origin = ui.min_rect().min;
+                if w.props.horizontal {
+                    ui.horizontal(|ui| group_title(ui, w));
+                } else {
+                    group_title(ui, w);
+                }
+                self.draw_children(ui, index, w, origin);
+            }
+        });
+        frame.response.rect
+    }
+
+    fn collapsing_header(&mut self, ui: &mut Ui, index: usize, w: &Widget) -> Rect {
+        let has_children = !self.kids[index].is_empty();
+        let response = egui::CollapsingHeader::new(w.props.rich_text(&w.props.text))
+            .id_salt(("collapsing_header", w.id))
+            .default_open(w.props.checked)
+            .show(ui, |ui| {
+                if !has_children {
+                    ui.label("… place your inner content here …");
+                } else if w.places_children_in_flow() {
+                    self.draw_children(ui, index, w, Pos2::ZERO);
+                } else {
+                    let origin = ui.min_rect().min;
+                    self.draw_children(ui, index, w, origin);
+                }
+            });
+        match response.body_response {
+            Some(body) => response.header_response.rect.union(body.rect),
+            None => response.header_response.rect,
+        }
+    }
+
+    fn scroll_box(&mut self, ui: &mut Ui, index: usize, w: &Widget, in_flow: bool) -> Rect {
+        let has_children = !self.kids[index].is_empty();
+        let mut area = egui::ScrollArea::both()
+            .id_salt(("scroll_box", w.id))
+            .auto_shrink([false, false]);
+        // In a flow the scroll area has a maximum size only when its size is not the default.
+        if !(in_flow && has_default_size(w)) {
+            area = area.max_width(w.size.x - 4.0).max_height(w.size.y - 4.0);
+        }
+        let extent = self.children_extent(index, w);
+        let output = area.show(ui, |ui| {
+            if !has_children {
+                ui.label(&w.props.text);
+            } else if w.places_children_in_flow() {
+                self.draw_children(ui, index, w, Pos2::ZERO);
+            } else {
+                // The scroll area scrolls over what its content allocates: the extent of the
+                // children.
+                let origin = ui.min_rect().min;
+                ui.set_min_size(extent);
+                self.draw_children(ui, index, w, origin);
+            }
+        });
+        ui.painter().rect_stroke(
+            output.inner_rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0_f32, Color32::GRAY),
+            StrokeKind::Outside,
+        );
+        output.inner_rect
+    }
+
+    /// The bottom-right corner of the union of the absolute children of `container`, from its
+    /// content origin and never negative: the size its content needs to reach every child.
+    fn children_extent(&self, index: usize, container: &Widget) -> Vec2 {
+        let content_origin = container.pos.to_vec2() + container.content_inset();
+        self.kids[index].iter().fold(Vec2::ZERO, |extent, &child| {
+            let c = &self.project.widgets[child];
+            extent.max(c.pos.to_vec2() - content_origin + c.size)
+        })
+    }
+
+    /// A Window placed absolutely: a frame in `placed`, which stays on the canvas. Its children
+    /// are placed from the content origin of the window, `placed.min + inset`.
+    fn window_frame(&mut self, ui: &mut Ui, index: usize, w: &Widget, placed: Rect) -> Rect {
+        let has_children = !self.kids[index].is_empty();
+        let frame = Frame::window(ui.style()).show(ui, |ui| {
+            ui.set_min_size(w.size - vec2(16.0, 16.0));
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(&w.props.text);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.small("✕");
+                    });
+                });
+                ui.separator();
+                if !has_children {
+                    ui.label("(window contents)");
+                } else if w.places_children_in_flow() {
+                    self.draw_children(ui, index, w, Pos2::ZERO);
+                } else {
+                    self.draw_children(ui, index, w, placed.min + w.content_inset());
+                }
+            });
+        });
+        frame.response.rect
+    }
+
+    /// A Window that is a child in a flow: like the generated code, a real `egui::Window` that
+    /// floats on its own and takes no place in the layout.
+    fn floating_window(&mut self, ui: &mut Ui, index: usize, w: &Widget) -> Rect {
+        let has_children = !self.kids[index].is_empty();
+        let mut window = egui::Window::new(&w.props.text).id(Id::new(("rb_window", w.id)));
+        if !has_default_size(w) {
+            window = window.default_size(w.size);
+        }
+        let ctx = ui.ctx().clone();
+        let shown = window.show(&ctx, |ui| {
+            if !has_children {
+                ui.label("(window contents)");
+            } else if w.places_children_in_flow() {
+                self.draw_children(ui, index, w, Pos2::ZERO);
+            } else {
+                let origin = ui.min_rect().min;
+                self.draw_children(ui, index, w, origin);
+            }
+        });
+        shown.map_or(Rect::NOTHING, |window| window.response.rect)
+    }
+
+    /// A Layout kind: one egui call around its children, which are in its flow. A Layout kind
+    /// placed absolutely is drawn in its rect.
+    fn layout(&mut self, ui: &mut Ui, index: usize, w: &Widget) -> Rect {
+        if self.kids[index].is_empty() {
+            // Nothing to lay out: show the name, so that the layout can be seen and selected.
+            return ui.weak(w.kind.display_name()).rect;
+        }
+        let response = match w.kind {
+            WidgetKind::Horizontal => {
+                ui.horizontal(|ui| self.draw_children(ui, index, w, Pos2::ZERO))
+                    .response
+            }
+            WidgetKind::Vertical => {
+                ui.vertical(|ui| self.draw_children(ui, index, w, Pos2::ZERO))
+                    .response
+            }
+            WidgetKind::HorizontalWrapped => {
+                ui.horizontal_wrapped(|ui| self.draw_children(ui, index, w, Pos2::ZERO))
+                    .response
+            }
+            WidgetKind::RightToLeft => {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.draw_children(ui, index, w, Pos2::ZERO)
+                })
+                .response
+            }
+            _ => {
+                egui::Grid::new(format!("grid_{}", w.id))
+                    .num_columns(w.props.columns.max(1))
+                    .striped(w.props.striped)
+                    .show(ui, |ui| self.draw_children(ui, index, w, Pos2::ZERO))
+                    .response
+            }
+        };
+        response.rect
+    }
+
+    /// The selection chrome of the widget at `index`, drawn where its body was `rect`: the outline,
+    /// and in edit mode the strips around the rect that select it (and, when `absolute`, drag it)
+    /// and the resize handle. The strips of a container lie outside those of its children.
+    fn chrome(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        rect: Rect,
+        absolute: bool,
+        backdrop: Option<egui::layers::ShapeIdx>,
+    ) {
+        let id = self.project.widgets[index].id;
+        let kind = self.project.widgets[index].kind;
+        self.drawn.insert(id, rect);
+        if let Some(at) = backdrop {
+            ui.painter().set(at, layout_outline(ui, rect, kind));
+        }
+        let is_selected = self.selected.contains(&id);
+        let stroke = if is_selected {
+            Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+        } else {
+            Stroke::new(1.0_f32, Color32::from_gray(90))
+        };
+        ui.painter()
+            .rect_stroke(rect, CornerRadius::same(6), stroke, StrokeKind::Outside);
+        if !self.options.edit_mode {
+            return;
+        }
+
+        // The strips lie around `grab`, which is the rect of the widget, or, for a container that
+        // holds its children in a flow, the rect with the strips of the children inside it: a
+        // child at the edge of its container (a Layout kind has no margin) would otherwise have
+        // its strips under the ones of the container, which is registered after it and wins the
+        // hit test, and could not be selected.
+        let pad = STRIP_WIDTH;
+        let mut grab = rect;
+        if self.project.widgets[index].places_children_in_flow() {
+            for &child in &self.kids[index] {
+                let c = &self.project.widgets[child];
+                if c.kind == WidgetKind::Window {
+                    continue;
+                }
+                if let (Some(zone), Some(drawn)) = (self.zones.get(&c.id), self.drawn.get(&c.id))
+                    && rect.expand(0.5).contains_rect(*drawn)
+                {
+                    grab = grab.union(*zone);
+                }
+            }
+        }
+        let expanded = grab.expand(pad);
+        self.zones.insert(id, expanded);
+        let top = Rect::from_min_max(expanded.min, pos2(expanded.max.x, grab.min.y));
+        let bottom = Rect::from_min_max(pos2(expanded.min.x, grab.max.y), expanded.max);
+        let left = Rect::from_min_max(
+            pos2(expanded.min.x, grab.min.y),
+            pos2(grab.min.x, grab.max.y),
+        );
+        let right = Rect::from_min_max(
+            pos2(grab.max.x, grab.min.y),
+            pos2(expanded.max.x, grab.max.y),
+        );
+        // Every widget is dragged by its strips: one placed by x/y moves with the drag, one in a
+        // flow stays and is dropped at the end.
+        let sense = Sense::click_and_drag();
+        let mut any_clicked = false;
+        let mut drag_delta = Vec2::ZERO;
+        let mut drag_stopped = false;
+        for (i, edge) in [top, right, bottom, left].into_iter().enumerate() {
+            let resp = ui.interact(edge, Id::new(("rb_edge", id, i as u8)), sense);
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            if resp.clicked() {
+                any_clicked = true;
+            }
+            if resp.dragged() {
+                drag_delta += resp.drag_delta();
+                self.drag = Some(WidgetDrag {
+                    id,
+                    pointer: ui.ctx().pointer_interact_pos(),
+                    released: false,
+                    zone: expanded,
+                });
+            }
+            drag_stopped |= resp.drag_stopped();
+        }
+        if drag_stopped {
+            self.drag = Some(WidgetDrag {
+                id,
+                pointer: ui.ctx().pointer_interact_pos(),
+                released: true,
+                zone: expanded,
+            });
+        }
+        if any_clicked {
+            // Shift toggles the widget in the selection; otherwise it becomes the selection.
+            let shift_held = ui.ctx().input(|i| i.modifiers.shift);
+            if shift_held {
+                if let Some(at) = self.selected.iter().position(|&x| x == id) {
+                    self.selected.remove(at);
+                } else {
+                    self.selected.push(id);
+                }
+            } else {
+                self.selected.clear();
+                self.selected.push(id);
+            }
+        }
+        if !absolute {
+            return;
+        }
+
+        let bounds = self.bounds;
+        let w = &mut self.project.widgets[index];
+        let pos_before = w.pos;
+        if drag_delta != Vec2::ZERO {
+            w.pos += drag_delta;
+            w.pos = snap_pos_with_grid(w.pos, self.options.grid_size);
+            let maxx = (bounds.x - w.size.x).max(0.0);
+            let maxy = (bounds.y - w.size.y).max(0.0);
+            w.pos.x = w.pos.x.clamp(0.0, maxx);
+            w.pos.y = w.pos.y.clamp(0.0, maxy);
+        }
+        let handle = {
+            let hs = 12.0;
+            Rect::from_min_size(expanded.max - vec2(hs, hs), vec2(hs, hs))
+        };
+        let rresp = ui.interact(handle, Id::new(("rb_resize", id)), Sense::click_and_drag());
+        if rresp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+        }
+        if rresp.dragged() {
+            let delta = rresp.drag_delta();
+            w.size += delta;
+            w.size.x = w.size.x.max(20.0).min(bounds.x);
+            w.size.y = w.size.y.max(16.0).min(bounds.y);
+        }
+        ui.painter()
+            .rect_filled(handle, 2.0, Color32::from_rgb(100, 160, 255));
+        // Children keep canvas coordinates: they move with their container.
+        let moved = w.pos - pos_before;
+        ops::translate_descendants(self.project, id, moved);
+    }
+}
+
+/// Where a dragged widget (or a widget dragged from the palette) would be dropped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropTarget {
+    /// The container that would take the widget.
+    pub container: WidgetId,
+    /// Where the container was drawn, in screen coordinates: the highlight.
+    pub rect: Rect,
+    /// In a container that places its children in a flow: the position the widget takes among the
+    /// children, counted without the dragged widget, in list order (what [`crate::ops::set_parent`]
+    /// calls `index`). `None` in a container that places its children by x/y.
+    pub slot: Option<usize>,
+    /// In a flow: the insertion line, in screen coordinates, between the children the widget
+    /// would go between. `None` when the widget stays where it is, or has no neighbour to show.
+    pub line: Option<[Pos2; 2]>,
+}
+
+/// The direction a flow container places its children in, which decides the insertion slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlowAxis {
+    /// Left to right, then down (a row, a wrapped row, a Grid, a horizontal Group).
+    Horizontal,
+    /// Top to bottom.
+    Vertical,
+    /// Right to left.
+    Reversed,
+}
+
+fn flow_axis(container: &Widget) -> FlowAxis {
+    match container.kind {
+        WidgetKind::Vertical => FlowAxis::Vertical,
+        WidgetKind::RightToLeft => FlowAxis::Reversed,
+        WidgetKind::Horizontal | WidgetKind::HorizontalWrapped | WidgetKind::Grid => {
+            FlowAxis::Horizontal
+        }
+        WidgetKind::Group if container.props.horizontal => FlowAxis::Horizontal,
+        // The body of a CollapsingHeader, ScrollBox or Window, and a vertical Group, is a column.
+        _ => FlowAxis::Vertical,
+    }
+}
+
+/// Which container takes a widget dropped at `pointer`, and where in it.
+///
+/// `drawn` is where the widgets were drawn ([`CanvasOutput::drawn`]); `dragged` is the widget being
+/// dragged, `None` for a widget that does not exist yet (dragged from the palette). The container
+/// is the deepest one under the pointer: the one the canvas paints last of those whose rect holds
+/// the pointer (a container is painted before its children, so a nested one wins over the one
+/// around it, and of two overlapping ones the one on top wins). The dragged widget and everything
+/// nested in it are not candidates. `None` means that no container is under the pointer: the drop
+/// takes the widget out of its container.
+///
+/// In a container that places its children in a flow the target has the slot nearest the pointer:
+/// the child nearest to the pointer, and whether the pointer is before or after the middle of it
+/// along the direction of the flow. A dragged child of a flow that has not left its own strips
+/// (its rect and the width of a strip around it) stays in its container at the slot it has.
+pub fn resolve_drop(
+    project: &Project,
+    drawn: &HashMap<WidgetId, Rect>,
+    dragged: Option<WidgetId>,
+    pointer: Pos2,
+) -> Option<DropTarget> {
+    resolve_drop_in_zone(project, drawn, dragged, pointer, None)
+}
+
+/// [`resolve_drop`] for a widget grabbed by strips that cover `zone` ([`WidgetDrag::zone`]): a
+/// child of a flow released in it stays where it is. With `None` the zone is the drawn rect of
+/// the widget and the width of a strip around it, which is right for every widget but a
+/// container in a flow, whose strips lie around the ones of its children.
+pub fn resolve_drop_in_zone(
+    project: &Project,
+    drawn: &HashMap<WidgetId, Rect>,
+    dragged: Option<WidgetId>,
+    pointer: Pos2,
+    zone: Option<Rect>,
+) -> Option<DropTarget> {
+    // A child in a flow does not follow the pointer, and the strips it is grabbed by lie outside
+    // its rect, maybe outside its container (a Layout kind hugs its children): while the pointer
+    // is on them the drop leaves it where it is.
+    if let Some(id) = dragged
+        && let Some(parent) = project.parent_of(id)
+        && parent.places_children_in_flow()
+        && let Some(own) = drawn.get(&id)
+        && zone
+            .unwrap_or_else(|| own.expand(STRIP_WIDTH))
+            .contains(pointer)
+    {
+        let at = project
+            .children(parent.id)
+            .iter()
+            .position(|w| w.id == id)
+            .unwrap_or(0);
+        return Some(DropTarget {
+            container: parent.id,
+            rect: drawn.get(&parent.id).copied().unwrap_or(*own),
+            slot: Some(at),
+            line: None,
+        });
+    }
+    let mut excluded: HashSet<WidgetId> = HashSet::new();
+    if let Some(id) = dragged {
+        excluded.insert(id);
+        excluded.extend(project.descendants(id));
+    }
+    let container = project
+        .draw_order()
+        .into_iter()
+        .map(|i| &project.widgets[i])
+        .filter(|w| w.kind.is_container() && !excluded.contains(&w.id))
+        .rfind(|w| drawn.get(&w.id).is_some_and(|rect| rect.contains(pointer)))?;
+    let rect = drawn[&container.id];
+    if !container.places_children_in_flow() {
+        return Some(DropTarget {
+            container: container.id,
+            rect,
+            slot: None,
+            line: None,
+        });
+    }
+    let (slot, line) = flow_slot(project, drawn, container, dragged, pointer);
+    Some(DropTarget {
+        container: container.id,
+        rect,
+        slot: Some(slot),
+        line,
+    })
+}
+
+/// The slot a widget dropped at `pointer` takes among the children of the flow container
+/// `container`, and the line that shows it; see [`resolve_drop`].
+fn flow_slot(
+    project: &Project,
+    drawn: &HashMap<WidgetId, Rect>,
+    container: &Widget,
+    dragged: Option<WidgetId>,
+    pointer: Pos2,
+) -> (usize, Option<[Pos2; 2]>) {
+    let rect = drawn[&container.id];
+    let siblings = project.children(container.id);
+    let others: Vec<&Widget> = siblings
+        .into_iter()
+        .filter(|w| Some(w.id) != dragged)
+        .collect();
+    // A Window floats: it takes no place in the flow, so it cannot be gone by, but it counts in
+    // the order of the list.
+    let placed: Vec<(usize, Rect)> = others
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.kind != WidgetKind::Window)
+        .filter_map(|(i, w)| drawn.get(&w.id).map(|rect| (i, *rect)))
+        .filter(|(_, rect)| rect.is_finite())
+        .collect();
+    let axis = flow_axis(container);
+    // In a row (or a grid of rows) the pointer goes by the children of its own row, when it has
+    // any; otherwise by the nearest child.
+    let in_row: Vec<(usize, Rect)> = placed
+        .iter()
+        .copied()
+        .filter(|(_, rect)| {
+            axis != FlowAxis::Vertical && (rect.min.y..=rect.max.y).contains(&pointer.y)
+        })
+        .collect();
+    let nearest = if in_row.is_empty() { &placed } else { &in_row }
+        .iter()
+        .copied()
+        .min_by(|(_, a), (_, b)| {
+            a.distance_to_pos(pointer)
+                .total_cmp(&b.distance_to_pos(pointer))
+        });
+    let Some((at, near)) = nearest else {
+        // Nothing to go by: the start of an empty container, the end otherwise.
+        if !others.is_empty() {
+            return (others.len(), None);
+        }
+        let line = match axis {
+            FlowAxis::Vertical => {
+                let y = rect.min.y + 2.0;
+                [pos2(rect.min.x, y), pos2(rect.max.x, y)]
+            }
+            FlowAxis::Horizontal | FlowAxis::Reversed => {
+                let x = if axis == FlowAxis::Reversed {
+                    rect.max.x - 2.0
+                } else {
+                    rect.min.x + 2.0
+                };
+                [pos2(x, rect.min.y), pos2(x, rect.max.y)]
+            }
+        };
+        return (0, Some(line));
+    };
+    let center = near.center();
+    let after = match axis {
+        FlowAxis::Vertical => pointer.y > center.y,
+        // A row is left to right, and the rows are one under the other: above a child is before
+        // it, below it is after it.
+        FlowAxis::Horizontal => {
+            if pointer.y < near.min.y {
+                false
+            } else if pointer.y > near.max.y {
+                true
+            } else {
+                pointer.x > center.x
+            }
+        }
+        FlowAxis::Reversed => pointer.x < center.x,
+    };
+    let gap = 2.0;
+    let line = if axis == FlowAxis::Vertical {
+        let y = if after {
+            near.max.y + gap
+        } else {
+            near.min.y - gap
+        };
+        [pos2(near.min.x, y), pos2(near.max.x, y)]
+    } else {
+        // The next place of a reversed row is on the left.
+        let right = (axis == FlowAxis::Horizontal) == after;
+        let x = if right {
+            near.max.x + gap
+        } else {
+            near.min.x - gap
+        };
+        [pos2(x, near.min.y), pos2(x, near.max.y)]
+    };
+    (at + usize::from(after), Some(line))
+}
+
+/// Paints the feedback of a drag: the container that would take the widget and, in a flow, the
+/// insertion line. Drawn over everything.
+pub fn paint_drop_target(ctx: &egui::Context, target: &DropTarget) {
+    let layer = egui::LayerId::new(egui::Order::Tooltip, Id::new("rb_drop_target"));
+    let painter = ctx.layer_painter(layer);
+    painter.rect_stroke(
+        target.rect.expand(1.0),
+        CornerRadius::same(6),
+        Stroke::new(2.0_f32, Color32::from_rgb(120, 220, 120)),
+        StrokeKind::Outside,
+    );
+    if let Some(line) = target.line {
+        painter.line_segment(line, Stroke::new(3.0_f32, Color32::from_rgb(255, 200, 60)));
+    }
+}
+
+/// Reserves a place behind everything the widget draws for the outline of a Layout kind, which
+/// has nothing visible of its own (see [`layout_outline`]).
+fn backdrop(ui: &Ui, w: &Widget) -> Option<egui::layers::ShapeIdx> {
+    w.kind.is_layout().then(|| ui.painter().add(Shape::Noop))
+}
+
+/// The dashed outline of a Layout kind with its name, drawn in `rect`.
+fn layout_outline(ui: &Ui, rect: Rect, kind: WidgetKind) -> Shape {
+    let color = Color32::from_gray(150);
+    let mut shapes = Shape::dashed_line(
+        &[
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+            rect.left_top(),
+        ],
+        Stroke::new(1.0_f32, color),
+        6.0,
+        4.0,
+    );
+    let name = ui.painter().layout_no_wrap(
+        kind.display_name().to_owned(),
+        egui::FontId::proportional(11.0),
+        color,
+    );
+    shapes.push(Shape::galley(rect.left_top() + vec2(4.0, 2.0), name, color));
+    Shape::Vec(shapes)
+}
+
+/// The group title: the text in bold, then a separator; nothing without text.
+fn group_title(ui: &mut Ui, w: &Widget) {
+    if !w.props.text.is_empty() {
+        ui.strong(w.props.rich_text(&w.props.text));
+        ui.separator();
+    }
+}
+
+/// A disabled widget shows its disabled tooltip. egui shows `on_hover_text` only on an enabled
+/// response, and this hover-only area is registered outside the disabled scope.
+fn disabled_tooltip(ui: &Ui, w: &Widget, rect: Rect) {
+    if !w.props.enabled && !w.props.disabled_tooltip.is_empty() {
+        ui.interact(rect, Id::new(("rb_disabled_tooltip", w.id)), Sense::hover())
+            .on_hover_text(&w.props.disabled_tooltip);
+    }
+}
+
+/// One node of the items of a Tree: a label and the nodes indented under it.
+#[derive(Clone)]
+struct TreeNode {
+    label: String,
+    children: Vec<TreeNode>,
+}
+
+/// Parses the items of a Tree (two leading spaces per level) into nodes.
+fn parse_tree(lines: &[String]) -> Vec<TreeNode> {
+    // (indent, label)
+    let mut items: Vec<(usize, String)> = lines
+        .iter()
+        .map(|s| {
+            let indent = s.chars().take_while(|c| *c == ' ').count() / 2;
+            (indent, s.trim().to_string())
+        })
+        .collect();
+    items.retain(|(_, s)| !s.is_empty());
+
+    fn build<I: Iterator<Item = (usize, String)>>(
+        iter: &mut std::iter::Peekable<I>,
+        level: usize,
+    ) -> Vec<TreeNode> {
+        let mut out = Vec::new();
+        while let Some((ind, _)) = iter.peek().cloned() {
+            if ind != level {
+                // Shallower: the caller's; deeper: a child of the previous node, taken below.
+                break;
+            }
+            let (_, label) = iter.next().unwrap();
+            let children = build(iter, level + 1);
+            out.push(TreeNode { label, children });
+        }
+        out
+    }
+
+    let mut it = items.into_iter().peekable();
+    build(&mut it, 0)
+}
+
+fn show_tree(ui: &mut Ui, nodes: &[TreeNode], path: &mut Vec<usize>) {
+    for (idx, n) in nodes.iter().enumerate() {
+        if n.children.is_empty() {
+            ui.label(&n.label);
+        } else {
+            path.push(idx);
+            egui::CollapsingHeader::new(&n.label)
+                .id_salt(("tree_node", path.clone()))
+                .show(ui, |ui| show_tree(ui, &n.children, path));
+            path.pop();
+        }
+    }
+}
+
+/// Adds `widget` sized to the widget's size when `sized`, plain otherwise.
+fn add_sized_if(ui: &mut Ui, sized: bool, w: &Widget, widget: impl egui::Widget) -> egui::Response {
+    if sized {
+        ui.add_sized(w.size, widget)
+    } else {
+        ui.add(widget)
+    }
+}
+
+/// Draws a widget that is not a container and returns the rect it takes.
+///
+/// Placed by rect (`flow` false) the widget is sized to its rect where egui has a size setting for
+/// it. A cell of a flow is sized the way the generated code does it: only when the size is not the
+/// default of the kind (see the module docs of [`crate::codegen`]).
+fn leaf(ui: &mut Ui, w: &mut Widget, flow: bool) -> Rect {
+    // Sized by the widget's rect when placed by rect, in a flow only when the size is not the
+    // default.
+    let sized = !flow || !has_default_size(w);
+    match w.kind {
+        WidgetKind::MenuButton => {
+            let items = if w.props.items.is_empty() {
+                vec!["Item".into()]
+            } else {
+                w.props.items.clone()
+            };
+            let mut sel = w.props.selected.min(items.len() - 1);
+            let shown = ui.push_id(("menu_button", w.id), |ui| {
+                ui.menu_button(&w.props.text, |ui| {
+                    for (i, it) in items.iter().enumerate() {
+                        if ui.button(it).clicked() {
+                            sel = i;
+                            ui.close_kind(egui::UiKind::Menu);
+                        }
+                    }
+                });
+            });
+            w.props.selected = sel;
+            shown.response.rect
+        }
+        WidgetKind::Label => {
+            if flow {
+                ui.label(w.props.rich_text(&w.props.text)).rect
+            } else {
+                ui.vertical_centered(|ui| {
+                    ui.label(w.props.rich_text(&w.props.text));
+                })
+                .response
+                .rect
+            }
+        }
+        WidgetKind::Button => {
+            let mut button = egui::Button::new(w.props.rich_text(&w.props.text));
+            if flow && !has_default_size(w) {
+                button = button.min_size(w.size);
+            }
+            add_sized_if(ui, !flow, w, button).rect
+        }
+        WidgetKind::ImageTextButton => {
+            // We keep it simple: icon + text as the button label.
+            // Users can change `icon` to any emoji / short string.
+            let label = format!("{}  {}", w.props.icon, w.props.text);
+            let mut button = egui::Button::new(w.props.rich_text(label));
+            if flow && !has_default_size(w) {
+                button = button.min_size(w.size);
+            }
+            add_sized_if(ui, !flow, w, button).rect
+        }
+        WidgetKind::Checkbox => {
+            let mut checked = w.props.checked;
+            let rect = add_sized_if(
+                ui,
+                !flow,
+                w,
+                egui::Checkbox::new(&mut checked, w.props.rich_text(&w.props.text)),
+            )
+            .rect;
+            w.props.checked = checked;
+            rect
+        }
+        WidgetKind::TextEdit | WidgetKind::Password => {
+            let password = w.kind == WidgetKind::Password;
+            let mut buf = w.props.text.clone();
+            let mut edit = egui::TextEdit::singleline(&mut buf)
+                .id_salt((
+                    if password {
+                        "password_edit"
+                    } else {
+                        "text_edit"
+                    },
+                    w.id,
+                ))
+                .password(password)
+                .hint_text(&w.props.hint);
+            if flow && !has_default_width(w) {
+                edit = edit.desired_width(w.size.x);
+            }
+            let rect = add_sized_if(ui, !flow, w, edit).rect;
+            w.props.text = buf;
+            rect
+        }
+        WidgetKind::Slider => {
+            let mut v = w.props.value;
+            let slider = w.props.format_slider(
+                egui::Slider::new(&mut v, w.props.min..=w.props.max).text(&w.props.text),
+            );
+            let rect = add_sized_if(ui, sized, w, slider).rect;
+            w.props.value = v;
+            rect
+        }
+        WidgetKind::ProgressBar => {
+            let mut bar = egui::ProgressBar::new(w.props.value.clamp(0.0, 1.0)).show_percentage();
+            if flow && !has_default_width(w) {
+                bar = bar.desired_width(w.size.x);
+            }
+            if flow && !has_default_height(w) {
+                bar = bar.desired_height(w.size.y);
+            }
+            add_sized_if(ui, !flow, w, bar).rect
+        }
+        WidgetKind::RadioGroup => {
+            let mut sel = w.props.selected.min(w.props.items.len().saturating_sub(1));
+            let shown = ui.vertical(|ui| {
+                for (i, it) in w.props.items.iter().enumerate() {
+                    if ui.add(egui::RadioButton::new(sel == i, it)).clicked() {
+                        sel = i;
+                    }
+                }
+            });
+            w.props.selected = sel;
+            shown.response.rect
+        }
+        WidgetKind::Link => ui.link(w.props.rich_text(&w.props.text)).rect,
+        WidgetKind::Hyperlink => ui.hyperlink_to(&w.props.text, &w.props.url).rect,
+        WidgetKind::SelectableLabel => {
+            let mut on = w.props.checked;
+            let response = ui.add(egui::Button::selectable(
+                on,
+                w.props.rich_text(&w.props.text),
+            ));
+            if response.clicked() {
+                on = !on;
+            }
+            w.props.checked = on;
+            response.rect
+        }
+        WidgetKind::ComboBox => {
+            let items = if w.props.items.is_empty() {
+                vec!["Item".into()]
+            } else {
+                w.props.items.clone()
+            };
+            let mut sel = w.props.selected.min(items.len() - 1);
+            let mut combo = egui::ComboBox::from_id_salt(w.id).selected_text(items[sel].clone());
+            if !(flow && has_default_width(w)) {
+                combo = combo.width(w.size.x);
+            }
+            let shown = combo.show_ui(ui, |ui| {
+                for (i, it) in items.iter().enumerate() {
+                    ui.selectable_value(&mut sel, i, it.clone());
+                }
+            });
+            w.props.selected = sel;
+            shown.response.rect
+        }
+        WidgetKind::Separator => {
+            // Taller than wide: a vertical line, as in the generated code. In a flow egui draws it
+            // across the layout.
+            if w.size.y > w.size.x && !flow {
+                ui.add(egui::Separator::default().vertical()).rect
+            } else {
+                ui.separator().rect
+            }
+        }
+        WidgetKind::DatePicker => {
+            let mut date = NaiveDate::from_ymd_opt(
+                w.props.year,
+                w.props.month.clamp(1, 12),
+                w.props.day.clamp(1, 28), // simple clamp
+            )
+            .unwrap_or_else(|| NaiveDate::from_ymd_opt(2025, 1, 1).unwrap());
+            let shown = ui.horizontal(|ui| {
+                ui.label(&w.props.text);
+                let date_picker_id = format!("date_picker_{}", w.id);
+                ui.add(DatePickerButton::new(&mut date).id_salt(&date_picker_id));
+            });
+            w.props.year = date.year();
+            w.props.month = date.month();
+            w.props.day = date.day();
+            shown.response.rect
+        }
+        WidgetKind::AngleSelector => {
+            // Angle editor as slider in degrees
+            let mut v = w.props.value.clamp(w.props.min, w.props.max);
+            let slider = egui::Slider::new(&mut v, w.props.min..=w.props.max)
+                .suffix("°")
+                .text(&w.props.text);
+            let rect = add_sized_if(ui, sized, w, slider).rect;
+            w.props.value = v;
+            rect
+        }
+        WidgetKind::Tree => {
+            let lines = if w.props.items.is_empty() {
+                vec!["Root".into(), "  Child".into()]
+            } else {
+                w.props.items.clone()
+            };
+            let nodes = parse_tree(&lines);
+            // Constrain content to the widget rect: in a flow, a width or height that is not the
+            // default is a maximum.
+            let shown = Frame::NONE.show(ui, |ui| {
+                let mut area = egui::ScrollArea::vertical()
+                    .id_salt(("tree_scroll", w.id))
+                    .auto_shrink([false, false]);
+                if flow && !has_default_width(w) {
+                    area = area.max_width(w.size.x);
+                }
+                if flow && !has_default_size(w) {
+                    area = area.max_height(w.size.y);
+                }
+                area.show(ui, |ui| {
+                    let mut path = Vec::new();
+                    show_tree(ui, &nodes, &mut path);
+                });
+            });
+            shown.response.rect
+        }
+        WidgetKind::TextArea => {
+            let mut buf = w.props.text.clone();
+            let mut edit = egui::TextEdit::multiline(&mut buf)
+                .id_salt(("text_area", w.id))
+                .desired_rows(5)
+                .hint_text(&w.props.hint);
+            if !flow || !has_default_width(w) {
+                edit = edit.desired_width(w.size.x);
+            }
+            let rect = add_sized_if(ui, !flow, w, edit).rect;
+            w.props.text = buf;
+            rect
+        }
+        WidgetKind::DragValue => {
+            let mut v = w.props.value;
+            let drag = w
+                .props
+                .format_drag_value(egui::DragValue::new(&mut v).range(w.props.min..=w.props.max));
+            let rect = if flow && w.props.text.is_empty() {
+                ui.add(drag).rect
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(&w.props.text);
+                    ui.add(drag);
+                })
+                .response
+                .rect
+            };
+            w.props.value = v;
+            rect
+        }
+        WidgetKind::Spinner => {
+            if w.props.text.is_empty() {
+                ui.add(egui::Spinner::new()).rect
+            } else {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new());
+                    ui.label(&w.props.text);
+                })
+                .response
+                .rect
+            }
+        }
+        WidgetKind::ColorPicker => {
+            let mut color = Color32::from_rgba_unmultiplied(
+                w.props.color[0],
+                w.props.color[1],
+                w.props.color[2],
+                w.props.color[3],
+            );
+            let shown = ui.horizontal(|ui| {
+                ui.label(&w.props.text);
+                egui::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut color,
+                    egui::color_picker::Alpha::OnlyBlend,
+                );
+            });
+            w.props.color = [color.r(), color.g(), color.b(), color.a()];
+            shown.response.rect
+        }
+        WidgetKind::Code => {
+            let mut buf = w.props.text.clone();
+            let mut area = egui::ScrollArea::vertical()
+                .id_salt(("code_scroll", w.id))
+                .auto_shrink([false, false]);
+            if flow && !has_default_size(w) {
+                area = area.max_height(w.size.y);
+            }
+            let output = area.show(ui, |ui| {
+                let mut edit = egui::TextEdit::multiline(&mut buf)
+                    .id_salt(("code_editor", w.id))
+                    .code_editor()
+                    .desired_rows(8);
+                if !flow || !has_default_width(w) {
+                    edit = edit.desired_width(w.size.x);
+                }
+                ui.add(edit);
+            });
+            w.props.text = buf;
+            output.inner_rect
+        }
+        WidgetKind::Heading => ui.heading(w.props.rich_text(&w.props.text)).rect,
+        WidgetKind::Small => ui.small(w.props.rich_text(&w.props.text)).rect,
+        WidgetKind::Monospace => ui.monospace(w.props.rich_text(&w.props.text)).rect,
+        WidgetKind::Image => {
+            // Show placeholder with image info
+            let color = Color32::from_rgba_unmultiplied(80, 80, 80, 200);
+            let shown = Frame::NONE
+                .fill(color)
+                .stroke(Stroke::new(1.0_f32, Color32::GRAY))
+                .show(ui, |ui| {
+                    ui.set_min_size(w.size);
+                    ui.centered_and_justified(|ui| {
+                        ui.label(format!(
+                            "🖼 {}\n{}x{}",
+                            w.props.text, w.size.x as i32, w.size.y as i32
+                        ));
+                    });
+                });
+            shown.response.rect
+        }
+        WidgetKind::Placeholder => {
+            let color = Color32::from_rgba_unmultiplied(
+                w.props.color[0],
+                w.props.color[1],
+                w.props.color[2],
+                w.props.color[3],
+            );
+            let shown = Frame::NONE
+                .fill(color)
+                .stroke(Stroke::new(1.0_f32, Color32::GRAY))
+                .corner_radius(4.0)
+                .show(ui, |ui| {
+                    ui.set_min_size(w.size);
+                    ui.centered_and_justified(|ui| {
+                        ui.label(&w.props.text);
+                    });
+                });
+            shown.response.rect
+        }
+        WidgetKind::TabBar => {
+            let shown = ui.horizontal(|ui| {
+                for (i, item) in w.props.items.iter().enumerate() {
+                    let selected = i == w.props.selected;
+                    if ui.selectable_label(selected, item).clicked() {
+                        w.props.selected = i;
+                    }
+                }
+            });
+            shown.response.rect
+        }
+        WidgetKind::Columns => {
+            let cols = w.props.columns.max(1);
+            let shown = Frame::NONE
+                .stroke(Stroke::new(1.0_f32, Color32::GRAY))
+                .corner_radius(4.0)
+                .show(ui, |ui| {
+                    ui.columns(cols, |columns| {
+                        for (i, col) in columns.iter_mut().enumerate() {
+                            col.label(format!("Col {}", i + 1));
+                            col.label(&w.props.text);
+                        }
+                    });
+                });
+            shown.response.rect
+        }
+        // The containers are drawn by `Canvas::draw_body`.
+        WidgetKind::Group
+        | WidgetKind::CollapsingHeader
+        | WidgetKind::ScrollBox
+        | WidgetKind::Window
+        | WidgetKind::Horizontal
+        | WidgetKind::Vertical
+        | WidgetKind::HorizontalWrapped
+        | WidgetKind::RightToLeft
+        | WidgetKind::Grid => Rect::from_min_size(ui.next_widget_position(), Vec2::ZERO),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton};
+
+    /// A widget of `kind` with `text`, placed by its x/y in the Free area. The children of
+    /// containers are placed by x/y too, as in the layout probe of `tests/codegen_layout.rs`; a
+    /// test that wants a flow sets it.
+    fn widget(
+        id: u64,
+        kind: WidgetKind,
+        text: &str,
+        pos: (f32, f32),
+        size: (f32, f32),
+        parent: Option<u64>,
+    ) -> Widget {
+        let mut props = kind.default_props();
+        props.text = text.to_owned();
+        props.flow = false;
+        Widget {
+            id: WidgetId::new(id),
+            kind,
+            pos: pos2(pos.0, pos.1),
+            size: vec2(size.0, size.1),
+            z: id as i32,
+            area: DockArea::Free,
+            props,
+            parent: parent.map(WidgetId::new),
+        }
+    }
+
+    /// A project under construction: widgets with consecutive ids.
+    struct Builder {
+        widgets: Vec<Widget>,
+        area: DockArea,
+    }
+
+    impl Builder {
+        fn new(area: DockArea) -> Self {
+            Self {
+                widgets: Vec::new(),
+                area,
+            }
+        }
+
+        fn add(
+            &mut self,
+            kind: WidgetKind,
+            text: &str,
+            pos: (f32, f32),
+            size: (f32, f32),
+            parent: Option<u64>,
+        ) -> u64 {
+            let id = self.widgets.len() as u64 + 1;
+            let mut w = widget(id, kind, text, pos, size, parent);
+            w.area = self.area;
+            self.widgets.push(w);
+            id
+        }
+
+        fn get(&mut self, id: u64) -> &mut Widget {
+            &mut self.widgets[id as usize - 1]
+        }
+
+        fn project(self) -> Project {
+            Project {
+                widgets: self.widgets,
+                canvas_size: vec2(900.0, 1100.0),
+                ..Project::default()
+            }
+        }
+    }
+
+    /// The text painted by a frame, with where it starts.
+    fn painted_text(output: &egui::FullOutput) -> Vec<(String, Pos2)> {
+        fn walk(shape: &Shape, out: &mut Vec<(String, Pos2)>) {
+            match shape {
+                Shape::Text(text) => out.push((text.galley.text().to_owned(), text.pos)),
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// A headless run of the canvas: frames at 0.1 s steps, the events going into the frame after
+    /// the one they are queued for.
+    struct Run {
+        ctx: egui::Context,
+        time: f64,
+        options: CanvasOptions,
+    }
+
+    /// What the last frame of a [`Run`] did.
+    struct Frame {
+        output: CanvasOutput,
+        texts: Vec<(String, Pos2)>,
+    }
+
+    impl Frame {
+        /// Where the text `text` was painted; panics when it was not.
+        fn at(&self, text: &str) -> Pos2 {
+            self.texts
+                .iter()
+                .find(|(t, _)| t == text)
+                .map(|(_, at)| *at)
+                .unwrap_or_else(|| panic!("no text {text:?} was painted: {:?}", self.texts))
+        }
+
+        fn rect(&self, id: u64) -> Rect {
+            self.output.drawn[&WidgetId::new(id)]
+        }
+
+        fn origin(&self) -> Pos2 {
+            self.output.areas.center.expect("the central panel").origin
+        }
+    }
+
+    impl Run {
+        fn new() -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                time: 0.0,
+                options: CanvasOptions::default(),
+            }
+        }
+
+        fn frame(
+            &mut self,
+            project: &mut Project,
+            selected: &mut Vec<WidgetId>,
+            events: Vec<Event>,
+        ) -> Frame {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1500.0))),
+                time: Some(self.time),
+                predicted_dt: 0.1,
+                events,
+                ..Default::default()
+            };
+            self.time += 0.1;
+            let mut shown = None;
+            let output = self.ctx.run(input, |ctx| {
+                shown = Some(show(ctx, project, selected, &self.options));
+            });
+            Frame {
+                output: shown.expect("the canvas was shown"),
+                texts: painted_text(&output),
+            }
+        }
+
+        /// A few frames without input, so that egui has settled (the first frame of a layout is a
+        /// sizing pass).
+        fn settle(&mut self, project: &mut Project, selected: &mut Vec<WidgetId>) -> Frame {
+            let mut last = None;
+            for _ in 0..4 {
+                last = Some(self.frame(project, selected, Vec::new()));
+            }
+            last.unwrap()
+        }
+
+        /// Presses at `from`, drags to `to` and releases.
+        fn drag(
+            &mut self,
+            project: &mut Project,
+            selected: &mut Vec<WidgetId>,
+            from: Pos2,
+            to: Pos2,
+        ) {
+            let button = |pressed, at| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            self.frame(project, selected, vec![Event::PointerMoved(from)]);
+            self.frame(project, selected, vec![button(true, from)]);
+            self.frame(project, selected, vec![Event::PointerMoved(to)]);
+            self.frame(project, selected, vec![button(false, to)]);
+            self.frame(project, selected, Vec::new());
+        }
+    }
+
+    /// Every container kind with absolute children, and containers in containers. The same
+    /// layout as the `nested` probe of `tests/codegen_layout.rs`, which checks that the generated
+    /// code puts the text of each child at the origin of its dock area plus its canvas position;
+    /// Headings stand for the Labels, as the canvas draws a Label centred in its rect.
+    fn nested_project(area: DockArea) -> Project {
+        use WidgetKind::*;
+        let mut b = Builder::new(area);
+        let group = b.add(Group, "Grp", (50.0, 60.0), (300.0, 200.0), None);
+        b.add(Heading, "AAA", (60.0, 100.0), (100.0, 24.0), Some(group));
+        let header = b.add(
+            CollapsingHeader,
+            "Hdr",
+            (60.0, 140.0),
+            (250.0, 100.0),
+            Some(group),
+        );
+        b.add(Heading, "BBB", (90.0, 180.0), (100.0, 24.0), Some(header));
+        let window = b.add(Window, "Win", (400.0, 50.0), (280.0, 200.0), None);
+        b.add(Heading, "CCC", (420.0, 110.0), (100.0, 24.0), Some(window));
+        let inner = b.add(Group, "Inn", (420.0, 150.0), (200.0, 80.0), Some(window));
+        b.add(Heading, "EEE", (440.0, 190.0), (100.0, 24.0), Some(inner));
+        let scroll = b.add(ScrollBox, "Scr", (50.0, 300.0), (250.0, 100.0), None);
+        b.add(Heading, "DDD", (60.0, 310.0), (100.0, 24.0), Some(scroll));
+        b.project()
+    }
+
+    #[test]
+    fn absolute_children_lie_where_the_generated_code_puts_them() {
+        let mut project = nested_project(DockArea::Free);
+        assert_eq!(project.parent_problems(), vec![]);
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        // The central panel of the generated code starts at `ui.min_rect().min`.
+        let ctx = egui::Context::default();
+        let mut generated_origin = Pos2::ZERO;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1500.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| generated_origin = ui.min_rect().min);
+            },
+        );
+        assert_eq!(frame.origin(), generated_origin);
+        for w in project
+            .widgets
+            .iter()
+            .filter(|w| w.kind == WidgetKind::Heading)
+        {
+            let at = frame.at(&w.props.text);
+            let expected = generated_origin + w.pos.to_vec2();
+            assert!(
+                (at - expected).abs().max_elem() <= 0.1,
+                "{}: painted at {at:?}, the canvas has it at {expected:?}",
+                w.props.text
+            );
+            // The drawn rect is the rect of the widget in the canvas.
+            assert_eq!(
+                frame.rect(w.id.get()),
+                Rect::from_min_size(expected, w.size),
+                "{}",
+                w.props.text
+            );
+        }
+        // The containers are drawn in their own rects.
+        assert_eq!(
+            frame.rect(1),
+            Rect::from_min_size(generated_origin + vec2(50.0, 60.0), vec2(300.0, 200.0))
+        );
+    }
+
+    #[test]
+    fn children_of_containers_in_a_dock_panel_lie_from_the_content_origin_of_the_panel() {
+        // The widgets of a dock panel are placed from `ui.min_rect().min` at the top of the
+        // panel, as the generated code does, not from the outer corner of the panel (the inner
+        // margin of the panel lies between).
+        let mut project = nested_project(DockArea::Left);
+        project.panel_left_enabled = true;
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        let left = frame.output.areas.left.expect("the left panel");
+        let ctx = egui::Context::default();
+        let mut generated_origin = Pos2::ZERO;
+        let mut outer = Rect::NOTHING;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1500.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::SidePanel::left("rb_left")
+                    .resizable(true)
+                    .show(ctx, |ui| {
+                        generated_origin = ui.min_rect().min;
+                        outer = ui.clip_rect();
+                    });
+            },
+        );
+        assert_eq!(left.origin, generated_origin);
+        assert!(
+            left.origin.x > left.rect.min.x && left.origin.y > left.rect.min.y,
+            "the content origin lies inside the margin of the panel: {left:?}"
+        );
+        for w in project
+            .widgets
+            .iter()
+            .filter(|w| w.kind == WidgetKind::Heading)
+        {
+            let expected = left.origin + w.pos.to_vec2();
+            let at = frame.at(&w.props.text);
+            assert!(
+                (at - expected).abs().max_elem() <= 0.1,
+                "{}: painted at {at:?}, expected {expected:?}",
+                w.props.text
+            );
+        }
+        // A drop on the panel lands in it, and the center canvas is the rest.
+        assert_eq!(
+            frame.output.areas.area_at(left.rect.center()),
+            DockArea::Left
+        );
+        let center = frame.output.areas.center.unwrap();
+        assert_eq!(
+            frame.output.areas.area_at(center.rect.center()),
+            DockArea::Center
+        );
+        assert_eq!(frame.output.areas.area_at(pos2(-5.0, -5.0)), DockArea::Free);
+        assert_eq!(frame.output.areas.geometry(DockArea::Free), Some(center));
+    }
+
+    /// Every Layout kind and the visible containers with `flow` on, each placed by rect on the
+    /// canvas and holding labels with texts of their own: the project of the `flow` probe of
+    /// `tests/codegen_layout.rs`.
+    fn flow_project() -> Project {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        let nowhere = (999.0, 999.0);
+        let small = (100.0, 24.0);
+        let labels = |b: &mut Builder, parent: u64, texts: &[&str]| {
+            for text in texts {
+                b.add(Label, text, nowhere, small, Some(parent));
+            }
+        };
+        let row = b.add(Horizontal, "row", (50.0, 100.0), (400.0, 40.0), None);
+        labels(&mut b, row, &["H1", "H2", "H3"]);
+        let column = b.add(Vertical, "column", (50.0, 200.0), (200.0, 100.0), None);
+        labels(&mut b, column, &["V1", "V2", "V3"]);
+        let reversed = b.add(RightToLeft, "reversed", (50.0, 320.0), (400.0, 40.0), None);
+        labels(&mut b, reversed, &["R1", "R2"]);
+        let grid = b.add(Grid, "grid", (50.0, 400.0), (300.0, 150.0), None);
+        b.get(grid).props.columns = 2;
+        labels(&mut b, grid, &["G1", "G2", "G3", "G4", "G5"]);
+        let wrapped = b.add(
+            HorizontalWrapped,
+            "wrapped",
+            (50.0, 600.0),
+            (130.0, 150.0),
+            None,
+        );
+        for text in ["WWWWWWWWWW", "XXXXXXXXXX", "YYYYYYYYYY"] {
+            b.add(Button, text, nowhere, small, Some(wrapped));
+        }
+        let header = b.add(
+            CollapsingHeader,
+            "Hdr",
+            (500.0, 100.0),
+            (250.0, 100.0),
+            None,
+        );
+        b.get(header).props.flow = true;
+        labels(&mut b, header, &["C1", "C2"]);
+        let group = b.add(Group, "Grp", (500.0, 300.0), (200.0, 100.0), None);
+        b.get(group).props.flow = true;
+        labels(&mut b, group, &["P1", "P2"]);
+        let scroll = b.add(ScrollBox, "Scr", (500.0, 450.0), (200.0, 100.0), None);
+        b.get(scroll).props.flow = true;
+        labels(&mut b, scroll, &["S1", "S2"]);
+        // Layouts in layouts: a row of two columns.
+        let outer = b.add(Horizontal, "outer", (500.0, 600.0), (300.0, 100.0), None);
+        let left = b.add(Vertical, "left", nowhere, small, Some(outer));
+        labels(&mut b, left, &["L1", "L2"]);
+        let right = b.add(Vertical, "right", nowhere, small, Some(outer));
+        labels(&mut b, right, &["M1", "M2"]);
+        // A radio group is one cell of a grid, however many radio buttons it has; a Window is none.
+        let cells = b.add(Grid, "cells", (50.0, 800.0), (400.0, 200.0), None);
+        b.get(cells).props.columns = 2;
+        let radio = b.add(RadioGroup, "radio", nowhere, small, Some(cells));
+        b.get(radio).props.items = vec!["RA".to_owned(), "RB".to_owned(), "RC".to_owned()];
+        labels(&mut b, cells, &["RL1", "RL2", "RL3"]);
+        b.add(Window, "Win", nowhere, small, Some(cells));
+        b.project()
+    }
+
+    #[test]
+    fn flow_children_are_laid_out_by_egui_in_list_order() {
+        // The expectations of `check_flow` in `tests/codegen_layout.rs`, which runs the generated
+        // code of this project: the canvas puts the children where the generated code does.
+        let mut project = flow_project();
+        assert_eq!(project.parent_problems(), vec![]);
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        let origin = frame.origin();
+        let at = |text: &str| {
+            let p = frame.at(text);
+            (p.x, p.y)
+        };
+        let same_y = |a: &str, b: &str| {
+            assert!(
+                (at(a).1 - at(b).1).abs() < 1.0,
+                "{a} and {b} are not on one line"
+            );
+        };
+        let same_x = |a: &str, b: &str| {
+            assert!(
+                (at(a).0 - at(b).0).abs() < 1.0,
+                "{a} and {b} are not in one column"
+            );
+        };
+        let right_of =
+            |a: &str, b: &str| assert!(at(a).0 > at(b).0 + 1.0, "{a} is not right of {b}");
+        let below = |a: &str, b: &str| assert!(at(a).1 > at(b).1 + 1.0, "{a} is not below {b}");
+
+        right_of("H2", "H1");
+        right_of("H3", "H2");
+        same_y("H1", "H2");
+        same_y("H2", "H3");
+        assert!(
+            (at("H1").0 - (origin.x + 50.0)).abs() < 1.0,
+            "{:?}",
+            at("H1")
+        );
+        assert!(at("H1").1 >= origin.y + 100.0 - 1.0 && at("H1").1 < origin.y + 140.0);
+        below("V2", "V1");
+        below("V3", "V2");
+        same_x("V1", "V3");
+        assert!(
+            (at("V1").0 - (origin.x + 50.0)).abs() < 1.0
+                && (at("V1").1 - (origin.y + 200.0)).abs() < 1.0
+        );
+        right_of("R1", "R2");
+        same_y("R1", "R2");
+        right_of("G2", "G1");
+        same_y("G1", "G2");
+        below("G3", "G1");
+        same_x("G3", "G1");
+        same_x("G4", "G2");
+        same_y("G3", "G4");
+        below("G5", "G3");
+        same_x("G5", "G1");
+        below("XXXXXXXXXX", "WWWWWWWWWW");
+        below("YYYYYYYYYY", "XXXXXXXXXX");
+        for (a, b) in [("C1", "C2"), ("P1", "P2"), ("S1", "S2")] {
+            below(b, a);
+            same_x(a, b);
+        }
+        assert!(
+            at("C1").0 > origin.x + 500.0 + 10.0,
+            "the body of a header is indented: {:?}",
+            at("C1")
+        );
+        below("P1", "Grp");
+        below("RB", "RA");
+        below("RC", "RB");
+        same_x("RA", "RC");
+        right_of("RL1", "RA");
+        below("RL2", "RC");
+        right_of("RL3", "RL2");
+        same_y("RL2", "RL3");
+        right_of("M1", "L1");
+        same_y("L1", "M1");
+        below("L2", "L1");
+        below("M2", "M1");
+        same_x("L1", "L2");
+        same_x("M1", "M2");
+    }
+
+    #[test]
+    fn every_flow_child_reports_the_rect_egui_gave_it() {
+        let mut project = flow_project();
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        // Every widget has a rect, the Window included, which floats.
+        for w in &project.widgets {
+            let rect = frame.output.drawn.get(&w.id).unwrap_or_else(|| {
+                panic!("widget {} ({:?}) reports no rect", w.id, w.kind);
+            });
+            assert!(rect.is_finite(), "widget {}: {rect:?}", w.id);
+        }
+        // The label of the first row is a rect of its own, in the row, left to right; the rect
+        // is not the x/y of the widget (999, 999), which a flow ignores.
+        let id = |text: &str| frame_id(&project, text);
+        let (h1, h2, h3) = (
+            frame.rect(id("H1")),
+            frame.rect(id("H2")),
+            frame.rect(id("H3")),
+        );
+        assert!(
+            h1.max.x <= h2.min.x && h2.max.x <= h3.min.x,
+            "{h1:?} {h2:?} {h3:?}"
+        );
+        assert!(h1.width() > 5.0 && h1.height() > 5.0);
+        assert!(h1.min.x < 400.0 && h1.min.y < 400.0, "{h1:?}");
+        // The rect of the row holds its children.
+        let row = frame.rect(id("row"));
+        assert!(row.contains_rect(h1) && row.contains_rect(h3), "{row:?}");
+        // A Layout kind in a layout is drawn in the rect egui gave it as well.
+        assert!(frame.rect(id("left")).contains_rect(frame.rect(id("L1"))));
+    }
+
+    /// The id of the widget with the text `text`.
+    fn frame_id(project: &Project, text: &str) -> u64 {
+        project
+            .widgets
+            .iter()
+            .find(|w| w.props.text == text)
+            .unwrap_or_else(|| panic!("no widget with text {text:?}"))
+            .id
+            .get()
+    }
+
+    #[test]
+    fn a_flow_child_is_selected_by_the_strips_around_its_rect_and_has_no_handles() {
+        let mut project = flow_project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let h2 = frame_id(&project, "H2");
+        let rect = frame.rect(h2);
+        let before = project.clone();
+
+        // A click on the strip left of the label selects it.
+        let at = pos2(rect.min.x - 3.0, rect.center().y);
+        run.drag(&mut project, &mut selected, at, at);
+        assert_eq!(selected, vec![WidgetId::new(h2)]);
+        // A drag on a strip and one on the resize corner change nothing: the place of a flow
+        // child is its order, and its size is egui's.
+        run.drag(&mut project, &mut selected, at, at + vec2(40.0, 30.0));
+        let corner = rect.max + vec2(3.0, 3.0);
+        run.drag(
+            &mut project,
+            &mut selected,
+            corner,
+            corner + vec2(40.0, 30.0),
+        );
+        assert_eq!(project, before);
+        // The label inside its rect is not covered: the text is still painted there.
+        let frame = run.frame(&mut project, &mut selected, Vec::new());
+        assert_eq!(frame.rect(h2), rect);
+    }
+
+    /// Clicks at `at` (press and release) and returns the selection.
+    fn click_at(
+        run: &mut Run,
+        project: &mut Project,
+        selected: &mut Vec<WidgetId>,
+        at: Pos2,
+    ) -> Vec<WidgetId> {
+        selected.clear();
+        run.drag(project, selected, at, at);
+        selected.clone()
+    }
+
+    #[test]
+    fn a_child_at_the_edge_of_its_layout_is_selected_before_the_layout() {
+        use WidgetKind::*;
+        // A Horizontal (placed by rect) > Vertical > a lone Label: the three rects start at the
+        // same corner and the Vertical is the Label's rect, so strips of the same width would lie
+        // exactly on each other.
+        let mut b = Builder::new(DockArea::Free);
+        let row = b.add(Horizontal, "row", (50.0, 100.0), (400.0, 40.0), None);
+        let column = b.add(Vertical, "column", (999.0, 999.0), (50.0, 20.0), Some(row));
+        let label = b.add(Label, "ONLY", (999.0, 999.0), (50.0, 20.0), Some(column));
+        let mut project = b.project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let (r, c, l) = (frame.rect(row), frame.rect(column), frame.rect(label));
+        assert!(
+            c.contains_rect(l.shrink(0.5)) && r.contains_rect(c),
+            "{r:?} {c:?} {l:?}"
+        );
+        assert!(
+            (r.min.x - l.min.x).abs() < 0.5,
+            "the three start at one corner: {r:?} {l:?}"
+        );
+
+        let y = l.center().y;
+        let id = |n: u64| vec![WidgetId::new(n)];
+        // The strip next to the Label selects the Label (a), the first child of a flowed layout (b).
+        assert_eq!(
+            click_at(
+                &mut run,
+                &mut project,
+                &mut selected,
+                pos2(l.min.x - 3.0, y)
+            ),
+            id(label)
+        );
+        assert_eq!(
+            click_at(
+                &mut run,
+                &mut project,
+                &mut selected,
+                pos2(l.center().x, l.min.y - 3.0)
+            ),
+            id(label)
+        );
+        // The layouts stay selectable (c): the Vertical by a strip just outside the one of the
+        // Label, the Horizontal outside that, and the Horizontal also on its free right side.
+        assert_eq!(
+            click_at(
+                &mut run,
+                &mut project,
+                &mut selected,
+                pos2(l.min.x - 9.0, y)
+            ),
+            id(column)
+        );
+        assert_eq!(
+            click_at(
+                &mut run,
+                &mut project,
+                &mut selected,
+                pos2(l.min.x - 15.0, y)
+            ),
+            id(row)
+        );
+        assert_eq!(
+            click_at(
+                &mut run,
+                &mut project,
+                &mut selected,
+                pos2(r.max.x + 3.0, r.center().y)
+            ),
+            id(row)
+        );
+    }
+
+    #[test]
+    fn the_first_child_of_a_flowed_layout_is_selectable() {
+        let mut project = flow_project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        // H1 is the first child of the row: its left edge is the one of the row.
+        let h1 = frame.rect(frame_id(&project, "H1"));
+        let row = frame.rect(frame_id(&project, "row"));
+        assert!((h1.min.x - row.min.x).abs() < 0.5);
+        let at = pos2(h1.min.x - 3.0, h1.center().y);
+        assert_eq!(
+            click_at(&mut run, &mut project, &mut selected, at),
+            vec![WidgetId::new(frame_id(&project, "H1"))]
+        );
+    }
+
+    #[test]
+    fn a_dragged_widget_stays_inside_its_dock_panel() {
+        let mut project = Project {
+            widgets: vec![widget(
+                1,
+                WidgetKind::Button,
+                "Go",
+                (10.0, 10.0),
+                (80.0, 30.0),
+                None,
+            )],
+            panel_left_enabled: true,
+            ..Project::default()
+        };
+        project.widgets[0].area = DockArea::Left;
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let left = frame.output.areas.left.unwrap();
+        let rect = frame.rect(1);
+        let top = pos2(rect.center().x, rect.min.y - 3.0);
+        run.drag(&mut project, &mut selected, top, top + vec2(900.0, 900.0));
+        // The widget lies from the content origin, so it may go as far as the panel's edge.
+        let frame = run.frame(&mut project, &mut selected, Vec::new());
+        let rect = frame.rect(1);
+        assert!(
+            rect.max.x <= left.rect.max.x + 0.01,
+            "{rect:?} in {:?}",
+            left.rect
+        );
+        assert!(
+            rect.max.x > left.rect.max.x - 1.0,
+            "dragged to the edge: {rect:?}"
+        );
+    }
+
+    #[test]
+    fn an_absolute_widget_is_dragged_by_its_strips_and_resized_by_its_handle() {
+        let mut project = Project {
+            widgets: vec![widget(
+                1,
+                WidgetKind::Button,
+                "Go",
+                (100.0, 100.0),
+                (120.0, 30.0),
+                None,
+            )],
+            ..Project::default()
+        };
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        run.options.grid_size = 1.0;
+        let frame = run.settle(&mut project, &mut selected);
+        let rect = frame.rect(1);
+        assert_eq!(
+            rect,
+            Rect::from_min_size(frame.origin() + vec2(100.0, 100.0), vec2(120.0, 30.0))
+        );
+        // Dragging the top strip moves the widget by the drag.
+        let top = pos2(rect.center().x, rect.min.y - 3.0);
+        run.drag(&mut project, &mut selected, top, top + vec2(25.0, 15.0));
+        assert_eq!(project.widgets[0].pos, pos2(125.0, 115.0));
+        assert_eq!(selected, Vec::<WidgetId>::new(), "a drag is not a click");
+        // Dragging the handle at the bottom-right corner resizes it. Its inner half lies over the
+        // widget; the outer half shares the strips.
+        let frame = run.frame(&mut project, &mut selected, Vec::new());
+        let handle = frame.rect(1).max - vec2(2.0, 2.0);
+        run.drag(
+            &mut project,
+            &mut selected,
+            handle,
+            handle + vec2(30.0, 10.0),
+        );
+        assert_eq!(project.widgets[0].size, vec2(150.0, 40.0));
+    }
+
+    #[test]
+    fn preview_mode_draws_the_same_rects_without_selection_handles() {
+        let mut project = nested_project(DockArea::Free);
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let edit = run.settle(&mut project, &mut selected);
+        run.options.edit_mode = false;
+        let preview = run.settle(&mut project, &mut selected);
+        assert_eq!(edit.output.drawn, preview.output.drawn);
+        // The strips and handles are not there: a drag on the top strip moves nothing.
+        let before = project.clone();
+        let rect = preview.rect(1);
+        let top = pos2(rect.center().x, rect.min.y - 3.0);
+        run.drag(&mut project, &mut selected, top, top + vec2(25.0, 15.0));
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    fn the_children_of_a_disabled_container_can_still_be_selected() {
+        let mut project = nested_project(DockArea::Free);
+        project.widgets[0].props.enabled = false;
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let child = frame.rect(2);
+        let at = pos2(child.min.x - 3.0, child.center().y);
+        run.drag(&mut project, &mut selected, at, at);
+        assert_eq!(selected, vec![WidgetId::new(2)]);
+    }
+
+    #[test]
+    fn a_nested_container_draws_its_children_in_the_flow_or_by_rect_as_its_flow_prop_says() {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        let group = b.add(Group, "", (100.0, 100.0), (300.0, 200.0), None);
+        b.add(Heading, "ONE", (150.0, 200.0), (100.0, 24.0), Some(group));
+        b.add(Heading, "TWO", (150.0, 260.0), (100.0, 24.0), Some(group));
+        let mut project = b.project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        // By rect: at their own x/y.
+        let by_rect = run.settle(&mut project, &mut selected);
+        let origin = by_rect.origin();
+        assert_eq!(by_rect.at("ONE"), origin + vec2(150.0, 200.0));
+        assert_eq!(by_rect.at("TWO"), origin + vec2(150.0, 260.0));
+        // In a flow: one under the other at the top of the frame, whatever the x/y.
+        project.widgets[0].props.flow = true;
+        let flowing = run.settle(&mut project, &mut selected);
+        assert!(
+            flowing.at("ONE").y < origin.y + 100.0 + 30.0,
+            "{:?}",
+            flowing.at("ONE")
+        );
+        assert!(flowing.at("TWO").y > flowing.at("ONE").y);
+        assert_eq!(flowing.at("TWO").x, flowing.at("ONE").x);
+        // The widgets did not change.
+        assert_eq!(project.widgets[1].pos, pos2(150.0, 200.0));
+    }
+
+    /// The grognon fixtures are flat: every widget is placed by rect from the corner of the
+    /// canvas, as the canvas always did.
+    #[test]
+    fn the_grognon_fixtures_keep_their_flat_layout() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/grognon");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let mut project = Project::load(&path).unwrap();
+            assert!(
+                project.widgets.iter().all(|w| w.parent.is_none()),
+                "{path:?}"
+            );
+            let widgets = project.widgets.clone();
+            let mut selected = Vec::new();
+            let frame = Run::new().settle(&mut project, &mut selected);
+            let origin = frame.origin();
+            // Drawing changes nothing in a project, not even its props.
+            assert_eq!(project.widgets, widgets, "{path:?}");
+            assert_eq!(frame.output.drawn.len(), widgets.len(), "{path:?}");
+            for w in &widgets {
+                assert_eq!(
+                    frame.rect(w.id.get()),
+                    Rect::from_min_size(origin + w.pos.to_vec2(), w.size),
+                    "{path:?}: widget {} ({:?})",
+                    w.id,
+                    w.kind
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 400, "the fixtures were read: {checked} widgets");
+    }
+
+    /// A project and the rects it would be drawn in, for the pure drop resolution:
+    /// 1 Group by x/y (0, 0)-(400, 300) > [2 Horizontal (20, 40)-(220, 80) > [3, 4, 5 Labels, 60
+    /// wide, 10 apart], 6 Vertical (240, 40)-(340, 110) > [7, 8 Buttons, 30 high, 10 apart],
+    /// 9 Group by x/y (20, 100)-(200, 250) > 10 Label]; 11 Label (500, 50); 12 Grid (0, 400)-
+    /// (130, 500) > [13, 14, 15 Labels in two columns].
+    fn drop_project() -> (Project, HashMap<WidgetId, Rect>) {
+        let mut b = Builder::new(DockArea::Free);
+        let mut rects: Vec<(u64, Rect)> = Vec::new();
+        let mut add = |kind: WidgetKind, parent: Option<u64>, rect: Rect| {
+            let id = b.widgets.len() as u64 + 1;
+            let mut w = widget(
+                id,
+                kind,
+                "",
+                (rect.min.x, rect.min.y),
+                (rect.width(), rect.height()),
+                parent,
+            );
+            w.props.flow = false;
+            b.widgets.push(w);
+            rects.push((id, rect));
+        };
+        let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+        add(WidgetKind::Group, None, r(0.0, 0.0, 400.0, 300.0));
+        add(WidgetKind::Horizontal, Some(1), r(20.0, 40.0, 220.0, 80.0));
+        add(WidgetKind::Label, Some(2), r(20.0, 40.0, 80.0, 80.0));
+        add(WidgetKind::Label, Some(2), r(90.0, 40.0, 150.0, 80.0));
+        add(WidgetKind::Label, Some(2), r(160.0, 40.0, 220.0, 80.0));
+        add(WidgetKind::Vertical, Some(1), r(240.0, 40.0, 340.0, 110.0));
+        add(WidgetKind::Button, Some(6), r(240.0, 40.0, 340.0, 70.0));
+        add(WidgetKind::Button, Some(6), r(240.0, 80.0, 340.0, 110.0));
+        add(WidgetKind::Group, Some(1), r(20.0, 100.0, 200.0, 250.0));
+        add(WidgetKind::Label, Some(9), r(30.0, 120.0, 90.0, 140.0));
+        add(WidgetKind::Label, None, r(500.0, 50.0, 560.0, 70.0));
+        add(WidgetKind::Grid, None, r(0.0, 400.0, 130.0, 500.0));
+        add(WidgetKind::Label, Some(12), r(0.0, 400.0, 60.0, 430.0));
+        add(WidgetKind::Label, Some(12), r(70.0, 400.0, 130.0, 430.0));
+        add(WidgetKind::Label, Some(12), r(0.0, 440.0, 60.0, 470.0));
+        let drawn = rects
+            .into_iter()
+            .map(|(id, rect)| (WidgetId::new(id), rect))
+            .collect();
+        (
+            Project {
+                widgets: b.widgets,
+                ..Project::default()
+            },
+            drawn,
+        )
+    }
+
+    fn resolve(dragged: Option<u64>, at: (f32, f32)) -> Option<DropTarget> {
+        let (project, drawn) = drop_project();
+        resolve_drop(
+            &project,
+            &drawn,
+            dragged.map(WidgetId::new),
+            pos2(at.0, at.1),
+        )
+    }
+
+    fn container_and_slot(dragged: Option<u64>, at: (f32, f32)) -> Option<(u64, Option<usize>)> {
+        resolve(dragged, at).map(|t| (t.container.get(), t.slot))
+    }
+
+    #[test]
+    fn the_deepest_container_under_the_pointer_takes_the_drop() {
+        // Over the Group 1 only, over its nested Group 9, over the Horizontal 2 inside it.
+        assert_eq!(container_and_slot(None, (300.0, 200.0)), Some((1, None)));
+        assert_eq!(container_and_slot(None, (150.0, 200.0)), Some((9, None)));
+        assert!(matches!(
+            container_and_slot(None, (100.0, 60.0)),
+            Some((2, Some(_)))
+        ));
+        // A leaf is no container: over the Label 10 the Group 9 takes it.
+        assert_eq!(container_and_slot(None, (50.0, 130.0)), Some((9, None)));
+        // Outside every container: none (the Label 11 is no container either).
+        assert_eq!(container_and_slot(None, (520.0, 60.0)), None);
+        assert_eq!(container_and_slot(None, (700.0, 700.0)), None);
+        // The rect of a container is closed on neither a miss nor the highlight: it is the rect.
+        assert_eq!(
+            resolve(None, (300.0, 200.0)).unwrap().rect,
+            drop_project().1[&WidgetId::new(1)]
+        );
+    }
+
+    #[test]
+    fn the_dragged_widget_and_everything_nested_in_it_are_not_targets() {
+        // Dragging the Group 9: over itself the Group 1 takes the drop, not the Group 9 or the
+        // Label in it.
+        assert_eq!(container_and_slot(Some(9), (150.0, 200.0)), Some((1, None)));
+        // Dragging the Group 1 (the whole tree): nothing is a target but the Grid, which it
+        // does not hold.
+        assert_eq!(container_and_slot(Some(1), (150.0, 200.0)), None);
+        assert_eq!(container_and_slot(Some(1), (100.0, 60.0)), None);
+        assert!(matches!(
+            container_and_slot(Some(1), (60.0, 410.0)),
+            Some((12, Some(_)))
+        ));
+        // A widget dropped on its own container keeps that container as the target.
+        assert_eq!(
+            container_and_slot(Some(10), (150.0, 200.0)),
+            Some((9, None))
+        );
+    }
+
+    #[test]
+    fn a_flow_container_gives_the_slot_nearest_the_pointer_and_a_line_there() {
+        // The Horizontal 2 holds the Labels 3, 4, 5 at x 20-80, 90-150 and 160-220, y 40-80. A new
+        // widget (from the palette) goes where the pointer is: before the middle of a Label is
+        // before it, after the middle is after it.
+        let slots = |xs: &[f32], y: f32| -> Vec<usize> {
+            xs.iter()
+                .map(|&x| resolve(None, (x, y)).unwrap().slot.unwrap())
+                .collect()
+        };
+        assert_eq!(
+            slots(&[25.0, 70.0, 95.0, 140.0, 165.0, 215.0], 60.0),
+            vec![0, 1, 1, 2, 2, 3]
+        );
+        // Above and below the row: still the nearest Label, and the side by the row: above is
+        // before, below is after.
+        assert_eq!(slots(&[70.0], 45.0), vec![1]);
+        let target = resolve(None, (95.0, 60.0)).unwrap();
+        assert_eq!(target.container.get(), 2);
+        // The line is vertical, in the gap before the Label 4, the height of the Label.
+        let line = target.line.unwrap();
+        assert_eq!(line, [pos2(88.0, 40.0), pos2(88.0, 80.0)]);
+        let after_last = resolve(None, (215.0, 60.0)).unwrap();
+        assert_eq!(
+            after_last.line.unwrap(),
+            [pos2(222.0, 40.0), pos2(222.0, 80.0)]
+        );
+        // The slot is as far as the Horizontal reaches: beyond its right edge is the Group 1.
+        assert_eq!(container_and_slot(None, (230.0, 60.0)), Some((1, None)));
+
+        // A Vertical goes by the height.
+        let target = resolve(None, (300.0, 100.0)).unwrap();
+        assert_eq!((target.container.get(), target.slot), (6, Some(2)));
+        assert_eq!(
+            target.line.unwrap(),
+            [pos2(240.0, 112.0), pos2(340.0, 112.0)]
+        );
+        assert_eq!(container_and_slot(None, (300.0, 45.0)), Some((6, Some(0))));
+        assert_eq!(
+            resolve(None, (300.0, 45.0)).unwrap().line.unwrap(),
+            [pos2(240.0, 38.0), pos2(340.0, 38.0)]
+        );
+    }
+
+    #[test]
+    fn the_slot_does_not_count_the_dragged_widget_and_over_itself_it_stays() {
+        // Dragging the Label 3 (the first of the Horizontal) over the right half of the Label 4:
+        // without itself the children are [4, 5], so "after 4" is slot 1.
+        assert_eq!(
+            container_and_slot(Some(3), (140.0, 60.0)),
+            Some((2, Some(1)))
+        );
+        // Over the left half of the Label 4: slot 0, which is where it is, still shown.
+        assert_eq!(
+            container_and_slot(Some(3), (95.0, 60.0)),
+            Some((2, Some(0)))
+        );
+        // Over its own rect it keeps its place, with no line: the Label 4 is child number 1.
+        let target = resolve(Some(4), (120.0, 60.0)).unwrap();
+        assert_eq!(
+            (target.container.get(), target.slot, target.line),
+            (2, Some(1), None)
+        );
+        // A widget of another container goes between the children; the Button 7 dragged into the
+        // Horizontal, right of the last Label.
+        assert_eq!(
+            container_and_slot(Some(7), (215.0, 60.0)),
+            Some((2, Some(3)))
+        );
+        // The only child of a flow, dragged over empty room of the container, goes first.
+        let (mut project, drawn) = drop_project();
+        project
+            .widgets
+            .retain(|w| w.id.get() != 14 && w.id.get() != 15);
+        let target = resolve_drop(
+            &project,
+            &drawn,
+            Some(WidgetId::new(13)),
+            pos2(120.0, 480.0),
+        );
+        assert_eq!(
+            target.map(|t| (t.container.get(), t.slot)),
+            Some((12, Some(0)))
+        );
+    }
+
+    #[test]
+    fn an_empty_flow_container_takes_the_widget_at_its_start() {
+        let (mut project, drawn) = drop_project();
+        project
+            .widgets
+            .retain(|w| w.parent != Some(WidgetId::new(12)));
+        let target = resolve_drop(&project, &drawn, None, pos2(60.0, 450.0)).unwrap();
+        assert_eq!((target.container.get(), target.slot), (12, Some(0)));
+        // A line at the left edge of a row, the height of the container.
+        assert_eq!(target.line.unwrap(), [pos2(2.0, 400.0), pos2(2.0, 500.0)]);
+    }
+
+    #[test]
+    fn a_grid_goes_by_rows_and_then_by_the_middle_of_the_cell() {
+        // The Grid 12: Labels 13, 14 in the first row, 15 in the second.
+        let slot = |at: (f32, f32)| container_and_slot(None, at).unwrap().1.unwrap();
+        assert_eq!(slot((10.0, 415.0)), 0);
+        assert_eq!(slot((50.0, 415.0)), 1);
+        assert_eq!(slot((120.0, 415.0)), 2);
+        // Between the rows, near the first: below the Label 13 is after it, above the Label 15
+        // is before it.
+        assert_eq!(slot((30.0, 433.0)), 1);
+        assert_eq!(slot((20.0, 438.0)), 2);
+        // Right of the Label 15: after it.
+        assert_eq!(slot((100.0, 455.0)), 3);
+    }
+
+    #[test]
+    fn a_reversed_row_and_a_horizontal_group_in_a_flow_read_in_their_own_direction() {
+        let (mut project, drawn) = drop_project();
+        // The Horizontal 2 as a right-to-left row: the list order runs right to left, so before
+        // the Label 3 is on its right.
+        project.widgets[1].kind = WidgetKind::RightToLeft;
+        let go = |project: &Project, at: (f32, f32)| {
+            resolve_drop(project, &drawn, None, pos2(at.0, at.1)).unwrap()
+        };
+        assert_eq!(go(&project, (25.0, 60.0)).slot, Some(1));
+        assert_eq!(go(&project, (75.0, 60.0)).slot, Some(0));
+        assert_eq!(go(&project, (25.0, 60.0)).line.unwrap()[0].x, 18.0);
+        // A Group with `flow` is a column, a horizontal one a row.
+        let mut group = project.widgets[8].clone();
+        group.props.flow = true;
+        assert_eq!(flow_axis(&group), FlowAxis::Vertical);
+        group.props.horizontal = true;
+        assert_eq!(flow_axis(&group), FlowAxis::Horizontal);
+        group.kind = WidgetKind::ScrollBox;
+        assert_eq!(flow_axis(&group), FlowAxis::Vertical);
+    }
+
+    #[test]
+    fn a_floating_window_in_a_flow_counts_in_the_order_but_is_not_a_neighbour() {
+        let (mut project, mut drawn) = drop_project();
+        // The Label 4 becomes a Window, which floats away from the row.
+        project.widgets[3].kind = WidgetKind::Window;
+        drawn.insert(
+            WidgetId::new(4),
+            Rect::from_min_max(pos2(500.0, 500.0), pos2(600.0, 600.0)),
+        );
+        // Nearest to the pointer over the gap are Labels 3 and 5; the slot counts the Window.
+        let target = resolve_drop(&project, &drawn, None, pos2(120.0, 60.0)).unwrap();
+        assert!(matches!(target.slot, Some(1 | 2)), "{target:?}");
+        let target = resolve_drop(&project, &drawn, None, pos2(215.0, 60.0)).unwrap();
+        assert_eq!(target.slot, Some(3));
+    }
+
+    #[test]
+    fn a_flow_child_on_its_own_strips_stays_in_its_container_at_its_slot() {
+        // The Label 3 is the first child of the root Horizontal 2, whose rect hugs the Labels:
+        // the strip above it (y 34 to 40) and the one below it lie outside the Horizontal. A
+        // drop there leaves it where it is: container 2, slot 0, no line.
+        for at in [(50.0, 37.0), (50.0, 34.5), (50.0, 85.0), (17.0, 60.0)] {
+            let target = resolve(Some(3), at).unwrap_or_else(|| panic!("no target at {at:?}"));
+            assert_eq!(
+                (target.container.get(), target.slot),
+                (2, Some(0)),
+                "{at:?}"
+            );
+            assert_eq!(target.line, None, "{at:?}");
+            assert_eq!(target.rect, drop_project().1[&WidgetId::new(2)]);
+        }
+        // The slot is its own: the Labels 5 and 4 on their strips are slots 2 and 1.
+        assert_eq!(
+            container_and_slot(Some(5), (190.0, 37.0)),
+            Some((2, Some(2)))
+        );
+        assert_eq!(
+            container_and_slot(Some(4), (95.0, 37.0)),
+            Some((2, Some(1)))
+        );
+        // Past the strip the pointer is just somewhere: over the Group 1, which is no flow.
+        assert_eq!(container_and_slot(Some(3), (50.0, 33.0)), Some((1, None)));
+        // A widget that is not a child in a flow has no strips of this kind: the Group 9 (placed
+        // by x/y) follows the pointer, and the Label 10 in it is no flow child either.
+        assert_eq!(container_and_slot(Some(10), (60.0, 117.0)), Some((9, None)));
+    }
+
+    #[test]
+    fn a_child_of_a_horizontal_group_in_a_flow_is_not_swapped_by_its_own_strip() {
+        let (mut project, mut drawn) = drop_project();
+        // The Group 9 holds its children in a row: the Labels 10 and 16.
+        project.widgets[8].props.flow = true;
+        project.widgets[8].props.horizontal = true;
+        let mut label = widget(
+            16,
+            WidgetKind::Label,
+            "",
+            (100.0, 120.0),
+            (60.0, 20.0),
+            Some(9),
+        );
+        label.props.flow = false;
+        project.widgets.push(label);
+        drawn.insert(
+            WidgetId::new(16),
+            Rect::from_min_max(pos2(100.0, 120.0), pos2(160.0, 140.0)),
+        );
+        // On the strip above the Label 16 the pointer is above the row: without the rule it
+        // would be "before the Label 10".
+        let at = pos2(130.0, 117.0);
+        let target = resolve_drop(&project, &drawn, Some(WidgetId::new(16)), at).unwrap();
+        assert_eq!((target.container.get(), target.slot), (9, Some(1)));
+        let target = resolve_drop(&project, &drawn, Some(WidgetId::new(10)), pos2(60.0, 117.0));
+        assert_eq!(
+            target.map(|t| (t.container.get(), t.slot)),
+            Some((9, Some(0)))
+        );
+        // Away from its strips the pointer decides: above the row, before the Label 10.
+        let target = resolve_drop(
+            &project,
+            &drawn,
+            Some(WidgetId::new(16)),
+            pos2(130.0, 108.0),
+        );
+        assert_eq!(
+            target.map(|t| (t.container.get(), t.slot)),
+            Some((9, Some(0)))
+        );
+    }
+
+    #[test]
+    fn a_container_in_a_flow_released_in_its_grab_zone_stays_put() {
+        let (mut project, drawn) = drop_project();
+        project.widgets[8].props.flow = true;
+        let id = WidgetId::new(10);
+        let own = drawn[&id];
+        // Outside its rect and a strip around it, but inside the zone its strips cover.
+        let at = pos2(own.center().x, own.min.y - STRIP_WIDTH - 3.0);
+        let zone = own.expand(2.0 * STRIP_WIDTH);
+        let target = resolve_drop_in_zone(&project, &drawn, Some(id), at, Some(zone)).unwrap();
+        assert_eq!((target.container.get(), target.slot), (9, Some(0)));
+    }
+}

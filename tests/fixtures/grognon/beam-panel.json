@@ -1,0 +1,6135 @@
+{
+  "widgets": [
+    {
+      "id": 1,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 10.0
+      },
+      "size": {
+        "x": 190.0,
+        "y": 36.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Stop stage now",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Stop every axis now, and the Move to beam or the calibration wizard that runs. Works whether moves are enabled or not",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 2,
+      "kind": {
+        "t": "CollapsingHeader"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 56.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Click to beam",
+        "checked": true,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 3,
+      "kind": {
+        "t": "SelectableLabel"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 90.0
+      },
+      "size": {
+        "x": 96.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "View only",
+        "checked": true,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "A click on the image does nothing: zoom and pan only",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 4,
+      "kind": {
+        "t": "SelectableLabel"
+      },
+      "pos": {
+        "x": 112.0,
+        "y": 90.0
+      },
+      "size": {
+        "x": 96.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Calibrate",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Measure the camera calibration with the wizard (the stage jogs and you click the same feature after each jog), or type it",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 5,
+      "kind": {
+        "t": "SelectableLabel"
+      },
+      "pos": {
+        "x": 214.0,
+        "y": 90.0
+      },
+      "size": {
+        "x": 96.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Beam spot",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "At beam pose, a click on the image sets the beam spot's centre; the centre and the radius can also be typed",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 6,
+      "kind": {
+        "t": "SelectableLabel"
+      },
+      "pos": {
+        "x": 316.0,
+        "y": 90.0
+      },
+      "size": {
+        "x": 120.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Pick targets",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "At camera pose, a click on the image adds a target point, stored in stage coordinates",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 7,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 124.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "A click on the image does nothing: zoom and pan only",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 8,
+      "kind": {
+        "t": "CollapsingHeader"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 154.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Target points (0)",
+        "checked": true,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 9,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 188.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "No target point yet: pick some in the Pick targets mode",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 10,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 224.0
+      },
+      "size": {
+        "x": 64.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "CSV file",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 11,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 80.0,
+        "y": 222.0
+      },
+      "size": {
+        "x": 120.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "targets",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 12,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 206.0,
+        "y": 224.0
+      },
+      "size": {
+        "x": 36.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": ".csv",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 13,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 248.0,
+        "y": 222.0
+      },
+      "size": {
+        "x": 104.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Export CSV",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Write the target points to targets\\<name>.csv next to grognon's exe (asks before replacing that file)",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 14,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 350.0,
+        "y": 222.0
+      },
+      "size": {
+        "x": 104.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Import CSV",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Add the target points of targets\\<name>.csv next to grognon's exe to the list",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 15,
+      "kind": {
+        "t": "CollapsingHeader"
+      },
+      "pos": {
+        "x": 10.0,
+        "y": 262.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Stage settings",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 16,
+      "kind": {
+        "t": "Heading"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 10.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 30.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Shows only while Move to beam or the wizard runs",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 17,
+      "kind": {
+        "t": "Spinner"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 46.0
+      },
+      "size": {
+        "x": 24.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 18,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 692.0,
+        "y": 47.0
+      },
+      "size": {
+        "x": 408.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "<progress text of the running move or wizard step>",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 19,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 78.0
+      },
+      "size": {
+        "x": 640.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "<wizard prompt: bold, light green when awaiting a click, warn colour otherwise>",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 20,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 106.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "While the wizard runs, every mode button except Calibrate is disabled; tooltip: The calibration wizard is running: cancel it first",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 21,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 140.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 8.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 22,
+      "kind": {
+        "t": "Heading"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 154.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 30.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Shows only when the profile has no stage",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 23,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 190.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "This hardware profile has no stage session: Move to beam, the wizard and picking need the lab profile's stage",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 24,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 214.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Stop stage now is then disabled; its disabled tooltip is this text, or 'Connect to the stage first' when a stage exists but is not connected",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 25,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 248.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 8.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 26,
+      "kind": {
+        "t": "Heading"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 262.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 30.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Mode: Calibrate (replaces the View note)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 27,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 298.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "X/Y jog",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 28,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 724.0,
+        "y": 296.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "0.1",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 29,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 778.0,
+        "y": 298.0
+      },
+      "size": {
+        "x": 24.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "mm",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 30,
+      "kind": {
+        "t": "Checkbox"
+      },
+      "pos": {
+        "x": 808.0,
+        "y": 298.0
+      },
+      "size": {
+        "x": 70.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Z jog",
+        "checked": true,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 31,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 882.0,
+        "y": 296.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "0.1",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 32,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 936.0,
+        "y": 298.0
+      },
+      "size": {
+        "x": 86.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Z jog (mm)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 33,
+      "kind": {
+        "t": "Checkbox"
+      },
+      "pos": {
+        "x": 1026.0,
+        "y": 298.0
+      },
+      "size": {
+        "x": 76.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "R turn",
+        "checked": true,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 34,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 1106.0,
+        "y": 296.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "45",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 35,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 1160.0,
+        "y": 298.0
+      },
+      "size": {
+        "x": 90.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "R turn (°)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 36,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 332.0
+      },
+      "size": {
+        "x": 120.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Start wizard",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Check every jog and turn against the limits, then guide the calibration: click a sharp feature, and click it again after each jog of X, Y (and Z) and each turn of R. The stage goes back where it started at the end",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 37,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 780.0,
+        "y": 335.0
+      },
+      "size": {
+        "x": 130.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Positive R turns",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 38,
+      "kind": {
+        "t": "ComboBox"
+      },
+      "pos": {
+        "x": 916.0,
+        "y": 332.0
+      },
+      "size": {
+        "x": 170.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [
+          "+X toward +Z",
+          "+X toward −Z"
+        ],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 39,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 368.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 48.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Start wizard disabled tooltips (first that applies): This hardware profile has no stage session...; Connect to the stage first; Enable moves first; Move to beam or the calibration wizard is moving the stage: Stop it first; Start the camera first: the wizard needs the image to click on",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 40,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 422.0
+      },
+      "size": {
+        "x": 128.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Cancel wizard",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 41,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 790.0,
+        "y": 426.0
+      },
+      "size": {
+        "x": 480.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "(replaces Start wizard while the wizard runs; the jog fields are then disabled)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 42,
+      "kind": {
+        "t": "CollapsingHeader"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 460.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Type the calibration",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 43,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 492.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Contents of the header above, shown when it is open:",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 44,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 516.0
+      },
+      "size": {
+        "x": 120.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Reference pixel",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 45,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 786.0,
+        "y": 516.0
+      },
+      "size": {
+        "x": 14.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "x",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 46,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 802.0,
+        "y": 514.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 47,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 870.0,
+        "y": 516.0
+      },
+      "size": {
+        "x": 14.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "y",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 48,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 886.0,
+        "y": 514.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 49,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 548.0
+      },
+      "size": {
+        "x": 210.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "mm per pixel (X row, Y row)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 50,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 572.0
+      },
+      "size": {
+        "x": 70.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 51,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 598.0
+      },
+      "size": {
+        "x": 90.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "X per px x",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 52,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 760.0,
+        "y": 572.0
+      },
+      "size": {
+        "x": 70.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 53,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 760.0,
+        "y": 598.0
+      },
+      "size": {
+        "x": 90.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "X per px y",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 54,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 860.0,
+        "y": 572.0
+      },
+      "size": {
+        "x": 70.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 55,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 860.0,
+        "y": 598.0
+      },
+      "size": {
+        "x": 90.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Y per px x",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 56,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 960.0,
+        "y": 572.0
+      },
+      "size": {
+        "x": 70.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 57,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 960.0,
+        "y": 598.0
+      },
+      "size": {
+        "x": 90.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Y per px y",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 58,
+      "kind": {
+        "t": "Checkbox"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 622.0
+      },
+      "size": {
+        "x": 190.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "R axis at X, Z (mm)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 59,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 856.0,
+        "y": 622.0
+      },
+      "size": {
+        "x": 14.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "X",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 60,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 872.0,
+        "y": 620.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 61,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 940.0,
+        "y": 622.0
+      },
+      "size": {
+        "x": 14.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Z",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 62,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 956.0,
+        "y": 620.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 63,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 1024.0,
+        "y": 622.0
+      },
+      "size": {
+        "x": 86.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Beam angle",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 64,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 1114.0,
+        "y": 620.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 65,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 1170.0,
+        "y": 622.0
+      },
+      "size": {
+        "x": 16.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "°",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 66,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 656.0
+      },
+      "size": {
+        "x": 144.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Set calibration",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 67,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 698.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 8.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 68,
+      "kind": {
+        "t": "Heading"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 712.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 30.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Mode: Beam spot (replaces the View note)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 69,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 748.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Turn the holder to beam pose, then click the beam spot's centre or type it",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 70,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 774.0
+      },
+      "size": {
+        "x": 90.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Centre (px)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 71,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 756.0,
+        "y": 774.0
+      },
+      "size": {
+        "x": 14.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "x",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 72,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 772.0,
+        "y": 772.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 73,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 838.0,
+        "y": 774.0
+      },
+      "size": {
+        "x": 14.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "y",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 74,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 854.0,
+        "y": 772.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 75,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 922.0,
+        "y": 774.0
+      },
+      "size": {
+        "x": 90.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Radius (px)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 76,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 1016.0,
+        "y": 772.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 77,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 1074.0,
+        "y": 771.0
+      },
+      "size": {
+        "x": 128.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Set beam spot",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 78,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 818.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 8.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 79,
+      "kind": {
+        "t": "Heading"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 832.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 30.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Mode: Pick targets (replaces the View note)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 80,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 868.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "At camera pose, click the image: each click adds a target point at the stage's position",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 81,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 902.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 8.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 82,
+      "kind": {
+        "t": "Heading"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 916.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 30.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Shows only when set (under the mode note)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 83,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 952.0
+      },
+      "size": {
+        "x": 368.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "<message: red when an error, plain otherwise>",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 84,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 980.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "<note on hidden target points>",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 85,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1014.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 8.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 86,
+      "kind": {
+        "t": "Heading"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1028.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 30.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Target list: one row per target (scrolls past 160 px)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 87,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1066.0
+      },
+      "size": {
+        "x": 24.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "1.",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 88,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 690.0,
+        "y": 1064.0
+      },
+      "size": {
+        "x": 150.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "<target name>",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 89,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 850.0,
+        "y": 1064.0
+      },
+      "size": {
+        "x": 120.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Move to beam",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Turn R to beam pose, then move X, Y and Z one at a time so that this point lands on the beam spot. Every move is checked against the soft limits and the cap first; if one is refused, nothing moves",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 90,
+      "kind": {
+        "t": "Spinner"
+      },
+      "pos": {
+        "x": 960.0,
+        "y": 1066.0
+      },
+      "size": {
+        "x": 22.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 91,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 992.0,
+        "y": 1064.0
+      },
+      "size": {
+        "x": 72.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Delete",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 92,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 690.0,
+        "y": 1094.0
+      },
+      "size": {
+        "x": 590.0,
+        "y": 36.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Move to beam disabled tooltips: no stage / Connect to the stage first / Enable moves first / sequence-running text. Spinner only on the target being moved. Delete is disabled while a sequence runs.",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 93,
+      "kind": {
+        "t": "Monospace"
+      },
+      "pos": {
+        "x": 690.0,
+        "y": 1134.0
+      },
+      "size": {
+        "x": 300.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "X 0.0000  Y 0.0000",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 94,
+      "kind": {
+        "t": "Monospace"
+      },
+      "pos": {
+        "x": 690.0,
+        "y": 1154.0
+      },
+      "size": {
+        "x": 300.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Z 0.0000 mm  R 0.000°",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 95,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1218.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "After Export CSV when the file exists (CSV row stays below):",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 96,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1242.0
+      },
+      "size": {
+        "x": 360.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "targets\\<name>.csv already exists. Replace it?",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 97,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 1030.0,
+        "y": 1240.0
+      },
+      "size": {
+        "x": 120.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Replace file",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 98,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 1130.0,
+        "y": 1240.0
+      },
+      "size": {
+        "x": 96.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Keep file",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 99,
+      "kind": {
+        "t": "Separator"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1286.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 8.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 100,
+      "kind": {
+        "t": "Heading"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1300.0
+      },
+      "size": {
+        "x": 600.0,
+        "y": 30.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Stage settings (header open)",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 101,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1336.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 36.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Soft limits are grognon's own box, checked before every move (not the controller's limits). A cap above 1 mm or 10° needs soft limits on every axis it applies to. Saved in the workspace",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 102,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1380.0
+      },
+      "size": {
+        "x": 200.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Soft limits",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 103,
+      "kind": {
+        "t": "Checkbox"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1408.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "X",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 104,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 720.0,
+        "y": 1406.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 105,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 786.0,
+        "y": 1406.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 106,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 852.0,
+        "y": 1410.0
+      },
+      "size": {
+        "x": 70.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "min / max",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 107,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 930.0,
+        "y": 1408.0
+      },
+      "size": {
+        "x": 30.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "mm",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 108,
+      "kind": {
+        "t": "Checkbox"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1440.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Y",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 109,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 720.0,
+        "y": 1438.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 110,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 786.0,
+        "y": 1438.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 111,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 852.0,
+        "y": 1442.0
+      },
+      "size": {
+        "x": 70.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "min / max",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 112,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 930.0,
+        "y": 1440.0
+      },
+      "size": {
+        "x": 30.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "mm",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 113,
+      "kind": {
+        "t": "Checkbox"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1472.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Z",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 114,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 720.0,
+        "y": 1470.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 115,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 786.0,
+        "y": 1470.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 116,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 852.0,
+        "y": 1474.0
+      },
+      "size": {
+        "x": 70.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "min / max",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 117,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 930.0,
+        "y": 1472.0
+      },
+      "size": {
+        "x": 30.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "mm",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 118,
+      "kind": {
+        "t": "Checkbox"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1504.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "R",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 119,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 720.0,
+        "y": 1502.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 120,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 786.0,
+        "y": 1502.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 121,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 852.0,
+        "y": 1506.0
+      },
+      "size": {
+        "x": 70.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "min / max",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 122,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 930.0,
+        "y": 1504.0
+      },
+      "size": {
+        "x": 30.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "°",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 123,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1536.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "The min/max fields are disabled until the axis tick is set.",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 124,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1564.0
+      },
+      "size": {
+        "x": 200.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Speed",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 125,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1592.0
+      },
+      "size": {
+        "x": 24.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "X",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 126,
+      "kind": {
+        "t": "Checkbox"
+      },
+      "pos": {
+        "x": 690.0,
+        "y": 1592.0
+      },
+      "size": {
+        "x": 170.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "controller default",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 127,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 866.0,
+        "y": 1590.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 128,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 932.0,
+        "y": 1592.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "mm/s",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 129,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1624.0
+      },
+      "size": {
+        "x": 24.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Y",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 130,
+      "kind": {
+        "t": "Checkbox"
+      },
+      "pos": {
+        "x": 690.0,
+        "y": 1624.0
+      },
+      "size": {
+        "x": 170.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "controller default",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 131,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 866.0,
+        "y": 1622.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 132,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 932.0,
+        "y": 1624.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "mm/s",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 133,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1656.0
+      },
+      "size": {
+        "x": 24.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Z",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 134,
+      "kind": {
+        "t": "Checkbox"
+      },
+      "pos": {
+        "x": 690.0,
+        "y": 1656.0
+      },
+      "size": {
+        "x": 170.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "controller default",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 135,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 866.0,
+        "y": 1654.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 136,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 932.0,
+        "y": 1656.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "mm/s",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 137,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1688.0
+      },
+      "size": {
+        "x": 24.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "R",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 138,
+      "kind": {
+        "t": "Checkbox"
+      },
+      "pos": {
+        "x": 690.0,
+        "y": 1688.0
+      },
+      "size": {
+        "x": 170.0,
+        "y": 24.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "controller default",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 139,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 866.0,
+        "y": 1686.0
+      },
+      "size": {
+        "x": 60.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 140,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 932.0,
+        "y": 1688.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "°/s",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 141,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1720.0
+      },
+      "size": {
+        "x": 620.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "The speed field is disabled while 'controller default' is ticked.",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 142,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1748.0
+      },
+      "size": {
+        "x": 104.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Cap per move",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 143,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 770.0,
+        "y": 1746.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 144,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 826.0,
+        "y": 1748.0
+      },
+      "size": {
+        "x": 30.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "mm",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 145,
+      "kind": {
+        "t": "TextEdit"
+      },
+      "pos": {
+        "x": 860.0,
+        "y": 1746.0
+      },
+      "size": {
+        "x": 50.0,
+        "y": 26.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 146,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 916.0,
+        "y": 1748.0
+      },
+      "size": {
+        "x": 16.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "°",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 147,
+      "kind": {
+        "t": "Button"
+      },
+      "pos": {
+        "x": 940.0,
+        "y": 1745.0
+      },
+      "size": {
+        "x": 184.0,
+        "y": 28.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "Apply stage settings",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "Check the soft limits, the cap and the speeds, and give them to the stage for the next moves",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 148,
+      "kind": {
+        "t": "Small"
+      },
+      "pos": {
+        "x": 940.0,
+        "y": 1776.0
+      },
+      "size": {
+        "x": 200.0,
+        "y": 20.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "linear / rotary cap fields",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 149,
+      "kind": {
+        "t": "Label"
+      },
+      "pos": {
+        "x": 660.0,
+        "y": 1800.0
+      },
+      "size": {
+        "x": 512.0,
+        "y": 22.0
+      },
+      "z": 2,
+      "area": "Free",
+      "props": {
+        "text": "<stage message: red when an error, e.g. Stage settings applied>",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 150,
+      "kind": {
+        "t": "Group"
+      },
+      "pos": {
+        "x": 6.0,
+        "y": 4.0
+      },
+      "size": {
+        "x": 632.0,
+        "y": 48.0
+      },
+      "z": 0,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 151,
+      "kind": {
+        "t": "Group"
+      },
+      "pos": {
+        "x": 6.0,
+        "y": 50.0
+      },
+      "size": {
+        "x": 632.0,
+        "y": 98.0
+      },
+      "z": 0,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 152,
+      "kind": {
+        "t": "Group"
+      },
+      "pos": {
+        "x": 6.0,
+        "y": 148.0
+      },
+      "size": {
+        "x": 632.0,
+        "y": 106.0
+      },
+      "z": 0,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    },
+    {
+      "id": 153,
+      "kind": {
+        "t": "Group"
+      },
+      "pos": {
+        "x": 6.0,
+        "y": 256.0
+      },
+      "size": {
+        "x": 632.0,
+        "y": 36.0
+      },
+      "z": 0,
+      "area": "Free",
+      "props": {
+        "text": "",
+        "checked": false,
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "items": [],
+        "selected": 0,
+        "url": "https://example.com",
+        "year": 2024,
+        "month": 1,
+        "day": 1,
+        "icon": "",
+        "color": [
+          100,
+          149,
+          237,
+          255
+        ],
+        "tooltip": "",
+        "horizontal": false,
+        "enabled": true,
+        "columns": 2
+      }
+    }
+  ],
+  "canvas_size": {
+    "x": 1300.0,
+    "y": 1852.0
+  },
+  "panel_top_enabled": false,
+  "panel_bottom_enabled": false,
+  "panel_left_enabled": false,
+  "panel_right_enabled": false
+}
