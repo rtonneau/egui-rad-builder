@@ -112,6 +112,30 @@
         "ticket": "02-grid-and-snap",
         "commit": "a49ec41"
       }
+    },
+    {
+      "at": "2026-12-04T07:10:39.672Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-widget-flag-props.md",
+        "03-implement/03-widget-flag-props/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-widget-flag-props"
+      }
+    },
+    {
+      "at": "2026-12-04T07:14:07.323Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/03-widget-flag-props/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-widget-flag-props",
+        "commit": "b806475"
+      }
     }
   ],
   "current_phase": "ship",
