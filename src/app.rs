@@ -1012,6 +1012,7 @@ impl RadBuilderApp {
                 }
                 text_style_ui(ui, w);
                 number_format_ui(ui, w);
+                layout_flags_ui(ui, w);
                 ui.separator();
                 let pos_before = w.pos;
                 let mut new_parent = None;
@@ -1677,6 +1678,18 @@ fn text_style_ui(ui: &mut egui::Ui, w: &mut Widget) {
         ui.checkbox(&mut p.strong, "strong");
         ui.checkbox(&mut p.italics, "italics");
     });
+}
+
+/// The "Layout" block: the Fill, Lock and aspect flags. Data only until they take effect.
+fn layout_flags_ui(ui: &mut egui::Ui, w: &mut Widget) {
+    let p = &mut w.props;
+    ui.add_space(4.0);
+    ui.label("Layout");
+    ui.checkbox(&mut p.fill_width, "Fill width");
+    ui.checkbox(&mut p.fill_height, "Fill height");
+    ui.checkbox(&mut p.lock_position, "Lock position");
+    ui.checkbox(&mut p.lock_size, "Lock size");
+    ui.checkbox(&mut p.keep_aspect, "Keep aspect ratio");
 }
 
 /// The number format props of the Slider and the DragValue.
@@ -2655,6 +2668,25 @@ mod tests {
         app.undo();
         assert_eq!(app.project, before);
         assert!(!app.history.can_undo());
+
+        // The Layout block flags: one undo step per toggle.
+        let flags: [(&str, fn(&crate::widget::WidgetProps) -> bool); 5] = [
+            ("Fill width", |p| p.fill_width),
+            ("Fill height", |p| p.fill_height),
+            ("Lock position", |p| p.lock_position),
+            ("Lock size", |p| p.lock_size),
+            ("Keep aspect ratio", |p| p.keep_aspect),
+        ];
+        for (label, get) in flags {
+            let mut app = layout_app(WidgetKind::Group);
+            let before = app.project.clone();
+            app.selected = vec![WidgetId::new(1)];
+            app_press_drag(&mut app, &ctx, &mut time, label, vec2(0.0, 0.0));
+            assert!(get(&app.project.widgets[0].props), "{label}");
+            app.undo();
+            assert_eq!(app.project, before, "{label}");
+            assert!(!app.history.can_undo(), "{label}: one step for one toggle");
+        }
 
         // `columns` of a Grid, dragged over many frames: still one step.
         let columns = app.project.widgets[0].props.columns;

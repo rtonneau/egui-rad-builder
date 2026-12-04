@@ -949,6 +949,16 @@ pub struct WidgetProps {
     pub flow: bool,
     /// Shade every other row (grid).
     pub striped: bool,
+    /// Fill the width of the parent (data only for now; takes effect in a later ticket).
+    pub fill_width: bool,
+    /// Fill the height of the parent (data only for now).
+    pub fill_height: bool,
+    /// Lock the size against resizing (data only for now).
+    pub lock_size: bool,
+    /// Lock the position against moving (data only for now).
+    pub lock_position: bool,
+    /// Keep the aspect ratio while resizing (data only for now).
+    pub keep_aspect: bool,
 }
 
 impl WidgetProps {
@@ -1051,6 +1061,11 @@ impl Default for WidgetProps {
             text_size: None,
             flow: false,
             striped: false,
+            fill_width: false,
+            fill_height: false,
+            lock_size: false,
+            lock_position: false,
+            keep_aspect: false,
         }
     }
 }

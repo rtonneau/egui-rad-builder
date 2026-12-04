@@ -105,6 +105,7 @@ Props added in format 2, all optional. Each one applies only to the kinds named;
 | `disabled_tooltip` | any widget: tooltip shown while `enabled` is false |
 | `text_color`, `weak`, `strong`, `italics`, `text_size` | text widgets: Label, Heading, Small, Monospace, Button, Image + Text Button, Checkbox, Selectable Label, Link, Collapsing Header, and the title of a Group |
 | `flow` | containers, see above |
+| `fill_width`, `fill_height`, `lock_position`, `lock_size`, `keep_aspect` | any widget, default false. Stored only for now: Fill width/height, Lock position/size and Keep aspect ratio take effect in a later release and do not change the generated code. The inspector shows them in a "Layout" block |
 | `striped`, `columns` | `striped`: Grid. `columns`: Columns and Grid |
 
 Example, with defaults left out:

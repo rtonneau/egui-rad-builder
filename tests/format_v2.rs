@@ -408,10 +408,15 @@ fn saving_writes_every_field_and_the_version() {
         "text_size",
         "flow",
         "striped",
+        "fill_width",
+        "fill_height",
+        "lock_size",
+        "lock_position",
+        "keep_aspect",
     ] {
         assert!(keys.contains(&key), "{key}");
     }
-    assert_eq!(props.len(), 32);
+    assert_eq!(props.len(), 37);
 }
 
 #[test]
@@ -439,4 +444,30 @@ fn the_editor_loads_sparse_projects_and_saves_them_in_full() {
     let saved: Value = serde_json::from_str(&editor.to_json().unwrap()).unwrap();
     assert_eq!(saved["widgets"][1]["id"], 2);
     assert_eq!(saved["widgets"][1]["props"]["text"], "Label");
+}
+
+#[test]
+fn layout_flag_props_default_false_and_round_trip() {
+    let p = Project::from_json(&project_json(json!([
+        { "kind": kind("Button"), "id": 1 },
+        { "kind": kind("Label"), "id": 2, "props": {
+            "fill_width": true, "fill_height": true, "lock_size": true,
+            "lock_position": true, "keep_aspect": true } },
+    ])))
+    .unwrap();
+    let a = &p.widgets[0].props;
+    assert!(!a.fill_width && !a.fill_height && !a.lock_size && !a.lock_position && !a.keep_aspect);
+    let b = &p.widgets[1].props;
+    assert!(b.fill_width && b.fill_height && b.lock_size && b.lock_position && b.keep_aspect);
+    for text in [p.to_json().unwrap(), p.to_compact_json().unwrap()] {
+        assert_eq!(Project::from_json(&text).unwrap(), p);
+    }
+    // Compact output leaves out false flags and keeps true ones.
+    let compact: Value = serde_json::from_str(&p.to_compact_json().unwrap()).unwrap();
+    assert!(
+        compact["widgets"][0]
+            .get("props")
+            .is_none_or(|v| v.get("fill_width").is_none())
+    );
+    assert_eq!(compact["widgets"][1]["props"]["lock_size"], true);
 }

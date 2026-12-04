@@ -393,7 +393,12 @@ fn props_schema() -> Value {
             "italics": { "type": "boolean", "description": "Italic text. Used by the same kinds as text_color." },
             "text_size": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "Text size in points; null keeps the style's size. Used by the same kinds as text_color." },
             "flow": { "type": "boolean", "description": "Container placement of the children (group, collapsing header, window, scroll box; new ones default to true): true places them one after another, in the order of the widgets list, by the container's layout and ignores their x/y; false places each at its own x/y. A layout kind (horizontal, vertical, horizontal wrapped, right to left, grid) always places its children in a flow and ignores this." },
-            "striped": { "type": "boolean", "description": "Shade every other row (grid only)." }
+            "striped": { "type": "boolean", "description": "Shade every other row (grid only)." },
+            "fill_width": { "type": "boolean", "description": "Fill the width of the parent (any widget). Stored only for now; it has no effect on the canvas or the generated code yet." },
+            "fill_height": { "type": "boolean", "description": "Fill the height of the parent (any widget). Stored only for now; it has no effect on the canvas or the generated code yet." },
+            "lock_size": { "type": "boolean", "description": "Lock the size against resizing (any widget). Stored only for now; it has no effect yet." },
+            "lock_position": { "type": "boolean", "description": "Lock the position against moving (any widget). Stored only for now; it has no effect yet." },
+            "keep_aspect": { "type": "boolean", "description": "Keep the aspect ratio while resizing (any widget). Stored only for now; it has no effect yet." }
         }
     })
 }
@@ -2416,6 +2421,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(w["props"]["suffix"], " mm");
+        let w = set(
+            &mut ws,
+            json!({
+                "fill_width": true, "fill_height": true, "lock_size": true,
+                "lock_position": true, "keep_aspect": true
+            }),
+        )
+        .unwrap();
+        for flag in [
+            "fill_width",
+            "fill_height",
+            "lock_size",
+            "lock_position",
+            "keep_aspect",
+        ] {
+            assert_eq!(w["props"][flag], true, "{flag}");
+        }
         assert_eq!(w["props"]["decimals"], 3);
         assert_eq!(w["props"]["text_color"], json!([1, 2, 3, 4]));
         assert_eq!(w["parent"], Value::Null);
@@ -3162,6 +3184,11 @@ mod tests {
                 ],
             ),
             ("striped", vec!["grid"]),
+            ("fill_width", vec!["any widget"]),
+            ("fill_height", vec!["any widget"]),
+            ("lock_size", vec!["any widget"]),
+            ("lock_position", vec!["any widget"]),
+            ("keep_aspect", vec!["any widget"]),
             ("columns", vec!["columns widget", "grid"]),
         ] {
             let description = props[prop]["description"].as_str().unwrap_or_default();
