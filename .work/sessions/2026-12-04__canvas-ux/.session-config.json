@@ -184,6 +184,30 @@
         "ticket": "05-move-and-resize",
         "commit": "80df4dc"
       }
+    },
+    {
+      "at": "2026-12-04T08:06:49.086Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/06-box-selection.md",
+        "03-implement/06-box-selection/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "06-box-selection"
+      }
+    },
+    {
+      "at": "2026-12-04T08:13:44.196Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/06-box-selection/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "06-box-selection",
+        "commit": "72abd94"
+      }
     }
   ],
   "current_phase": "ship",
