@@ -160,6 +160,30 @@
         "ticket": "04-canvas-edge-and-size",
         "commit": "d712d52"
       }
+    },
+    {
+      "at": "2026-12-04T07:24:35.540Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/05-move-and-resize.md",
+        "03-implement/05-move-and-resize/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-move-and-resize"
+      }
+    },
+    {
+      "at": "2026-12-04T08:06:43.950Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/05-move-and-resize/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-move-and-resize",
+        "commit": "80df4dc"
+      }
     }
   ],
   "current_phase": "ship",
