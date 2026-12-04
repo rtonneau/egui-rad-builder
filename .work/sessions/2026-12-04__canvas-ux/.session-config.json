@@ -208,9 +208,33 @@
         "ticket": "06-box-selection",
         "commit": "72abd94"
       }
+    },
+    {
+      "at": "2026-12-04T08:13:45.174Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/07-fill.md",
+        "03-implement/07-fill/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-fill"
+      }
+    },
+    {
+      "at": "2026-12-04T09:03:51.512Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/07-fill/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-fill",
+        "commit": "5392bad"
+      }
     }
   ],
-  "current_phase": "ship",
+  "current_phase": "finish-pending",
   "git": {
     "branch": "feat/canvas-ux",
     "base_branch": "main",
