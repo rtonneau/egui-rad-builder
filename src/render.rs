@@ -610,4 +610,35 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("smaller scale"), "{err}");
     }
+
+    #[test]
+    fn a_filled_widget_is_cropped_to_the_rect_the_canvas_gives_it() {
+        use crate::widget::{DockArea, Widget, WidgetKind};
+        let kind = WidgetKind::Placeholder;
+        let mut props = kind.default_props();
+        props.fill_width = true;
+        let mut project = Project::default();
+        project.widgets.push(Widget {
+            id: WidgetId::new(1),
+            kind,
+            pos: egui::pos2(100.0, 50.0),
+            size: vec2(60.0, 40.0),
+            z: 1,
+            area: DockArea::Free,
+            props,
+            parent: None,
+        });
+        let rect = project.effective_rects(|area| project.canvas_room(area))[0];
+        assert_eq!(rect.width(), project.canvas_size.x - 100.0);
+        let r = render(
+            &project,
+            &RenderOptions {
+                widget: Some(WidgetId::new(1)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(r.width.abs_diff(rect.width() as usize) <= 2, "{}", r.width);
+        assert!(r.height.abs_diff(40) <= 2, "{}", r.height);
+    }
 }

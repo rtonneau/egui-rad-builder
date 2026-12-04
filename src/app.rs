@@ -1012,7 +1012,7 @@ impl RadBuilderApp {
                 }
                 text_style_ui(ui, w);
                 number_format_ui(ui, w);
-                layout_flags_ui(ui, w);
+                let fit = layout_flags_ui(ui, w);
                 ui.separator();
                 let pos_before = w.pos;
                 let mut new_parent = None;
@@ -1088,6 +1088,9 @@ impl RadBuilderApp {
                     }
                     if let Some(delta) = move_by {
                         self.move_among_siblings(id, delta);
+                    }
+                    if fit {
+                        self.fit_to_parent(&[id]);
                     }
                 }
             } else {
@@ -1381,6 +1384,18 @@ impl RadBuilderApp {
                 if !multi_selected {
                     ui.label("Select 2+ widgets to align");
                 }
+                ui.separator();
+                if ui
+                    .add_enabled(!self.selected.is_empty(), egui::Button::new("Fit to parent"))
+                    .on_hover_text(
+                        "Place each selected widget at the content origin of its parent and give \
+                         it the content size (the canvas for a root)",
+                    )
+                    .clicked()
+                {
+                    self.fit_selected_to_parent();
+                    ui.close_kind(egui::UiKind::Menu);
+                }
             });
             });
 
@@ -1528,6 +1543,35 @@ impl RadBuilderApp {
 
     fn align_center_v(&mut self) {
         self.align(Align::CenterVertical);
+    }
+
+    /// Fit to parent ([`ops::fit_to_parent`]) of the widgets `ids` as one undo step: each takes
+    /// the content of its parent, a root the Canvas or the room of its dock panel in the last
+    /// frame. Refused with a message for a child of a flow container.
+    fn fit_to_parent(&mut self, ids: &[WidgetId]) {
+        if ids.is_empty() {
+            return;
+        }
+        let areas = self.areas;
+        let canvas = self.project.canvas_size;
+        let room = move |area: DockArea| match area {
+            DockArea::Center | DockArea::Free => Some(canvas),
+            _ => areas.geometry(area).map(|g| g.room),
+        };
+        let before = self.current_snapshot();
+        match ops::fit_to_parent(&mut self.project, ids, room) {
+            Ok(_) => {
+                if self.project != before.project {
+                    self.history.push(before);
+                }
+            }
+            Err(message) => self.set_status(message),
+        }
+    }
+
+    fn fit_selected_to_parent(&mut self) {
+        let selected = self.selected.clone();
+        self.fit_to_parent(&selected);
     }
 
     fn distribute(&mut self, axis: Axis) {
@@ -1688,16 +1732,27 @@ fn text_style_ui(ui: &mut egui::Ui, w: &mut Widget) {
     });
 }
 
-/// The "Layout" block: the Fill, Lock and aspect flags. Data only until they take effect.
-fn layout_flags_ui(ui: &mut egui::Ui, w: &mut Widget) {
+/// The "Layout" block: the Fill, Lock and aspect flags, and the Fit to parent button. Returns
+/// whether Fit to parent was clicked: the caller fits the widget once the inspector lets go of it.
+fn layout_flags_ui(ui: &mut egui::Ui, w: &mut Widget) -> bool {
     let p = &mut w.props;
     ui.add_space(4.0);
     ui.label("Layout");
-    ui.checkbox(&mut p.fill_width, "Fill width");
-    ui.checkbox(&mut p.fill_height, "Fill height");
+    ui.checkbox(&mut p.fill_width, "Fill width").on_hover_text(
+        "Stretch from x to the right edge of the parent's content (the canvas for a root); \
+         in a flow, take the width left. The generated code follows the window.",
+    );
+    ui.checkbox(&mut p.fill_height, "Fill height")
+        .on_hover_text(
+            "Stretch from y to the bottom of the parent's content (the canvas for a root); \
+         in a flow, take the height left. The generated code follows the window.",
+        );
     ui.checkbox(&mut p.lock_position, "Lock position");
     ui.checkbox(&mut p.lock_size, "Lock size");
     ui.checkbox(&mut p.keep_aspect, "Keep aspect ratio");
+    ui.button("Fit to parent")
+        .on_hover_text("Place at the content origin of the parent and take its content size, once")
+        .clicked()
 }
 
 /// The number format props of the Slider and the DragValue.
@@ -2443,6 +2498,52 @@ mod tests {
         assert!(app.history.can_undo());
         app.undo();
         assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn fit_to_parent_of_the_inspector_is_one_undo_step_and_refused_in_a_flow() {
+        let mut app = nested_app();
+        let before = app.project.clone();
+        app.selected = vec![WidgetId::new(3)];
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        click_text(&mut app, &ctx, &mut time, "Fit to parent");
+        // The header takes the content of the Group (inside its frame margin of 7), and the
+        // Button in it moves along.
+        let group = before.widget(WidgetId::new(1)).unwrap();
+        assert_eq!(pos_of(&app, 3), group.pos + vec2(7.0, 7.0));
+        assert_eq!(
+            app.project.widget(WidgetId::new(3)).unwrap().size,
+            group.size - vec2(14.0, 14.0)
+        );
+        assert_eq!(
+            pos_of(&app, 4),
+            pos2(150.0, 230.0) + (pos_of(&app, 3) - pos2(120.0, 180.0))
+        );
+        app.undo();
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+
+        // A root takes the Canvas: the Align menu runs the same command on the selection.
+        app.selected = vec![WidgetId::new(5)];
+        app.fit_selected_to_parent();
+        assert_eq!(pos_of(&app, 5), pos2(0.0, 0.0));
+        assert_eq!(
+            app.project.widget(WidgetId::new(5)).unwrap().size,
+            app.project.canvas_size
+        );
+        app.undo();
+        assert_eq!(app.project, before);
+
+        // A child of a flow container is refused, with a message, and nothing changes.
+        app.project.widgets[0].props.flow = true;
+        let flowing = app.project.clone();
+        app.selected = vec![WidgetId::new(2)];
+        app.fit_selected_to_parent();
+        assert_eq!(app.project, flowing);
+        let message = &app.status_message.as_ref().expect("a message").0;
+        assert!(message.contains("cannot fit to parent"), "{message}");
         assert!(!app.history.can_undo());
     }
 

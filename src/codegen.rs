@@ -75,6 +75,20 @@
 //! `ui.separator()`: egui draws it across the layout, so it is vertical in a row; its aspect ratio
 //! decides only when it is placed absolutely.
 //!
+//! Fill (`fill_width`, `fill_height`) is read at run time, so a filled widget follows the window
+//! where the designer stretches it to the Canvas. A parent with a filled child placed by x/y
+//! reads `let available = ui.available_size();` once, at the top of its content (after `origin`;
+//! for the Canvas, before the painter that marks its extent takes room), and the placed size of
+//! the child on a filled axis is the room left from its offset, `(available.x - x).max(0.0)`. A
+//! container that is itself a child in a flow gets no rect, and egui would give its content the
+//! room left in the flow; there `available` is the stored content size of the container on an
+//! axis it does not fill, where the designer ends the child too (`content_available_line`). A
+//! parent without a filled child reads nothing, so the code of a project without Fill is what it
+//! was. In the body the filled axis is `ui.available_width()` or `ui.available_height()`: the room
+//! of the scope for a placed widget, the room left in the layout for a child in a flow. The
+//! designer sizes the same widget with [`crate::widget::Widget::filled_size`], from the content
+//! rect of its parent or `ui.available_size()` in a flow.
+//!
 //! The fields of the generated `GeneratedState` and their initial values come from one per-kind
 //! table, `state_field`.
 
@@ -201,6 +215,9 @@ struct Children {
     extent: Vec2,
     /// Whether the children are in the flow of the container (no `origin`, no rects).
     flow: bool,
+    /// The statements that start the content of the container when the children are placed by
+    /// x/y: `let origin = ..` and, when a child fills, `let available = ..`. Empty for a flow.
+    origin: String,
 }
 
 /// Where the rows of a Grid end: see [`grid_rows`].
@@ -247,19 +264,127 @@ fn coord(value: f32) -> String {
 }
 
 /// Whether the size of `w` is the default size of its kind (to within rounding): a child in a flow
-/// emits a size only when it is not.
+/// emits a size only when it is not. A filled axis is never the default: it is sized by the room
+/// left (see [`width_expr`]).
 pub(crate) fn has_default_size(w: &Widget) -> bool {
-    (w.size - w.kind.default_size()).abs().max_elem() < 0.05
+    !w.fills() && (w.size - w.kind.default_size()).abs().max_elem() < 0.05
 }
 
-/// Whether the width of `w` is the default width of its kind.
+/// Whether the width of `w` is the default width of its kind, and not filled.
 pub(crate) fn has_default_width(w: &Widget) -> bool {
-    (w.size.x - w.kind.default_size().x).abs() < 0.05
+    !w.props.fill_width && (w.size.x - w.kind.default_size().x).abs() < 0.05
 }
 
-/// Whether the height of `w` is the default height of its kind.
+/// Whether the height of `w` is the default height of its kind, and not filled.
 pub(crate) fn has_default_height(w: &Widget) -> bool {
-    (w.size.y - w.kind.default_size().y).abs() < 0.05
+    !w.props.fill_height && (w.size.y - w.kind.default_size().y).abs() < 0.05
+}
+
+/// The width of `w` in its body: the number, or with `fill_width` the width the `ui` it is drawn
+/// in has left, `ui.available_width()`. At the top of the scope of a widget placed by x/y that is
+/// the width of its (filled) rect; in a flow it is the width left in the layout.
+fn width_expr(w: &Widget) -> String {
+    if w.props.fill_width {
+        "ui.available_width()".to_owned()
+    } else {
+        format!("{:.1}", w.size.x)
+    }
+}
+
+/// The height of `w` in its body, as [`width_expr`] the width.
+fn height_expr(w: &Widget) -> String {
+    if w.props.fill_height {
+        "ui.available_height()".to_owned()
+    } else {
+        format!("{:.1}", w.size.y)
+    }
+}
+
+/// `egui::vec2(width, height)` of `w`, filled axes included ([`width_expr`], [`height_expr`]).
+fn size_expr(w: &Widget) -> String {
+    format!("egui::vec2({},{})", width_expr(w), height_expr(w))
+}
+
+/// The length of a filled axis of a widget placed by x/y that starts `at` from the content origin
+/// of its parent: what is left of `room` (the content size of the parent, `available.x` or
+/// `available.y`, read at the top of the parent's content) from there on, never negative.
+fn room_left(room: &str, at: f32) -> String {
+    let at = coord(at);
+    if at == "0.0" {
+        room.to_owned()
+    } else if let Some(back) = at.strip_prefix('-') {
+        format!("{room} + {back}")
+    } else {
+        format!("({room} - {at}).max(0.0)")
+    }
+}
+
+/// The size of the rect of `w` placed by x/y in a parent whose content origin lies at `offset` in
+/// canvas coordinates: the numbers, or on a filled axis what is left of the parent's content
+/// from the widget on ([`room_left`] of `available`).
+fn placed_size(w: &Widget, offset: Vec2) -> String {
+    let axis = |filled: bool, room: &str, at: f32, own: f32| {
+        if filled {
+            room_left(room, at)
+        } else {
+            format!("{own:.1}")
+        }
+    };
+    format!(
+        "egui::vec2({},{})",
+        axis(
+            w.props.fill_width,
+            "available.x",
+            w.pos.x - offset.x,
+            w.size.x
+        ),
+        axis(
+            w.props.fill_height,
+            "available.y",
+            w.pos.y - offset.y,
+            w.size.y
+        ),
+    )
+}
+
+/// The statement that reads the content size of a parent whose children are placed by x/y, when
+/// one of them fills (`available`, which [`room_left`] reads); nothing otherwise, so a project
+/// without Fill generates what it always did. It goes at the top of the parent's content, before
+/// anything is added there.
+fn available_line(children: &[&Widget]) -> &'static str {
+    if children.iter().any(|c| c.fills()) {
+        "let available = ui.available_size();
+"
+    } else {
+        ""
+    }
+}
+
+/// [`available_line`] for the content of the container `w`, which places its children by x/y.
+/// Placed by x/y itself, `w` gets a rect, and the room of its content is what egui has left
+/// there. In a flow (`in_flow`) egui would give the content the room left in the flow instead,
+/// and a frame or a scroll area would grow to it; the designer ends a filled child at the content
+/// edge of `w` as drawn, its stored size on an axis `w` does not fill. So in a flow the room is
+/// that stored content size on such an axis, and what egui has left only on an axis `w` fills.
+fn content_available_line(w: &Widget, children: &[&Widget], in_flow: bool) -> String {
+    let line = available_line(children);
+    if line.is_empty() || !in_flow || (w.props.fill_width && w.props.fill_height) {
+        return line.to_owned();
+    }
+    let content = w.content_rect().size().max(Vec2::ZERO);
+    let axis = |filled: bool, len: f32, room: &str| {
+        if filled {
+            room.to_owned()
+        } else {
+            format!("{len:.1}")
+        }
+    };
+    format!(
+        "let available = egui::vec2({},{});
+",
+        axis(w.props.fill_width, content.x, "ui.available_width()"),
+        axis(w.props.fill_height, content.y, "ui.available_height()"),
+    )
 }
 
 /// What a widget draws, independent of where it is placed and how it is decorated.
@@ -532,7 +657,7 @@ fn closure_block(open: &str, body: &str, close: &str) -> String {
 /// Wraps the statements of a widget value body with its decorations: `enabled` and `tooltip`.
 fn decorate_widget(w: &Widget, body: &WidgetBody) -> String {
     let widget = &body.widget;
-    let size = format!("egui::vec2({:.1},{:.1})", w.size.x, w.size.y);
+    let size = size_expr(w);
     let mut call = match (w.props.enabled, body.sized) {
         (true, true) => format!("ui.add_sized({size}, {widget})"),
         (true, false) => match &body.shorthand {
@@ -757,6 +882,10 @@ impl Generator<'_> {
             "        let canvas = egui::Rect::from_min_size(ui.min_rect().min, egui::vec2({:.1}, {:.1}));\n",
             self.project.canvas_size.x, self.project.canvas_size.y
         ));
+        // The room of the filled roots is the panel, read before the canvas takes its place.
+        let mut roots = self.project.roots(DockArea::Center);
+        roots.extend(self.project.roots(DockArea::Free));
+        out.push_str(&indent(available_line(&roots), 2));
         out.push_str("        let _ = ui.allocate_painter(canvas.size(), egui::Sense::hover());\n");
         out.push_str(&indent(
             &self.area_widgets(&[DockArea::Center, DockArea::Free], "canvas.min"),
@@ -775,7 +904,10 @@ impl Generator<'_> {
         if widgets.is_empty() {
             widgets
         } else {
-            format!("let origin = ui.min_rect().min;\n{widgets}")
+            format!(
+                "let origin = ui.min_rect().min;\n{}{widgets}",
+                available_line(&self.project.roots(area))
+            )
         }
     }
 
@@ -799,8 +931,9 @@ impl Generator<'_> {
     }
 
     /// The code of the children of the container `w`, placed from its content origin `origin`;
-    /// `None` when it has none.
-    fn children_of(&self, w: &Widget) -> Option<Children> {
+    /// `None` when it has none. `in_flow` is whether `w` itself is a child in a flow (see
+    /// [`content_available_line`]).
+    fn children_of(&self, w: &Widget, in_flow: bool) -> Option<Children> {
         if !w.kind.is_container() {
             return None;
         }
@@ -813,6 +946,7 @@ impl Generator<'_> {
                 code: self.flow_children(w, &children),
                 extent: Vec2::ZERO,
                 flow: true,
+                origin: String::new(),
             });
         }
         children.sort_by_key(|c| c.z);
@@ -821,9 +955,15 @@ impl Generator<'_> {
             origin: "origin",
             offset: content_origin,
         };
+        // A filled axis of a child reaches as far as the content does, so it needs no room of
+        // its own (`filled_size` of no room is zero there).
         let extent = children.iter().fold(Vec2::ZERO, |extent, c| {
-            extent.max(c.pos.to_vec2() - content_origin + c.size)
+            extent.max(c.pos.to_vec2() - content_origin + c.filled_size(Vec2::ZERO))
         });
+        let origin = format!(
+            "let origin = ui.min_rect().min;\n{}",
+            content_available_line(w, &children, in_flow)
+        );
         let code = children
             .iter()
             .map(|c| self.emit_widget(c, &placement))
@@ -833,6 +973,7 @@ impl Generator<'_> {
             code,
             extent,
             flow: false,
+            origin,
         })
     }
 
@@ -858,8 +999,8 @@ impl Generator<'_> {
 
     /// The code of one widget: a block that does not end with a newline.
     fn emit_widget(&self, w: &Widget, placement: &Placement) -> String {
-        let children = self.children_of(w);
         let in_flow = matches!(placement, Placement::Flow);
+        let children = self.children_of(w, in_flow);
         let code = match self.body(w, children.as_ref(), in_flow) {
             Body::Widget(body) => self.place(w, placement, &decorate_widget(w, &body)),
             Body::Block(statements) => self.place(w, placement, &decorate_block(w, &statements)),
@@ -884,11 +1025,10 @@ impl Generator<'_> {
             return statements.to_owned();
         };
         let open = format!(
-            "ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({},{}), egui::vec2({:.1},{:.1}))), |ui| {{",
+            "ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size({origin} + egui::vec2({},{}), {})), |ui| {{",
             coord(w.pos.x - offset.x),
             coord(w.pos.y - offset.y),
-            w.size.x,
-            w.size.y
+            placed_size(w, *offset),
         );
         closure_inline_or_block(&open, statements, "});")
     }
@@ -903,22 +1043,19 @@ impl Generator<'_> {
         };
         // A window in a flow has no place to float to: egui picks one. Its size is emitted only
         // when it is not the default.
-        let (position, size) = match placement {
-            Placement::Absolute { origin, offset } => (
-                format!(
-                    ".default_pos({origin} + egui::vec2({},{}))",
-                    coord(w.pos.x - offset.x),
-                    coord(w.pos.y - offset.y)
-                ),
-                true,
+        let size = match placement {
+            Placement::Absolute { offset, .. } => Some(placed_size(w, *offset)),
+            Placement::Flow => (!has_default_size(w)).then(|| size_expr(w)),
+        };
+        let position = match placement {
+            Placement::Absolute { origin, offset } => format!(
+                ".default_pos({origin} + egui::vec2({},{}))",
+                coord(w.pos.x - offset.x),
+                coord(w.pos.y - offset.y)
             ),
-            Placement::Flow => (String::new(), !has_default_size(w)),
+            Placement::Flow => String::new(),
         };
-        let size = if size {
-            format!(".default_size(egui::vec2({:.1},{:.1}))", w.size.x, w.size.y)
-        } else {
-            String::new()
-        };
+        let size = size.map_or_else(String::new, |size| format!(".default_size({size})"));
         let open = format!(
             "egui::Window::new(\"{}\"){position}{size}.open(&mut state.window_{}_open).show(ctx, |ui| {{",
             lit(&w.props.text),
@@ -948,6 +1085,8 @@ impl Generator<'_> {
         let id = w.id;
         let text = lit(&p.text);
         let (width, height) = (w.size.x, w.size.y);
+        // The width and height in the code: the numbers, or on a filled axis the room left.
+        let (fw, fh) = (width_expr(w), height_expr(w));
         // How a widget with a size setting is sized: by its rect when placed absolutely, and in a
         // flow only when its size is not the default of its kind.
         let sized = |body: WidgetBody| {
@@ -959,20 +1098,20 @@ impl Generator<'_> {
         };
         // A flow child whose width differs from the default gets `.desired_width(..)`.
         let desired_width = if flow && !has_default_width(w) {
-            format!(".desired_width({width:.1})")
+            format!(".desired_width({fw})")
         } else {
             String::new()
         };
         // A scroll area in a flow (Tree, Code) takes all the height that is left unless it has a
         // maximum height, which it gets when its size is not the default.
         let flow_max_height = if flow && !has_default_size(w) {
-            format!(".max_height({height:.1})")
+            format!(".max_height({fh})")
         } else {
             String::new()
         };
         // A flow child that is a button gets its size as the minimum size.
         let min_size = if flow && !has_default_size(w) {
-            format!(".min_size(egui::vec2({width:.1},{height:.1}))")
+            format!(".min_size({})", size_expr(w))
         } else {
             String::new()
         };
@@ -1081,12 +1220,12 @@ impl Generator<'_> {
                 let bar = format!(
                     "egui::ProgressBar::new(state.progress_{id}){}{}.show_percentage()",
                     if flow && !has_default_width(w) {
-                        format!(".desired_width({width:.1})")
+                        format!(".desired_width({fw})")
                     } else {
                         String::new()
                     },
                     if flow && !has_default_height(w) {
-                        format!(".desired_height({height:.1})")
+                        format!(".desired_height({fh})")
                     } else {
                         String::new()
                     },
@@ -1116,8 +1255,9 @@ impl Generator<'_> {
                 ))
                 .on_click(format!("state.sel_{id} = !state.sel_{id};")),
             ),
-            // An absolutely placed separator is a vertical line when its rect is taller than wide;
-            // otherwise the layout decides, which is a horizontal line in the placed rect.
+            // An absolutely placed separator is a vertical line when its rect is taller than wide
+            // (its stored size: Fill does not turn it); otherwise the layout decides, which is a
+            // horizontal line in the placed rect.
             WidgetKind::Separator if height > width && !flow => Body::Widget(WidgetBody::new(
                 "egui::Separator::default().vertical()".to_owned(),
             )),
@@ -1138,7 +1278,7 @@ impl Generator<'_> {
                 if flow && has_default_size(w) {
                     String::new()
                 } else {
-                    format!(".fit_to_exact_size(egui::vec2({width:.1},{height:.1}))")
+                    format!(".fit_to_exact_size({})", size_expr(w))
                 }
             ))),
             WidgetKind::DragValue => {
@@ -1200,7 +1340,7 @@ egui::ComboBox::from_id_salt({id}){combo_width}
                 combo_width = if flow && has_default_width(w) {
                     String::new()
                 } else {
-                    format!("\n    .width({width:.1})")
+                    format!("\n    .width({fw})")
                 },
             )),
             WidgetKind::CollapsingHeader => {
@@ -1220,7 +1360,7 @@ egui::ComboBox::from_id_salt({id}){combo_width}
                     )),
                     Some(children) => Body::Block(closure_block(
                         &open,
-                        &format!("let origin = ui.min_rect().min;\n{}", children.code),
+                        &format!("{}{}", children.origin, children.code),
                         &format!("}}){header};"),
                     )),
                 }
@@ -1237,7 +1377,7 @@ egui::ComboBox::from_id_salt({id}){combo_width}
                 code_width = if flow && has_default_width(w) {
                     String::new()
                 } else {
-                    format!(".desired_width({width:.1})")
+                    format!(".desired_width({fw})")
                 },
             )),
             WidgetKind::Tree => {
@@ -1249,7 +1389,7 @@ egui::ComboBox::from_id_salt({id}){combo_width}
                 let nodes = nodes_to_literal(&parse_nodes(&items));
                 let (bind, overlay) = scroll_area_tooltip(&tip);
                 let max_width = if flow && !has_default_width(w) {
-                    format!(".max_width({width:.1})")
+                    format!(".max_width({fw})")
                 } else {
                     String::new()
                 };
@@ -1261,11 +1401,12 @@ egui::ComboBox::from_id_salt({id}){combo_width}
             WidgetKind::Placeholder => {
                 let c = p.color;
                 Body::Block(format!(
-                    "egui::Frame::NONE.fill(egui::Color32::from_rgba_unmultiplied({},{},{},{})).corner_radius(4.0).show(ui, |ui| {{ ui.set_min_size(egui::vec2({width:.1},{height:.1})); ui.centered_and_justified(|ui| ui.label(\"{text}\")); }}){frame};",
+                    "egui::Frame::NONE.fill(egui::Color32::from_rgba_unmultiplied({},{},{},{})).corner_radius(4.0).show(ui, |ui| {{ ui.set_min_size({size}); ui.centered_and_justified(|ui| ui.label(\"{text}\")); }}){frame};",
                     c[0],
                     c[1],
                     c[2],
                     c[3],
+                    size = size_expr(w),
                     frame = response_tooltip("response", &tip),
                 ))
             }
@@ -1281,28 +1422,46 @@ egui::ComboBox::from_id_salt({id}){combo_width}
                     "vertical"
                 };
                 let frame = response_tooltip("response", &tip);
+                // The size of the content of the frame: on a filled axis all the frame has, which
+                // is the room of the group less its margins.
+                let inner = |filled: bool, axis: &str, value: f32| {
+                    if filled {
+                        format!("ui.available_{axis}()")
+                    } else {
+                        coord(value.max(0.0))
+                    }
+                };
+                let inset = w.content_inset();
+                let content_size = format!(
+                    "egui::vec2({},{})",
+                    inner(p.fill_width, "width", width - 2.0 * inset.x),
+                    inner(p.fill_height, "height", height - 2.0 * inset.y),
+                );
                 match children {
                     None => Body::Block(format!(
-                        "egui::Frame::group(ui.style()).show(ui, |ui| {{ ui.set_min_size(egui::vec2({:.1},{:.1})); ui.{layout}(|ui| {{ {title}{}/* group contents */ }}); }}){frame};",
-                        width - 12.0,
-                        height - 12.0,
+                        "egui::Frame::group(ui.style()).show(ui, |ui| {{ ui.set_min_size(egui::vec2({},{})); ui.{layout}(|ui| {{ {title}{}/* group contents */ }}); }}){frame};",
+                        if p.fill_width {
+                            "ui.available_width()".to_owned()
+                        } else {
+                            format!("{:.1}", width - 12.0)
+                        },
+                        if p.fill_height {
+                            "ui.available_height()".to_owned()
+                        } else {
+                            format!("{:.1}", height - 12.0)
+                        },
                         if title.is_empty() { "" } else { " " },
                     )),
                     Some(children) if children.flow => {
                         // The frame takes the layout of the container the group is in, so the
                         // content gets a layout of its own, as in the placeholder above. The
                         // title and the separator are part of it: a row when `horizontal`.
-                        let inset = w.content_inset();
                         // Placed by rect, the group is as large as its rect; in a flow it is as
                         // large as its content unless the size is not the default.
                         let min_size = if flow && has_default_size(w) {
                             String::new()
                         } else {
-                            format!(
-                                "ui.set_min_size(egui::vec2({},{}));\n",
-                                coord((width - 2.0 * inset.x).max(0.0)),
-                                coord((height - 2.0 * inset.y).max(0.0)),
-                            )
+                            format!("ui.set_min_size({content_size});\n")
                         };
                         let title = if title.is_empty() {
                             String::new()
@@ -1335,13 +1494,11 @@ egui::ComboBox::from_id_salt({id}){combo_width}
                             ),
                         };
                         // The frame is as large as the widget: its content plus the margin on
-                        // both sides, which is what puts the content origin at the inset.
-                        let inset = w.content_inset();
+                        // both sides, which is what puts the content origin at the inset. The
+                        // room of the children is read before the title takes its place.
                         let content = format!(
-                            "ui.set_min_size(egui::vec2({},{}));\nlet origin = ui.min_rect().min;\n{title}{}",
-                            coord((width - 2.0 * inset.x).max(0.0)),
-                            coord((height - 2.0 * inset.y).max(0.0)),
-                            children.code,
+                            "ui.set_min_size({content_size});\n{}{title}{}",
+                            children.origin, children.code,
                         );
                         Body::Block(closure_block(
                             "egui::Frame::group(ui.style()).show(ui, |ui| {",
@@ -1358,10 +1515,17 @@ egui::ComboBox::from_id_salt({id}){combo_width}
                 let max_size = if flow && has_default_size(w) {
                     String::new()
                 } else {
+                    let slack = |filled: bool, axis: &str, value: f32| {
+                        if filled {
+                            format!("ui.available_{axis}() - 4.0")
+                        } else {
+                            format!("{:.1}", value - 4.0)
+                        }
+                    };
                     format!(
-                        ".max_width({:.1}).max_height({:.1})",
-                        width - 4.0,
-                        height - 4.0
+                        ".max_width({}).max_height({})",
+                        slack(p.fill_width, "width", width),
+                        slack(p.fill_height, "height", height),
                     )
                 };
                 let open = format!(
@@ -1379,7 +1543,8 @@ egui::ComboBox::from_id_salt({id}){combo_width}
                     Some(children) => Body::Block(closure_block(
                         &open,
                         &format!(
-                            "let origin = ui.min_rect().min;\nui.set_min_size(egui::vec2({},{}));\n{}",
+                            "{}ui.set_min_size(egui::vec2({},{}));\n{}",
+                            children.origin,
                             coord(children.extent.x),
                             coord(children.extent.y),
                             children.code
@@ -1412,9 +1577,7 @@ egui::ComboBox::from_id_salt({id}){combo_width}
                 contents: match children {
                     None => "/* window contents */".to_owned(),
                     Some(children) if children.flow => children.code.clone(),
-                    Some(children) => {
-                        format!("let origin = ui.min_rect().min;\n{}", children.code)
-                    }
+                    Some(children) => format!("{}{}", children.origin, children.code),
                 },
             },
             // One egui call around the children; the tooltip props are not applied (see the
@@ -3477,5 +3640,127 @@ mod tests {
                 "{field}\n{code}"
             );
         }
+    }
+
+    /// Filled widgets of every placement: roots of the canvas (a Placeholder filling the width, a
+    /// Group filling both ways with a filled Button in it, a ScrollBox and a Window filling the
+    /// width), a TextEdit filling a Vertical, a Button filling what a Horizontal has left after a
+    /// Label, and a root of the left panel filling its height.
+    pub(crate) fn fill_fixture() -> Project {
+        use WidgetKind::*;
+        let fill = |mut w: Widget, width: bool, height: bool| {
+            w.props.fill_width = width;
+            w.props.fill_height = height;
+            w
+        };
+        let mut docked = fill(widget_at(10, Label, (5.0, 10.0), None), false, true);
+        docked.area = DockArea::Left;
+        let flow_child = |id, kind, parent| {
+            let mut w = flow_at(id, kind, Some(parent));
+            w.pos = egui::pos2(0.0, 0.0);
+            w
+        };
+        let mut project = project_of(vec![
+            fill(widget_at(1, Placeholder, (20.0, 10.0), None), true, false),
+            fill(widget_at(2, Group, (20.0, 80.0), None), true, true),
+            fill(widget_at(3, Button, (40.0, 110.0), Some(2)), true, false),
+            fill(widget_at(4, ScrollBox, (0.0, 300.0), None), true, false),
+            fill(widget_at(5, Window, (300.0, 40.0), None), true, false),
+            widget_at(6, Vertical, (20.0, 420.0), None),
+            fill(flow_child(7, TextEdit, 6), true, false),
+            widget_at(8, Horizontal, (20.0, 500.0), None),
+            flow_child(9, Label, 8),
+            fill(flow_child(11, Button, 8), true, false),
+            docked,
+        ]);
+        project.panel_left_enabled = true;
+        project
+    }
+
+    #[test]
+    fn fill_project_matches_snapshot() {
+        let code = single_file(&fill_fixture());
+        assert_snapshot("fill_single_file.txt", &code);
+    }
+
+    #[test]
+    fn a_filled_axis_is_sized_by_the_room_left() {
+        let code = single_file(&fill_fixture());
+        // Placed by x/y: from the widget to the far edge of the content of its parent, read once
+        // at the top of the parent's content, before anything takes room there.
+        assert_eq!(
+            rect_of(&code, 1),
+            "origin + egui::vec2(20.0,10.0), egui::vec2((available.x - 20.0).max(0.0),100.0)"
+                .replace("origin", "canvas.min")
+        );
+        assert!(
+            code.contains(
+                "let canvas = egui::Rect::from_min_size(ui.min_rect().min, egui::vec2(700.0, 600.0));\n        let available = ui.available_size();\n        let _ = ui.allocate_painter("
+            ),
+            "{code}"
+        );
+        // The Group fills both ways; its frame takes all the room it has, and its Button fills
+        // the width of its content from where it is (7 is the margin of the frame).
+        assert!(
+            rect_of(&code, 2).ends_with(
+                "egui::vec2((available.x - 20.0).max(0.0),(available.y - 80.0).max(0.0)"
+            ),
+            "{}",
+            rect_of(&code, 2)
+        );
+        assert!(
+            code.contains("ui.set_min_size(egui::vec2(ui.available_width(),ui.available_height()));\nlet origin = ui.min_rect().min;\nlet available = ui.available_size();".replace('\n', "\n                    ").as_str()),
+            "{code}"
+        );
+        assert!(rect_of(&code, 3).ends_with("egui::vec2((available.x - 13.0).max(0.0),32.0)"));
+        assert!(
+            line_with(&code, "egui::Button::new(\"Button\")")
+                .contains("ui.add_sized(egui::vec2(ui.available_width(),32.0)"),
+            "{code}"
+        );
+        // A root at x = 0 takes the whole width; a scroll box keeps its 4 points of slack.
+        assert!(rect_of(&code, 4).ends_with("egui::vec2(available.x,150.0)"));
+        assert!(code.contains(".max_width(ui.available_width() - 4.0).max_height(146.0)"));
+        // A window starts at the size it would fill.
+        assert!(
+            line_with(&code, "egui::Window::new(")
+                .contains(".default_size(egui::vec2((available.x - 300.0).max(0.0),180.0))"),
+            "{code}"
+        );
+        // In a flow: the room left in the layout when the widget comes.
+        assert!(
+            line_with(&code, "state.text_7").contains(".desired_width(ui.available_width())"),
+            "{code}"
+        );
+        assert!(
+            line_with(&code, "egui::Button::new(\"Button\").min_size")
+                .contains(".min_size(egui::vec2(ui.available_width(),32.0))"),
+            "{code}"
+        );
+        // A root of a dock panel fills the panel.
+        assert!(
+            code.contains(
+                "let origin = ui.min_rect().min;\n            let available = ui.available_size();"
+            ),
+            "{code}"
+        );
+        assert!(rect_of(&code, 10).ends_with("egui::vec2(140.0,(available.y - 10.0).max(0.0)"));
+    }
+
+    #[test]
+    fn without_fill_no_room_is_read() {
+        for project in [fixture_project(), nested_fixture()] {
+            let code = single_file(&project);
+            assert!(!code.contains("available"), "{code}");
+        }
+        // A parent reads its room only when one of its own children fills.
+        let mut project = nested_fixture();
+        project.widgets[6].props.fill_width = true; // the Label in the ScrollBox
+        let code = single_file(&project);
+        assert_eq!(
+            code.matches("let available = ui.available_size();").count(),
+            1
+        );
+        assert!(rect_of(&code, 7).ends_with("egui::vec2((available.x - 10.0).max(0.0),24.0)"));
     }
 }

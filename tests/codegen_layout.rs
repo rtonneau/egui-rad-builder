@@ -277,6 +277,60 @@ fn flow_project() -> Project {
     }
 }
 
+/// Filled right-to-left rows holding one label each. A label in a right-to-left row ends at the
+/// right edge of the row, and the texts are as wide, so how far right of "IH" (a row 100 wide at
+/// x = 50) a label lies is how much further right its row ends than x = 150:
+/// - "HI": a root at x = 50 filling the width, to the right edge of the window;
+/// - "VR": filling the width in a Vertical 300 wide at x = 50 (the row ends at 350);
+/// - "GR": filling the width at x = 60 in a Group (x by x) at x = 50, 300 wide, to the inner
+///   edge of its frame (343);
+/// - "FG": the same in a Group (x by x) 300 wide that is the child of a Vertical 600 wide at
+///   x = 50: to the inner edge of the Group (343), not of the Vertical.
+///
+/// `src/canvas.rs` runs the same "HI", "IH" and "FG" rows in the designer, on the Canvas.
+fn fill_project() -> Project {
+    use WidgetKind::*;
+    let mut canvas = Area::new(DockArea::Free);
+    let row = |canvas: &mut Area, pos, parent, fill: bool, text: &str| {
+        let id = canvas.add(RightToLeft, "row", pos, (100.0, 30.0), parent);
+        canvas.get(id).props.fill_width = fill;
+        canvas.add(Label, text, (0.0, 0.0), (40.0, 24.0), Some(id));
+    };
+    row(&mut canvas, (50.0, 100.0), None, true, "HI");
+    row(&mut canvas, (50.0, 200.0), None, false, "IH");
+    let column = canvas.add(Vertical, "column", (50.0, 300.0), (300.0, 100.0), None);
+    row(&mut canvas, (0.0, 0.0), Some(column), true, "VR");
+    let group = canvas.add(Group, "Grp", (50.0, 450.0), (300.0, 120.0), None);
+    row(&mut canvas, (60.0, 500.0), Some(group), true, "GR");
+    let column = canvas.add(Vertical, "column", (50.0, 650.0), (600.0, 200.0), None);
+    let group = canvas.add(Group, "Grp", (0.0, 0.0), (300.0, 120.0), Some(column));
+    row(&mut canvas, (10.0, 50.0), Some(group), true, "FG");
+    Project {
+        widgets: canvas.widgets,
+        ..Project::default()
+    }
+}
+
+/// Checks where `generated_ui` of [`fill_project`] painted its labels, on a window 1000 wide.
+fn check_fill(at: &dyn Fn(&str) -> (f32, f32)) {
+    let origin = at("ORG");
+    let fixed = at("IH").0;
+    // The central panel has the same margin on both sides: its content ends at 1000 - origin.x.
+    for (text, ends_at) in [
+        ("HI", 1000.0 - 2.0 * origin.0),
+        ("VR", 350.0),
+        ("GR", 343.0),
+        ("FG", 343.0),
+    ] {
+        let gap = at(text).0 - fixed;
+        assert!(
+            (gap - (ends_at - 150.0)).abs() <= 1.0,
+            "the row of {text:?} ends {gap} points right of the fixed one, not {}",
+            ends_at - 150.0
+        );
+    }
+}
+
 /// Checks where `generated_ui` of [`flow_project`] painted its labels: the order and the direction
 /// of each layout, and the cells of the grid. `at` gives where a text was painted.
 fn check_flow(at: &dyn Fn(&str) -> (f32, f32)) {
@@ -516,6 +570,9 @@ fn generated_code_lays_out_where_the_designer_drew_it() {
     let flow = flow_project();
     assert_eq!(flow.parent_problems(), vec![]);
     modules.push(("flow".to_owned(), ui_only(&flow)));
+    let fill = fill_project();
+    assert_eq!(fill.parent_problems(), vec![]);
+    modules.push(("fill".to_owned(), ui_only(&fill)));
     modules.push(("control_horizontal".to_owned(), CONTROL.to_owned()));
     let painted = run(&modules);
 
@@ -553,6 +610,13 @@ fn generated_code_lays_out_where_the_designer_drew_it() {
         *painted
             .get(&("flow".to_owned(), text.to_owned()))
             .unwrap_or_else(|| panic!("flow: no text {text:?} was painted"))
+    });
+
+    // Fill: a filled row ends at the edge of the room its parent has at run time.
+    check_fill(&|text: &str| {
+        *painted
+            .get(&("fill".to_owned(), text.to_owned()))
+            .unwrap_or_else(|| panic!("fill: no text {text:?} was painted"))
     });
 
     // The control shows what a scope inside a horizontal layout does, so that this test can

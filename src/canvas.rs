@@ -27,6 +27,13 @@
 //! are not greyed, its children are, one by one, so that they stay selectable (a disabled `Ui`
 //! registers no selection strips).
 //!
+//! A widget with `fill_width` (`fill_height`) is drawn with that axis stretched
+//! ([`Widget::filled_size`], the one rule of Fill): placed by x/y, from its x (y) to the far edge
+//! of its parent's content (`Widget::content_rect`, of the parent as drawn, so a filled child of
+//! a filled container follows it), the Canvas or the room of the dock panel for a root; in a flow,
+//! over the room left in the layout. The generated code reads the same room at run time, so it
+//! stretches with the window. The resize handles that would change a filled axis are hidden.
+//!
 //! In edit mode every widget has a selection outline, and the four edge strips around its rect
 //! select it. A selected widget placed absolutely, without `lock_size`, also has 8 resize handles
 //! (corners and edge middles; the new rect is `resize_rect`: Shift resizes about the centre,
@@ -218,6 +225,13 @@ impl ResizeHandle {
         sx >= 0.0 && sy >= 0.0
     }
 
+    /// Whether a drag of the handle changes a filled axis (`fill_width` is `x`, `fill_height`
+    /// `y`): such a handle is hidden, the parent sizes that axis.
+    pub fn changes_filled_axis(self, x: bool, y: bool) -> bool {
+        let (sx, sy) = self.sides();
+        (sx != 0.0 && x) || (sy != 0.0 && y)
+    }
+
     /// Where the handle of a widget whose strips lie around `rect` lies: on their middle line.
     pub fn center(self, rect: Rect) -> Pos2 {
         self.center_at(rect, STRIP_WIDTH / 2.0)
@@ -384,11 +398,13 @@ pub(crate) struct GroupMove {
     pub grabbed: WidgetId,
     /// Its drag: where it was and the pointer's offset since the press.
     pub gesture: DragGesture,
-    /// Its size and the room of its dock area: it stays inside.
+    /// Its size and the room of its dock area: it stays inside. A filled axis counts at
+    /// [`MIN_WIDGET_SIZE`]: it ends at the far edge wherever the widget lies.
     pub grabbed_size: Vec2,
     pub grabbed_bounds: Vec2,
     /// The widgets that move, none nested in another (the nested ones move with them): each with
-    /// its position when the drag began, its size and the room of its dock area.
+    /// its position when the drag began, its size (a filled axis at [`MIN_WIDGET_SIZE`]) and the
+    /// room of its dock area.
     pub members: Vec<(WidgetId, Pos2, Vec2, Vec2)>,
 }
 
@@ -476,6 +492,11 @@ pub struct AreaGeometry {
     /// The content origin: where `x = 0, y = 0` of the widgets of the area lies. It is the origin
     /// the generated code places them from.
     pub origin: Pos2,
+    /// The content size of the area from `origin`: the room of its filled roots (Fill) and the
+    /// content of Fit to parent for a root. The Canvas size for the central area, the room left
+    /// in the panel (`ui.available_size()` at its top, as the generated code reads it) for a dock
+    /// panel.
+    pub room: Vec2,
 }
 
 /// Where the dock areas of the last frame lie; an area that is not enabled has none.
@@ -625,6 +646,7 @@ pub fn show(
         areas.center = Some(AreaGeometry {
             rect,
             origin: rect.min,
+            room: rect.size(),
         });
         if canvas.options.canvas_edge {
             dim_outside(ui, rect);
@@ -645,7 +667,7 @@ pub fn show(
             );
         }
         for area in [DockArea::Center, DockArea::Free] {
-            canvas.draw_roots(ui, area, rect.min);
+            canvas.draw_roots(ui, area, rect.min, rect.size());
         }
         canvas.resize_handles(ui);
         if canvas.options.canvas_edge {
@@ -1005,6 +1027,8 @@ impl<'a> Canvas<'a> {
     fn panel(&mut self, ui: &mut Ui, area: DockArea) -> AreaGeometry {
         let rect = ui.clip_rect();
         let origin = ui.min_rect().min;
+        // The room of the filled roots, read where the generated code reads it.
+        let room = ui.available_size();
         self.box_sense(ui, surface(area));
         // The widgets lie from the content origin, so the room they have ends at the panel's edge.
         self.bounds = (rect.max - origin).max(Vec2::ZERO);
@@ -1016,14 +1040,15 @@ impl<'a> Canvas<'a> {
                 self.options.grid_size,
             );
         }
-        self.draw_roots(ui, area, origin);
+        self.draw_roots(ui, area, origin, room);
         self.resize_handles(ui);
-        AreaGeometry { rect, origin }
+        AreaGeometry { rect, origin, room }
     }
 
     /// Draws the widgets of `area` that are not nested, in z order (equal z in list order: the
-    /// later is painted over the earlier), placed from `origin`.
-    fn draw_roots(&mut self, ui: &mut Ui, area: DockArea, origin: Pos2) {
+    /// later is painted over the earlier), placed from `origin`; `room` is the content size of
+    /// the area, where a filled root ends.
+    fn draw_roots(&mut self, ui: &mut Ui, area: DockArea, origin: Pos2, room: Vec2) {
         let mut roots = self
             .roots
             .iter()
@@ -1032,14 +1057,15 @@ impl<'a> Canvas<'a> {
             .unwrap_or_default();
         roots.sort_by_key(|&i| self.project.widgets[i].z);
         for index in roots {
-            self.draw_absolute(ui, index, origin, Vec2::ZERO);
+            self.draw_absolute(ui, index, origin, Vec2::ZERO, room.to_pos2());
         }
     }
 
     /// Draws the children of the container `container`, the widget at `index`. In a flow they are
     /// added to the layout of `ui` in list order, a Grid ending its rows where the generated code
     /// does. Otherwise they are placed at their canvas positions from `origin`, the content origin
-    /// of the container, in z order.
+    /// of the container, in z order, a filled child reaching the far edge of the content of
+    /// `container` as drawn (its size is the drawn one, Fill included).
     fn draw_children(&mut self, ui: &mut Ui, index: usize, container: &Widget, origin: Pos2) {
         let outer_disabled = self.inherited_disabled;
         self.inherited_disabled |= !container.props.enabled;
@@ -1061,9 +1087,10 @@ impl<'a> Canvas<'a> {
             }
         } else {
             let offset = container.pos.to_vec2() + container.content_inset();
+            let far = container.content_rect().max;
             kids.sort_by_key(|&child| self.project.widgets[child].z);
             for child in kids {
-                self.draw_absolute(ui, child, origin, offset);
+                self.draw_absolute(ui, child, origin, offset, far);
             }
         }
         self.inherited_disabled = outer_disabled;
@@ -1075,9 +1102,12 @@ impl<'a> Canvas<'a> {
     }
 
     /// Draws the widget at `index` at its own x/y: its rect lies at `pos - offset` from `origin`,
-    /// the content origin of its container (zero offset in a dock area).
-    fn draw_absolute(&mut self, ui: &mut Ui, index: usize, origin: Pos2, offset: Vec2) {
+    /// the content origin of its container (zero offset in a dock area). `far` is the far edge of
+    /// the content of its parent in canvas coordinates, where a filled axis ends
+    /// ([`Widget::filled_size`]).
+    fn draw_absolute(&mut self, ui: &mut Ui, index: usize, origin: Pos2, offset: Vec2, far: Pos2) {
         let mut w = self.project.widgets[index].clone();
+        w.size = w.filled_size(far - w.pos);
         let rect = Rect::from_min_size(origin + (w.pos.to_vec2() - offset), w.size);
         let backdrop = backdrop(ui, &w);
         // A container with children is not disabled as a whole (see `inherited_disabled`).
@@ -1097,9 +1127,12 @@ impl<'a> Canvas<'a> {
         self.chrome(ui, index, rect, true, backdrop);
     }
 
-    /// Draws the widget at `index` as the next cell of the layout of `ui`.
+    /// Draws the widget at `index` as the next cell of the layout of `ui`. A filled axis takes
+    /// the room left in the layout ([`Widget::filled_size`]), which the generated code reads at
+    /// the same point (`ui.available_width()`).
     fn draw_flow_child(&mut self, ui: &mut Ui, index: usize) {
         let mut w = self.project.widgets[index].clone();
+        w.size = w.filled_size(ui.available_size());
         let backdrop = backdrop(ui, &w);
         let disabled =
             self.is_disabled(&w) && !(w.kind.is_container() && !self.kids[index].is_empty());
@@ -1141,7 +1174,7 @@ impl<'a> Canvas<'a> {
             WidgetKind::ScrollBox => self.scroll_box(ui, index, w, in_flow),
             WidgetKind::Window => self.window_frame(ui, index, w, placed),
             kind if kind.is_layout() => self.layout(ui, index, w),
-            _ => leaf(ui, w, in_flow),
+            _ => leaf(ui, w, in_flow, self.project.widgets[index].size),
         }
     }
 
@@ -1154,7 +1187,19 @@ impl<'a> Canvas<'a> {
         );
         let frame = Frame::group(ui.style()).show(ui, |ui| {
             if !has_children {
-                ui.set_min_size(w.size - vec2(12.0, 12.0));
+                // A filled axis takes all the frame has, as in the generated code.
+                ui.set_min_size(vec2(
+                    if w.props.fill_width {
+                        ui.available_width()
+                    } else {
+                        w.size.x - 12.0
+                    },
+                    if w.props.fill_height {
+                        ui.available_height()
+                    } else {
+                        w.size.y - 12.0
+                    },
+                ));
                 let contents = |ui: &mut Ui| {
                     group_title(ui, w);
                     ui.label("(group contents)");
@@ -1256,12 +1301,13 @@ impl<'a> Canvas<'a> {
     }
 
     /// The bottom-right corner of the union of the absolute children of `container`, from its
-    /// content origin and never negative: the size its content needs to reach every child.
+    /// content origin and never negative: the size its content needs to reach every child. A
+    /// filled axis of a child needs no room of its own: it reaches as far as the content does.
     fn children_extent(&self, index: usize, container: &Widget) -> Vec2 {
         let content_origin = container.pos.to_vec2() + container.content_inset();
         self.kids[index].iter().fold(Vec2::ZERO, |extent, &child| {
             let c = &self.project.widgets[child];
-            extent.max(c.pos.to_vec2() - content_origin + c.size)
+            extent.max(c.pos.to_vec2() - content_origin + c.filled_size(Vec2::ZERO))
         })
     }
 
@@ -1596,7 +1642,10 @@ impl<'a> Canvas<'a> {
         {
             let w = &self.project.widgets[index];
             let id = w.id;
-            let keep_aspect = w.props.keep_aspect;
+            // A filled axis is sized by its parent: no handle changes it, and the ratio cannot be
+            // kept against it.
+            let (fill_x, fill_y) = (w.props.fill_width, w.props.fill_height);
+            let keep_aspect = w.props.keep_aspect && !fill_x && !fill_y;
             let pinned = w.props.lock_position;
             let modifiers = ResizeModifiers {
                 symmetric: shift && !pinned,
@@ -1607,7 +1656,8 @@ impl<'a> Canvas<'a> {
             let resize_id = Id::new(("rb_resize_gesture", id));
             let painter = ui.painter().with_clip_rect(clip);
             for handle in ResizeHandle::ALL {
-                if pinned && !handle.keeps_origin() {
+                if (pinned && !handle.keeps_origin()) || handle.changes_filled_axis(fill_x, fill_y)
+                {
                     continue;
                 }
                 let center = if outside {
@@ -1697,12 +1747,19 @@ impl<'a> Canvas<'a> {
         let members = ops::outermost(project, &ids)
             .into_iter()
             .filter_map(|m| project.widget(m))
-            .map(|w| (w.id, w.pos, w.size, bounds_of(w.area)))
+            .map(|w| {
+                (
+                    w.id,
+                    w.pos,
+                    w.filled_size(MIN_WIDGET_SIZE),
+                    bounds_of(w.area),
+                )
+            })
             .collect();
         GroupMove {
             grabbed: grabbed.id,
             gesture: DragGesture::new(grabbed.pos),
-            grabbed_size: grabbed.size,
+            grabbed_size: grabbed.filled_size(MIN_WIDGET_SIZE),
             grabbed_bounds: self.bounds,
             members,
         }
@@ -2092,8 +2149,10 @@ fn add_sized_if(ui: &mut Ui, sized: bool, w: &Widget, widget: impl egui::Widget)
 ///
 /// Placed by rect (`flow` false) the widget is sized to its rect where egui has a size setting for
 /// it. A cell of a flow is sized the way the generated code does it: only when the size is not the
-/// default of the kind (see the module docs of [`crate::codegen`]).
-fn leaf(ui: &mut Ui, w: &mut Widget, flow: bool) -> Rect {
+/// default of the kind (see the module docs of [`crate::codegen`]). The size of `w` is the drawn
+/// one, Fill included; `stored_size` is the size in the project, which decides what the generated
+/// code decides with it (the direction of a Separator: Fill does not turn it).
+fn leaf(ui: &mut Ui, w: &mut Widget, flow: bool, stored_size: Vec2) -> Rect {
     // Sized by the widget's rect when placed by rect, in a flow only when the size is not the
     // default.
     let sized = !flow || !has_default_size(w);
@@ -2244,9 +2303,9 @@ fn leaf(ui: &mut Ui, w: &mut Widget, flow: bool) -> Rect {
             shown.response.rect
         }
         WidgetKind::Separator => {
-            // Taller than wide: a vertical line, as in the generated code. In a flow egui draws it
-            // across the layout.
-            if w.size.y > w.size.x && !flow {
+            // Taller than wide: a vertical line, as in the generated code, which decides on the
+            // stored size (Fill does not turn it). In a flow egui draws it across the layout.
+            if stored_size.y > stored_size.x && !flow {
                 ui.add(egui::Separator::default().vertical()).rect
             } else {
                 ui.separator().rect
@@ -4660,5 +4719,282 @@ mod tests {
         let at = origin + vec2(600.0, 50.0);
         run.drag(&mut project, &mut selected, at, at);
         assert_eq!(ids(&selected), vec![2], "a click clears nothing");
+    }
+
+    /// Filled widgets (Placeholders) as roots and in every container kind that places its
+    /// children by x/y, a filled Group holding a filled child among them. Ids: 1 a root filling
+    /// the width, 2 one filling the height, 3 a Group with 4, 5 a filled Group with 6, 7 a
+    /// CollapsingHeader with 8, 9 a ScrollBox with 10, 11 a Window with 12, 13 a root filling both.
+    fn fill_project() -> Project {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        let filled = |b: &mut Builder, pos, parent, width: bool, height: bool| {
+            let id = b.add(Placeholder, "F", pos, (50.0, 20.0), parent);
+            b.get(id).props.fill_width = width;
+            b.get(id).props.fill_height = height;
+            id
+        };
+        filled(&mut b, (50.0, 40.0), None, true, false);
+        filled(&mut b, (20.0, 900.0), None, false, true);
+        let group = b.add(Group, "Grp", (100.0, 100.0), (300.0, 200.0), None);
+        filled(&mut b, (120.0, 130.0), Some(group), true, false);
+        let wide = b.add(Group, "Wide", (100.0, 400.0), (300.0, 200.0), None);
+        b.get(wide).props.fill_width = true;
+        filled(&mut b, (120.0, 430.0), Some(wide), true, true);
+        let header = b.add(
+            CollapsingHeader,
+            "Hdr",
+            (450.0, 100.0),
+            (250.0, 150.0),
+            None,
+        );
+        b.get(header).props.checked = true;
+        filled(&mut b, (480.0, 140.0), Some(header), true, false);
+        let scroll = b.add(ScrollBox, "Scr", (450.0, 300.0), (250.0, 100.0), None);
+        filled(&mut b, (460.0, 310.0), Some(scroll), true, false);
+        let window = b.add(Window, "Win", (450.0, 650.0), (280.0, 200.0), None);
+        filled(&mut b, (470.0, 710.0), Some(window), true, false);
+        filled(&mut b, (800.0, 1000.0), None, true, true);
+        b.project()
+    }
+
+    #[test]
+    fn a_filled_widget_reaches_the_far_edge_of_the_content_of_its_parent() {
+        let mut project = fill_project();
+        assert_eq!(project.parent_problems(), vec![]);
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        let origin = frame.origin();
+        let canvas = project.canvas_size;
+        // From its own x/y to the right edge or the bottom of the Canvas.
+        assert_eq!(
+            frame.rect(1),
+            Rect::from_min_size(origin + vec2(50.0, 40.0), vec2(canvas.x - 50.0, 20.0))
+        );
+        assert_eq!(
+            frame.rect(2),
+            Rect::from_min_size(origin + vec2(20.0, 900.0), vec2(50.0, canvas.y - 900.0))
+        );
+        assert_eq!(frame.rect(13).max, origin + canvas);
+        // To the inner edge of the frame of a Group: 7 points of margin and stroke.
+        assert_eq!(frame.rect(4).max.x, origin.x + 100.0 + 300.0 - 7.0);
+        // A filled Group stretches, and its filled child follows it, both ways.
+        assert_eq!(frame.rect(5).max.x, origin.x + canvas.x);
+        assert_eq!(
+            frame.rect(6).max,
+            origin + vec2(canvas.x - 7.0, 400.0 + 200.0 - 7.0)
+        );
+        // The body of a header reaches its edge; a scroll box keeps its 4 points of slack.
+        assert_eq!(frame.rect(8).max.x, origin.x + 450.0 + 250.0);
+        assert_eq!(frame.rect(10).max.x, origin.x + 450.0 + 250.0 - 4.0);
+        assert_eq!(frame.rect(12).max.x, origin.x + 450.0 + 280.0 - 7.0);
+        // The canvas draws every widget where the project says (the layout warnings and Fit to
+        // parent read the same rects).
+        let rects = project.effective_rects(|area| project.canvas_room(area));
+        for (w, rect) in project.widgets.iter().zip(rects) {
+            assert_eq!(
+                frame.rect(w.id.get()),
+                rect.translate(origin.to_vec2()),
+                "{}",
+                w.id
+            );
+        }
+        // The stored sizes are kept: Fill only changes how the widget is drawn.
+        assert_eq!(project.widgets[0].size, vec2(50.0, 20.0));
+    }
+
+    #[test]
+    fn a_filled_root_of_a_dock_panel_reaches_the_edge_of_the_panel() {
+        let mut b = Builder::new(DockArea::Left);
+        let id = b.add(
+            WidgetKind::Placeholder,
+            "F",
+            (10.0, 30.0),
+            (50.0, 20.0),
+            None,
+        );
+        b.get(id).props.fill_width = true;
+        b.get(id).props.fill_height = true;
+        let mut project = b.project();
+        project.panel_left_enabled = true;
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        let left = frame.output.areas.left.expect("the left panel");
+        assert!(left.room.x > 50.0 && left.room.y > 500.0, "{left:?}");
+        assert_eq!(
+            frame.rect(id),
+            Rect::from_min_max(left.origin + vec2(10.0, 30.0), left.origin + left.room)
+        );
+        assert!(left.rect.contains_rect(frame.rect(id)), "{left:?}");
+    }
+
+    #[test]
+    fn a_filled_widget_in_a_flow_takes_the_room_left() {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        let column = b.add(Vertical, "column", (50.0, 50.0), (300.0, 200.0), None);
+        let wide = b.add(Button, "wide", (0.0, 0.0), (80.0, 30.0), Some(column));
+        b.get(wide).props.fill_width = true;
+        let row = b.add(Horizontal, "row", (50.0, 300.0), (400.0, 40.0), None);
+        let first = b.add(Label, "first", (0.0, 0.0), (100.0, 24.0), Some(row));
+        let rest = b.add(Button, "rest", (0.0, 0.0), (80.0, 30.0), Some(row));
+        b.get(rest).props.fill_width = true;
+        let mut project = b.project();
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        let origin = frame.origin();
+        // The whole width of the column, at the height of the widget.
+        let wide = frame.rect(wide);
+        assert_eq!(wide.min.x, origin.x + 50.0);
+        assert_eq!(wide.width(), 300.0);
+        assert_eq!(wide.height(), 30.0);
+        // What the row has left after the label, to its right edge.
+        let (first, rest) = (frame.rect(first), frame.rect(rest));
+        assert!(rest.min.x > first.max.x, "{first:?} {rest:?}");
+        assert!((rest.max.x - (origin.x + 450.0)).abs() < 0.5, "{rest:?}");
+    }
+
+    #[test]
+    fn the_resize_handles_of_a_filled_axis_are_hidden() {
+        let button = |fill_width: bool, fill_height: bool| {
+            let mut w = widget(
+                1,
+                WidgetKind::Button,
+                "Go",
+                (96.0, 96.0),
+                (120.0, 40.0),
+                None,
+            );
+            w.props.fill_width = fill_width;
+            w.props.fill_height = fill_height;
+            w.props.keep_aspect = true;
+            Project {
+                widgets: vec![w],
+                ..Project::default()
+            }
+        };
+        let mut selected = vec![WidgetId::new(1)];
+        let mut run = Run::new();
+        // The handles drawn around the widget, and how many handles were drawn.
+        let handles = |run: &mut Run, project: &mut Project, selected: &mut Vec<WidgetId>| {
+            let frame = run.settle(project, selected);
+            let drawn = frame.rects_of(RESIZE_HANDLE, true);
+            let found: Vec<ResizeHandle> = ResizeHandle::ALL
+                .into_iter()
+                .filter(|h| drawn.iter().any(|r| r.contains(h.center(frame.rect(1)))))
+                .collect();
+            (found, drawn.len())
+        };
+        let mut project = button(false, false);
+        assert_eq!(handles(&mut run, &mut project, &mut selected).1, 8);
+        let mut project = button(true, false);
+        assert_eq!(
+            handles(&mut run, &mut project, &mut selected),
+            (vec![ResizeHandle::Top, ResizeHandle::Bottom], 2)
+        );
+        let mut project = button(false, true);
+        assert_eq!(
+            handles(&mut run, &mut project, &mut selected),
+            (vec![ResizeHandle::Right, ResizeHandle::Left], 2)
+        );
+        let mut project = button(true, true);
+        assert_eq!(handles(&mut run, &mut project, &mut selected).1, 0);
+        // The bottom handle of a widget filling the width changes the height alone, even with
+        // keep_aspect: the ratio cannot be kept against the parent.
+        let mut project = button(true, false);
+        let frame = run.settle(&mut project, &mut selected);
+        let at = ResizeHandle::Bottom.center(frame.rect(1));
+        run.drag(&mut project, &mut selected, at, at + vec2(0.0, 24.0));
+        assert_eq!(project.widgets[0].pos, pos2(96.0, 96.0));
+        assert_eq!(project.widgets[0].size, vec2(120.0, 64.0));
+    }
+
+    /// Two right-to-left rows holding one label each: "HI" in a row that fills the width from
+    /// x = 50, "IH" in a row 100 wide at the same x. A label in a right-to-left row ends at the
+    /// right edge of the row, and both texts are as wide, so the distance between them is how
+    /// much wider the filled row is: the room of the area less 150. The `fill` probe of
+    /// `tests/codegen_layout.rs` runs the generated code of the same rows on a window wider than
+    /// the Canvas.
+    fn filled_rows() -> Project {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        let filled = b.add(RightToLeft, "filled", (50.0, 100.0), (100.0, 30.0), None);
+        b.get(filled).props.fill_width = true;
+        b.add(Label, "HI", (0.0, 0.0), (40.0, 24.0), Some(filled));
+        let fixed = b.add(RightToLeft, "fixed", (50.0, 200.0), (100.0, 30.0), None);
+        b.add(Label, "IH", (0.0, 0.0), (40.0, 24.0), Some(fixed));
+        b.project()
+    }
+
+    #[test]
+    fn a_filled_row_ends_at_the_canvas_edge_as_the_generated_one_ends_at_the_window() {
+        let mut project = filled_rows();
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        let gap = frame.at("HI").x - frame.at("IH").x;
+        assert!(
+            (gap - (project.canvas_size.x - 150.0)).abs() <= 1.0,
+            "the filled row ends {gap} points right of the fixed one"
+        );
+    }
+
+    #[test]
+    fn a_filled_widget_is_kept_inside_by_its_drawn_size_when_it_is_moved() {
+        // Filling the width from x = 648 on a 700 wide canvas, the Button is drawn 52 wide; with
+        // its stored width of 120 a vertical drag would push it back to x = 580. (On the grid of
+        // 8, so that snapping changes nothing.)
+        let mut w = widget(
+            1,
+            WidgetKind::Button,
+            "Go",
+            (648.0, 96.0),
+            (120.0, 30.0),
+            None,
+        );
+        w.props.fill_width = true;
+        let mut project = Project {
+            widgets: vec![w],
+            ..Project::default()
+        };
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let rect = frame.rect(1);
+        assert_eq!(rect.width(), project.canvas_size.x - 648.0);
+        let top = pos2(rect.center().x, rect.min.y - 3.0);
+        run.drag(&mut project, &mut selected, top, top + vec2(0.0, 48.0));
+        assert_eq!(project.widgets[0].pos, pos2(648.0, 144.0));
+        assert_eq!(project.widgets[0].size, vec2(120.0, 30.0));
+    }
+
+    /// A filled right-to-left row with the label "FG", placed by x/y in a Group 300 wide that is
+    /// itself the child of a Vertical 600 wide, and the fixed row "IH" of [`filled_rows`]. The
+    /// filled row ends at the content edge of the Group as drawn (50 + 300 - 7), not at the edge
+    /// of the Vertical. The `fill` probe of `tests/codegen_layout.rs` runs the same case.
+    fn filled_row_in_a_group_in_a_flow() -> Project {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        let fixed = b.add(RightToLeft, "fixed", (50.0, 200.0), (100.0, 30.0), None);
+        b.add(Label, "IH", (0.0, 0.0), (40.0, 24.0), Some(fixed));
+        let column = b.add(Vertical, "column", (50.0, 300.0), (600.0, 200.0), None);
+        let group = b.add(Group, "Grp", (0.0, 0.0), (300.0, 120.0), Some(column));
+        b.get(group).props.flow = false;
+        let row = b.add(RightToLeft, "row", (10.0, 50.0), (100.0, 30.0), Some(group));
+        b.get(row).props.fill_width = true;
+        b.add(Label, "FG", (0.0, 0.0), (40.0, 24.0), Some(row));
+        b.project()
+    }
+
+    #[test]
+    fn a_filled_child_of_a_container_in_a_flow_ends_at_the_content_edge_of_the_container() {
+        let mut project = filled_row_in_a_group_in_a_flow();
+        assert_eq!(project.parent_problems(), vec![]);
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        let gap = frame.at("FG").x - frame.at("IH").x;
+        assert!(
+            (gap - (343.0 - 150.0)).abs() <= 1.0,
+            "the filled row ends {gap} points right of the fixed one"
+        );
     }
 }

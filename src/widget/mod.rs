@@ -6,7 +6,7 @@
 //! operations in [`crate::ops`] and any external tooling) can build and edit
 //! projects.
 
-use egui::{Pos2, Vec2, pos2};
+use egui::{Pos2, Rect, Vec2, pos2};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -201,6 +201,48 @@ impl Widget {
             kind => kind.content_inset(),
         }
     }
+
+    /// The content of this widget as a container placing its children by x/y, when its rect is
+    /// `rect` (canvas coordinates): from the content origin ([`Self::content_inset`]) to the far
+    /// edge of the content ([`WidgetKind::content_end_inset`]). A filled child stretches to its
+    /// far edge (see [`Self::filled_size`]).
+    pub fn content_rect_in(&self, rect: Rect) -> Rect {
+        let min = rect.min + self.content_inset();
+        let max = rect.max - self.kind.content_end_inset();
+        Rect::from_min_max(min, max.max(min))
+    }
+
+    /// [`Self::content_rect_in`] its own rect.
+    pub fn content_rect(&self) -> Rect {
+        self.content_rect_in(Rect::from_min_size(self.pos, self.size))
+    }
+
+    /// Whether `fill_width` or `fill_height` is set.
+    pub fn fills(&self) -> bool {
+        self.props.fill_width || self.props.fill_height
+    }
+
+    /// The size this widget is drawn at, given `room`: the space from its top-left corner to the
+    /// far edge of its parent's content when it is placed by x/y (the Canvas, or the dock panel,
+    /// for a root), or the space left in the layout when it is in a flow. A filled axis
+    /// (`fill_width`, `fill_height`) takes the room on that axis, never less than zero; the other
+    /// axis keeps the widget's own size. This is the one rule of Fill: the canvas, the PNG
+    /// renderer, the layout warnings and Fit to parent read it, and the generated code computes
+    /// the same from the space egui has left (`ui.available_size()`).
+    pub fn filled_size(&self, room: Vec2) -> Vec2 {
+        Vec2::new(
+            if self.props.fill_width {
+                room.x.max(0.0)
+            } else {
+                self.size.x
+            },
+            if self.props.fill_height {
+                room.y.max(0.0)
+            } else {
+                self.size.y
+            },
+        )
+    }
 }
 
 /// The egui control a [`Widget`] represents.
@@ -307,6 +349,14 @@ const COLLAPSING_HEADER_SPACING: f32 = 3.0;
 /// below it on top.
 const WINDOW_CONTENT_INSET: Vec2 = Vec2::new(7.0, 40.7);
 
+/// Far edge of the content of a [`WidgetKind::Window`] frame on the canvas: the window margin (6)
+/// and the stroke (1) on the right and at the bottom.
+const WINDOW_CONTENT_END_INSET: Vec2 = Vec2::new(7.0, 7.0);
+
+/// Far edge of the content of a [`WidgetKind::ScrollBox`]: its scroll area is 4 points narrower
+/// and lower than its rect (`max_width(width - 4)`, `max_height(height - 4)`).
+const SCROLL_BOX_CONTENT_END_INSET: Vec2 = Vec2::new(4.0, 4.0);
+
 impl WidgetKind {
     /// Whether widgets of this kind are containers: they can hold other widgets as children (see
     /// [`Widget::parent`]).
@@ -360,6 +410,20 @@ impl WidgetKind {
             WidgetKind::Group => GROUP_CONTENT_INSET,
             WidgetKind::CollapsingHeader => COLLAPSING_HEADER_CONTENT_INSET,
             WidgetKind::Window => WINDOW_CONTENT_INSET,
+            _ => Vec2::ZERO,
+        }
+    }
+
+    /// The far edge of the content of a container: the offset, in canvas units, from the
+    /// bottom-right corner of its rect back to the bottom-right corner of its content, where a
+    /// filled child placed by x/y ends. A `Frame::group` (Group) and the window frame (Window)
+    /// have their margin and stroke there, a ScrollBox its 4 points of slack; a CollapsingHeader
+    /// body reaches the edge of the rect. Every other kind returns zero.
+    pub const fn content_end_inset(&self) -> Vec2 {
+        match self {
+            WidgetKind::Group => GROUP_CONTENT_INSET,
+            WidgetKind::Window => WINDOW_CONTENT_END_INSET,
+            WidgetKind::ScrollBox => SCROLL_BOX_CONTENT_END_INSET,
             _ => Vec2::ZERO,
         }
     }
@@ -949,9 +1013,11 @@ pub struct WidgetProps {
     pub flow: bool,
     /// Shade every other row (grid).
     pub striped: bool,
-    /// Fill the width of the parent (data only for now; takes effect in a later ticket).
+    /// Fill the width of the parent: placed by x/y, the widget stretches from its x to the far
+    /// edge of its parent's content (the Canvas, or the dock panel, for a root); in a flow it
+    /// takes the width left. See [`Widget::filled_size`].
     pub fill_width: bool,
-    /// Fill the height of the parent (data only for now).
+    /// Fill the height of the parent, as `fill_width` does the width.
     pub fill_height: bool,
     /// Lock the size against resizing: the canvas shows no resize handles (GUI canvas only).
     pub lock_size: bool,
