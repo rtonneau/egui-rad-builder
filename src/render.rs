@@ -106,6 +106,8 @@ fn run_frames(
     let mut selected = Vec::new();
     let options = CanvasOptions {
         edit_mode: false,
+        // The image is the generated app: no Canvas border, size label or warning outlines.
+        canvas_edge: false,
         ..CanvasOptions::default()
     };
     let mut textures: HashMap<TextureId, Texture> = HashMap::new();

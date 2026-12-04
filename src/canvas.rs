@@ -38,6 +38,10 @@
 //! (the deepest container under the pointer, and the slot in a flow) is the pure function
 //! [`resolve_drop`](crate::canvas::resolve_drop), and [`paint_drop_target`](crate::canvas::paint_drop_target)
 //! draws it.
+//!
+//! The Canvas edge is drawn, the central panel outside it is dimmed and its size is written in its
+//! bottom-right corner; a widget that leaves the Canvas is kept, with a warning outline. In edit
+//! mode the strips just outside its right and bottom edges and the handle at its corner resize it.
 
 use crate::codegen::{grid_rows, has_default_height, has_default_size, has_default_width};
 use crate::ops;
@@ -56,6 +60,18 @@ pub const STRIP_WIDTH: f32 = 6.0;
 
 /// The grid lines are not drawn when they would be closer than this, in points.
 pub const MIN_GRID_LINE_SPACING: f32 = 4.0;
+
+/// Width of the strips just outside the right and bottom edges of the Canvas that resize it, and
+/// side of the handle at its corner, in points. The strips of a widget flush with the edge lie
+/// over the inner part of them ([`STRIP_WIDTH`]): the widget keeps its strips, and the outer part
+/// of the edge still resizes the Canvas.
+pub const CANVAS_STRIP_WIDTH: f32 = 10.0;
+
+/// The smallest Canvas, in points, either way.
+pub const MIN_CANVAS_SIZE: f32 = 100.0;
+
+/// The outline of a widget that does not lie wholly inside the Canvas.
+pub const OUTSIDE_CANVAS: Color32 = Color32::ORANGE;
 
 /// A widget drag as it started: where the widget was and how far the pointer has gone since. The
 /// position is always computed from these two (`snap(start + total)`), never from the previous
@@ -95,6 +111,42 @@ impl DragGesture {
     }
 }
 
+/// The part of the Canvas a canvas resize drags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CanvasEdge {
+    /// The right edge: the width.
+    Right,
+    /// The bottom edge: the height.
+    Bottom,
+    /// The handle at the bottom-right corner: both.
+    Corner,
+}
+
+impl CanvasEdge {
+    /// The Canvas size a drag of this edge gives. `gesture` started at the size as a point
+    /// (`pos2(width, height)`); the dragged side is the start plus the total offset, snapped to
+    /// `grid` when it is `Some`, and no side is under [`MIN_CANVAS_SIZE`].
+    pub fn resize(self, gesture: &DragGesture, grid: Option<f32>) -> Vec2 {
+        let target = gesture.target(grid, Vec2::splat(f32::INFINITY));
+        let start = gesture.start;
+        let (x, y) = match self {
+            Self::Right => (target.x, start.y),
+            Self::Bottom => (start.x, target.y),
+            Self::Corner => (target.x, target.y),
+        };
+        vec2(x.max(MIN_CANVAS_SIZE), y.max(MIN_CANVAS_SIZE))
+    }
+}
+
+/// The Canvas size that fills `view`, the visible room of the central panel: whole points, and no
+/// side under [`MIN_CANVAS_SIZE`]. View → Fit canvas to view sets it.
+pub fn fitted_canvas_size(view: Vec2) -> Vec2 {
+    vec2(
+        view.x.floor().max(MIN_CANVAS_SIZE),
+        view.y.floor().max(MIN_CANVAS_SIZE),
+    )
+}
+
 /// What [`show`] needs besides the project and the selection.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CanvasOptions {
@@ -107,6 +159,10 @@ pub struct CanvasOptions {
     /// Edit mode (selection handles, dragging and resizing) rather than preview mode, which draws
     /// the widgets to be used.
     pub edit_mode: bool,
+    /// Whether to show the Canvas edge: its border, the central panel dimmed outside it, its
+    /// `W × H` label, and a warning outline on the widgets that leave it. The PNG renderer, which
+    /// draws the generated app, turns it off.
+    pub canvas_edge: bool,
 }
 
 impl Default for CanvasOptions {
@@ -116,6 +172,7 @@ impl Default for CanvasOptions {
             show_grid: false,
             snap_to_grid: true,
             edit_mode: true,
+            canvas_edge: true,
         }
     }
 }
@@ -184,6 +241,9 @@ pub struct CanvasOutput {
     /// The widget being dragged by its selection strips, if any: the caller decides where it
     /// lands ([`resolve_drop`]) and applies the drop when `released`.
     pub drag: Option<WidgetDrag>,
+    /// The visible room of the central panel, where the Canvas starts: View → Fit canvas to view
+    /// sizes the Canvas to it ([`fitted_canvas_size`]).
+    pub view: Option<Rect>,
 }
 
 /// A widget dragged by the strips around it.
@@ -218,9 +278,9 @@ pub fn show(
         project.panel_left_enabled,
         project.panel_right_enabled,
     ];
-    let canvas_size = project.canvas_size;
     let mut canvas = Canvas::new(project, selected, *options);
     let mut areas = CanvasAreas::default();
+    let mut view = None;
 
     if enabled[0] {
         egui::TopBottomPanel::top("rb_top")
@@ -251,26 +311,91 @@ pub fn show(
             });
     }
     egui::CentralPanel::default().show(ctx, |ui| {
+        view = Some(ui.max_rect());
+        let origin = ui.min_rect().min;
+        // The edges are registered before the widgets, so that the strips of a widget flush with
+        // the edge lie over them (see `CANVAS_STRIP_WIDTH`). A drag of one resizes the Canvas,
+        // which this frame already draws at its new size.
+        if canvas.options.edit_mode {
+            let rect = Rect::from_min_size(origin, canvas.project.canvas_size);
+            canvas.canvas_edges(ui, rect);
+        }
         // Fixed canvas to mirror the generated app.
-        let rect = Rect::from_min_size(ui.min_rect().min, canvas_size);
+        let rect = Rect::from_min_size(origin, canvas.project.canvas_size);
         areas.center = Some(AreaGeometry {
             rect,
             origin: rect.min,
         });
+        if canvas.options.canvas_edge {
+            dim_outside(ui, rect);
+            canvas.canvas_rect = Some(rect);
+        }
         ui.allocate_painter(rect.size(), Sense::hover());
         canvas.bounds = rect.size();
         if canvas.options.show_grid {
             draw_grid(ui, rect, canvas.options.grid_size);
         }
+        if canvas.options.canvas_edge {
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(1.0_f32, Color32::from_gray(140)),
+                StrokeKind::Outside,
+            );
+        }
         for area in [DockArea::Center, DockArea::Free] {
             canvas.draw_roots(ui, area, rect.min);
+        }
+        if canvas.options.canvas_edge {
+            size_label(ui, rect);
         }
     });
     CanvasOutput {
         areas,
         drawn: canvas.drawn,
         drag: canvas.drag,
+        view,
     }
+}
+
+/// Dims the central panel outside the Canvas `canvas`.
+fn dim_outside(ui: &Ui, canvas: Rect) {
+    let panel = ui.clip_rect();
+    let fill = Color32::from_black_alpha(70);
+    // Above and below the Canvas the whole width, beside it its height.
+    let pieces = [
+        Rect::from_min_max(panel.min, pos2(panel.max.x, canvas.min.y)),
+        Rect::from_min_max(pos2(panel.min.x, canvas.max.y), panel.max),
+        Rect::from_min_max(
+            pos2(panel.min.x, canvas.min.y),
+            pos2(canvas.min.x, canvas.max.y),
+        ),
+        Rect::from_min_max(
+            pos2(canvas.max.x, canvas.min.y),
+            pos2(panel.max.x, canvas.max.y),
+        ),
+    ];
+    for piece in pieces {
+        if piece.is_positive() {
+            ui.painter().rect_filled(piece, 0.0, fill);
+        }
+    }
+}
+
+/// The text of the size label of a Canvas of `size`.
+fn size_text(size: Vec2) -> String {
+    format!("{} × {}", size.x.round(), size.y.round())
+}
+
+/// Writes the size of the Canvas `canvas` in its bottom-right corner, over the widgets.
+fn size_label(ui: &Ui, canvas: Rect) {
+    ui.painter().text(
+        canvas.max - vec2(4.0, 2.0),
+        egui::Align2::RIGHT_BOTTOM,
+        size_text(canvas.size()),
+        egui::FontId::proportional(11.0),
+        ui.visuals().weak_text_color(),
+    );
 }
 
 /// Draws the grid lines inside `rect`, `grid` points apart.
@@ -305,6 +430,9 @@ struct Canvas<'a> {
     roots: Vec<(DockArea, Vec<usize>)>,
     /// The size of the area being drawn: a dragged or resized widget stays inside it.
     bounds: Vec2,
+    /// The Canvas on the screen while the central panel is drawn and its edge is shown: a widget
+    /// that does not lie wholly inside it gets the warning outline.
+    canvas_rect: Option<Rect>,
     /// Whether a container being drawn is disabled: its children are drawn disabled one by one,
     /// not in one disabled scope, because a disabled `Ui` would not register the selection strips
     /// of the children.
@@ -353,11 +481,78 @@ impl<'a> Canvas<'a> {
             kids,
             roots,
             bounds: Vec2::ZERO,
+            canvas_rect: None,
             inherited_disabled: false,
             drawn: HashMap::new(),
             zones: HashMap::new(),
             drag: None,
         }
+    }
+
+    /// The strips just outside the right and bottom edges of the Canvas `rect` and the handle at
+    /// its corner: a drag of one resizes the Canvas (`project.canvas_size`) from its size when the
+    /// drag began plus the pointer's offset from the press, snapped to the grid unless Alt is held
+    /// or snapping is off. The application makes the whole drag one undo step.
+    fn canvas_edges(&mut self, ui: &mut Ui, rect: Rect) {
+        let w = CANVAS_STRIP_WIDTH;
+        let corner = Rect::from_min_size(rect.max, vec2(w, w));
+        let edges = [
+            (
+                CanvasEdge::Right,
+                Rect::from_min_max(
+                    pos2(rect.max.x, rect.min.y),
+                    pos2(rect.max.x + w, rect.max.y),
+                ),
+                egui::CursorIcon::ResizeHorizontal,
+            ),
+            (
+                CanvasEdge::Bottom,
+                Rect::from_min_max(
+                    pos2(rect.min.x, rect.max.y),
+                    pos2(rect.max.x, rect.max.y + w),
+                ),
+                egui::CursorIcon::ResizeVertical,
+            ),
+            (CanvasEdge::Corner, corner, egui::CursorIcon::ResizeNwSe),
+        ];
+        let gesture_id = Id::new("rb_canvas_resize_gesture");
+        // Alt skips the snapping for this drag.
+        let alt = ui.ctx().input(|i| i.modifiers.alt);
+        let grid = (self.options.snap_to_grid && !alt).then_some(self.options.grid_size);
+        // The strips sense clicks too: egui gives a press on a drag-only strip to a clickable
+        // widget near it whose rect the strip contains, the strip of a widget flush with the edge.
+        let sense = Sense::click_and_drag();
+        for (edge, strip, cursor) in edges {
+            let resp = ui.interact(strip, Id::new(("rb_canvas_edge", edge)), sense);
+            if resp.hovered() || resp.dragged() {
+                ui.ctx().set_cursor_icon(cursor);
+            }
+            if resp.drag_started() {
+                ui.ctx().data_mut(|d| d.remove::<DragGesture>(gesture_id));
+            }
+            if resp.dragged() {
+                let size = self.project.canvas_size;
+                let mut gesture = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp::<DragGesture>(gesture_id))
+                    .unwrap_or_else(|| DragGesture::new(pos2(size.x, size.y)));
+                // As for a widget drag, the offset is the pointer's distance from the press.
+                match ui
+                    .ctx()
+                    .input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
+                {
+                    (Some(origin), Some(now)) => gesture.total = now - origin,
+                    _ => gesture.add(resp.drag_delta()),
+                }
+                self.project.canvas_size = edge.resize(&gesture, grid);
+                ui.ctx().data_mut(|d| d.insert_temp(gesture_id, gesture));
+            }
+            if resp.drag_stopped() {
+                ui.ctx().data_mut(|d| d.remove::<DragGesture>(gesture_id));
+            }
+        }
+        ui.painter()
+            .rect_filled(corner.shrink(1.0), 2.0, Color32::from_gray(150));
     }
 
     /// Draws a dock panel: its widgets, placed from the content origin of the panel.
@@ -719,13 +914,27 @@ impl<'a> Canvas<'a> {
             ui.painter().set(at, layout_outline(ui, rect, kind));
         }
         let is_selected = self.selected.contains(&id);
+        // A widget is kept when the Canvas shrinks past it, with a warning outline.
+        let outside = self
+            .canvas_rect
+            .is_some_and(|canvas| !canvas.expand(0.5).contains_rect(rect));
         let stroke = if is_selected {
             Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+        } else if outside {
+            Stroke::new(1.5_f32, OUTSIDE_CANVAS)
         } else {
             Stroke::new(1.0_f32, Color32::from_gray(90))
         };
         ui.painter()
             .rect_stroke(rect, CornerRadius::same(6), stroke, StrokeKind::Outside);
+        if is_selected && outside {
+            ui.painter().rect_stroke(
+                rect.expand(3.0),
+                CornerRadius::same(8),
+                Stroke::new(1.0_f32, OUTSIDE_CANVAS),
+                StrokeKind::Outside,
+            );
+        }
         if !self.options.edit_mode {
             return;
         }
@@ -1697,6 +1906,7 @@ mod tests {
     struct Frame {
         output: CanvasOutput,
         texts: Vec<(String, Pos2)>,
+        shapes: Vec<egui::epaint::ClippedShape>,
     }
 
     impl Frame {
@@ -1715,6 +1925,28 @@ mod tests {
 
         fn origin(&self) -> Pos2 {
             self.output.areas.center.expect("the central panel").origin
+        }
+
+        /// The Canvas on the screen.
+        fn canvas(&self) -> Rect {
+            self.output.areas.center.expect("the central panel").rect
+        }
+
+        /// The rects painted with a stroke of `color`, or filled with `color` when `filled`.
+        fn rects_of(&self, color: Color32, filled: bool) -> Vec<Rect> {
+            fn walk(shape: &Shape, color: Color32, filled: bool, out: &mut Vec<Rect>) {
+                match shape {
+                    Shape::Rect(r) if filled && r.fill == color => out.push(r.rect),
+                    Shape::Rect(r) if !filled && r.stroke.color == color => out.push(r.rect),
+                    Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, color, filled, out)),
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in &self.shapes {
+                walk(&clipped.shape, color, filled, &mut out);
+            }
+            out
         }
     }
 
@@ -1777,6 +2009,7 @@ mod tests {
             Frame {
                 output: shown.expect("the canvas was shown"),
                 texts: painted_text(&output),
+                shapes: output.shapes,
             }
         }
 
@@ -2394,6 +2627,197 @@ mod tests {
         assert_eq!(g.target(None, max), pos2(107.0, 93.0));
         g.add(vec2(1000.0, -1000.0));
         assert_eq!(g.target(Some(10.0), max), pos2(500.0, 0.0));
+    }
+
+    #[test]
+    fn a_canvas_edge_resize_snaps_the_dragged_side_and_keeps_the_minimum() {
+        let g = |total: Vec2| {
+            let mut g = DragGesture::new(pos2(700.0, 600.0));
+            g.add(total);
+            g
+        };
+        let grid = Some(8.0);
+        assert_eq!(
+            CanvasEdge::Right.resize(&g(vec2(45.0, 33.0)), grid),
+            vec2(744.0, 600.0)
+        );
+        assert_eq!(
+            CanvasEdge::Bottom.resize(&g(vec2(45.0, -23.0)), grid),
+            vec2(700.0, 576.0)
+        );
+        assert_eq!(
+            CanvasEdge::Corner.resize(&g(vec2(45.0, -23.0)), None),
+            vec2(745.0, 577.0)
+        );
+        assert_eq!(
+            CanvasEdge::Corner.resize(&g(vec2(-1000.0, -550.0)), grid),
+            vec2(MIN_CANVAS_SIZE, MIN_CANVAS_SIZE)
+        );
+        assert_eq!(fitted_canvas_size(vec2(812.7, 640.2)), vec2(812.0, 640.0));
+        assert_eq!(fitted_canvas_size(vec2(40.0, 900.0)), vec2(100.0, 900.0));
+    }
+
+    #[test]
+    fn dragging_the_canvas_edges_and_corner_resizes_the_canvas() {
+        let mut project = Project::default();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let canvas = frame.canvas();
+        assert_eq!(canvas.size(), vec2(700.0, 600.0));
+        // The strips lie just outside the Canvas.
+        let right = pos2(canvas.max.x + 5.0, canvas.center().y);
+        run.drag(&mut project, &mut selected, right, right + vec2(45.0, 30.0));
+        assert_eq!(
+            project.canvas_size,
+            vec2(744.0, 600.0),
+            "right edge, snapped"
+        );
+        let canvas = run.frame(&mut project, &mut selected, Vec::new()).canvas();
+        assert_eq!(canvas.size(), vec2(744.0, 600.0), "drawn at its new size");
+        let bottom = pos2(canvas.center().x, canvas.max.y + 5.0);
+        run.drag(
+            &mut project,
+            &mut selected,
+            bottom,
+            bottom + vec2(30.0, -23.0),
+        );
+        assert_eq!(
+            project.canvas_size,
+            vec2(744.0, 576.0),
+            "bottom edge, snapped"
+        );
+        // Alt skips the snapping.
+        let canvas = run.frame(&mut project, &mut selected, Vec::new()).canvas();
+        let corner = canvas.max + vec2(5.0, 5.0);
+        run.modifiers.alt = true;
+        run.drag(
+            &mut project,
+            &mut selected,
+            corner,
+            corner + vec2(13.0, 7.0),
+        );
+        run.modifiers.alt = false;
+        assert_eq!(project.canvas_size, vec2(757.0, 583.0), "corner, Alt held");
+        // Snapping off keeps the exact size too, and the Canvas is never under the minimum.
+        run.options.snap_to_grid = false;
+        let canvas = run.frame(&mut project, &mut selected, Vec::new()).canvas();
+        let corner = canvas.max + vec2(5.0, 5.0);
+        run.drag(&mut project, &mut selected, corner, pos2(1.0, 1.0));
+        assert_eq!(project.canvas_size, vec2(MIN_CANVAS_SIZE, MIN_CANVAS_SIZE));
+        // In preview mode the edges do nothing.
+        run.options.edit_mode = false;
+        let canvas = run.frame(&mut project, &mut selected, Vec::new()).canvas();
+        let right = pos2(canvas.max.x + 5.0, canvas.center().y);
+        run.drag(&mut project, &mut selected, right, right + vec2(200.0, 0.0));
+        assert_eq!(project.canvas_size, vec2(MIN_CANVAS_SIZE, MIN_CANVAS_SIZE));
+    }
+
+    #[test]
+    fn a_widget_flush_with_the_canvas_edge_keeps_its_strips_over_the_edge() {
+        let mut project = Project {
+            widgets: vec![widget(
+                1,
+                WidgetKind::Button,
+                "Go",
+                (600.0, 100.0),
+                (100.0, 30.0),
+                None,
+            )],
+            ..Project::default()
+        };
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        run.options.snap_to_grid = false;
+        let frame = run.settle(&mut project, &mut selected);
+        let rect = frame.rect(1);
+        assert_eq!(
+            rect.max.x,
+            frame.canvas().max.x,
+            "flush with the right edge"
+        );
+        // Inside the strip of the widget, the widget is dragged.
+        let strip = pos2(rect.max.x + 3.0, rect.center().y);
+        run.drag(&mut project, &mut selected, strip, strip + vec2(0.0, 20.0));
+        assert_eq!(project.widgets[0].pos, pos2(600.0, 120.0));
+        assert_eq!(project.canvas_size, vec2(700.0, 600.0));
+        // Past it, the Canvas edge is resized.
+        let rect = run.frame(&mut project, &mut selected, Vec::new()).rect(1);
+        let edge = pos2(rect.max.x + 8.0, rect.center().y);
+        run.drag(&mut project, &mut selected, edge, edge + vec2(50.0, 0.0));
+        assert_eq!(project.canvas_size, vec2(750.0, 600.0));
+        assert_eq!(project.widgets[0].pos, pos2(600.0, 120.0));
+    }
+
+    #[test]
+    fn the_canvas_edge_is_drawn_with_its_size_and_widgets_outside_it_are_outlined() {
+        let mut project = Project {
+            widgets: vec![
+                widget(
+                    1,
+                    WidgetKind::Button,
+                    "In",
+                    (100.0, 100.0),
+                    (80.0, 30.0),
+                    None,
+                ),
+                widget(
+                    2,
+                    WidgetKind::Button,
+                    "Out",
+                    (650.0, 100.0),
+                    (80.0, 30.0),
+                    None,
+                ),
+            ],
+            ..Project::default()
+        };
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        for edit_mode in [true, false] {
+            run.options.edit_mode = edit_mode;
+            let frame = run.settle(&mut project, &mut selected);
+            let canvas = frame.canvas();
+            // The size label lies in the bottom-right corner.
+            let label = frame.at("700 × 600");
+            assert!(canvas.contains(label), "{label:?} in {canvas:?}");
+            assert!(label.x > canvas.center().x && label.y > canvas.center().y);
+            // The border, and the central panel dimmed around the Canvas.
+            assert!(
+                frame
+                    .rects_of(Color32::from_gray(140), false)
+                    .contains(&canvas)
+            );
+            let dimmed = frame.rects_of(Color32::from_black_alpha(70), true);
+            assert!(!dimmed.is_empty(), "edit mode {edit_mode}");
+            assert!(
+                dimmed
+                    .iter()
+                    .all(|piece| !piece.intersects(canvas.shrink(0.5)))
+            );
+            // The widget that leaves the Canvas is kept, with the warning outline.
+            let warned = frame.rects_of(OUTSIDE_CANVAS, false);
+            assert_eq!(warned, vec![frame.rect(2)], "edit mode {edit_mode}");
+        }
+        assert_eq!(project.widgets.len(), 2);
+        // Selected, it keeps the selection outline and gets the warning around it.
+        run.options.edit_mode = true;
+        selected.push(WidgetId::new(2));
+        let frame = run.settle(&mut project, &mut selected);
+        assert_eq!(
+            frame.rects_of(OUTSIDE_CANVAS, false),
+            vec![frame.rect(2).expand(3.0)]
+        );
+        // The PNG renderer turns the Canvas edge off.
+        run.options.canvas_edge = false;
+        let frame = run.settle(&mut project, &mut selected);
+        assert!(frame.texts.iter().all(|(text, _)| text != "700 × 600"));
+        assert!(frame.rects_of(OUTSIDE_CANVAS, false).is_empty());
+        assert!(
+            frame
+                .rects_of(Color32::from_black_alpha(70), true)
+                .is_empty()
+        );
     }
 
     #[test]

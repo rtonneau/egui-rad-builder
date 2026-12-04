@@ -64,6 +64,9 @@ pub struct RadBuilderApp {
     snap_to_grid: bool,
     /// Where the dock areas lay in the last frame of the canvas
     areas: CanvasAreas,
+    /// The visible room of the central panel in the last frame: View → Fit canvas to view sizes
+    /// the Canvas to it.
+    canvas_view: Option<Rect>,
     /// Where the canvas drew each widget in its last frame, for the tests.
     #[cfg(test)]
     last_drawn: HashMap<WidgetId, Rect>,
@@ -112,6 +115,7 @@ impl Default for RadBuilderApp {
             show_grid: false,
             snap_to_grid: true,
             areas: CanvasAreas::default(),
+            canvas_view: None,
             #[cfg(test)]
             last_drawn: HashMap::new(),
             drag_rects: None,
@@ -205,6 +209,18 @@ impl RadBuilderApp {
             self.history.push(before);
         }
         result
+    }
+
+    /// View → Fit canvas to view: sets the Canvas to the size of the visible room of the central
+    /// panel in the last frame, as one undo step (none when it already has that size).
+    fn fit_canvas_to_view(&mut self) {
+        let Some(view) = self.canvas_view else {
+            self.set_status("The canvas has not been drawn yet".into());
+            return;
+        };
+        let size = canvas::fitted_canvas_size(view.size());
+        // No status message: its line above the menu bar would shrink the view just fitted.
+        self.undoable_edit(|project| project.canvas_size = size);
     }
 
     /// Nests the widget `id` in the container `parent`, or makes it a root with `None`, as one undo
@@ -567,9 +583,11 @@ impl RadBuilderApp {
                 show_grid: self.show_grid,
                 snap_to_grid: self.snap_to_grid,
                 edit_mode: !self.preview_mode,
+                canvas_edge: true,
             },
         );
         self.areas = output.areas;
+        self.canvas_view = output.view;
         #[cfg(test)]
         {
             self.last_drawn = output.drawn.clone();
@@ -1388,6 +1406,14 @@ impl RadBuilderApp {
                 ui.menu_button("View", |ui| {
                 ui.checkbox(&mut self.palette_open, "Show Palette");
                 ui.checkbox(&mut self.show_grid, "Show Grid");
+                if ui
+                    .button("Fit canvas to view")
+                    .on_hover_text("Size the canvas to the visible central area")
+                    .clicked()
+                {
+                    self.fit_canvas_to_view();
+                    ui.close_kind(egui::UiKind::Menu);
+                }
                 ui.checkbox(&mut self.syntax_highlighting, "Syntax Highlighting")
                     .on_hover_text("Enable syntax highlighting in code output");
                 ui.separator();
@@ -2241,6 +2267,82 @@ mod tests {
         );
     }
 
+    /// Presses at `from`, moves the pointer to `to` in a few frames and releases there.
+    fn app_drag_points(
+        app: &mut RadBuilderApp,
+        ctx: &egui::Context,
+        time: &mut f64,
+        from: Pos2,
+        to: Pos2,
+    ) {
+        let mut frames = vec![vec![Event::PointerMoved(from)], vec![button(true, from)]];
+        for step in 1..=4 {
+            frames.push(vec![Event::PointerMoved(
+                from + (to - from) * step as f32 / 4.0,
+            )]);
+        }
+        frames.push(vec![button(false, to)]);
+        frames.push(Vec::new());
+        for events in frames {
+            app_frame(app, ctx, *time, events);
+            *time += 0.1;
+        }
+    }
+
+    #[test]
+    fn dragging_the_canvas_corner_resizes_it_snapped_in_one_undo_step() {
+        let mut app = RadBuilderApp::default();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        app_text(&mut app, &ctx, &mut time, "700 × 600");
+        let canvas = app.areas.center.unwrap().rect;
+        let corner = canvas.max + vec2(5.0, 5.0);
+        app_drag_points(
+            &mut app,
+            &ctx,
+            &mut time,
+            corner,
+            corner + vec2(61.0, -45.0),
+        );
+        // 761 x 555 on the default grid of 8.
+        assert_eq!(app.project.canvas_size, vec2(760.0, 552.0));
+        app_text(&mut app, &ctx, &mut time, "760 × 552");
+        assert!(app.history.can_undo());
+        undo_quietly(&mut app);
+        assert_eq!(app.project.canvas_size, vec2(700.0, 600.0));
+        assert!(!app.history.can_undo(), "one step for the whole drag");
+    }
+
+    #[test]
+    fn fit_canvas_to_view_sizes_the_canvas_to_the_central_panel_in_one_undo_step() {
+        let mut app = RadBuilderApp::default();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        app_press_drag(&mut app, &ctx, &mut time, "View", vec2(0.0, 0.0));
+        app_press_drag(
+            &mut app,
+            &ctx,
+            &mut time,
+            "Fit canvas to view",
+            vec2(0.0, 0.0),
+        );
+        let view = app.canvas_view.expect("the central panel was drawn");
+        assert!(view.width() > 700.0 && view.height() > 600.0, "{view:?}");
+        assert_eq!(app.project.canvas_size, view.size().floor());
+        // The Canvas now fills the visible central area.
+        app_frame(&mut app, &ctx, time, Vec::new());
+        let canvas = app.areas.center.unwrap().rect;
+        assert_eq!(canvas.min, view.min);
+        assert!(
+            (view.max - canvas.max).length() < 1.0,
+            "{canvas:?} in {view:?}"
+        );
+        assert!(app.history.can_undo());
+        undo_quietly(&mut app);
+        assert_eq!(app.project.canvas_size, vec2(700.0, 600.0));
+        assert!(!app.history.can_undo(), "one step");
+    }
+
     #[test]
     fn the_canvas_keeps_the_widget_list_in_order() {
         let mut app = nested_app();
@@ -2670,7 +2772,8 @@ mod tests {
         assert!(!app.history.can_undo());
 
         // The Layout block flags: one undo step per toggle.
-        let flags: [(&str, fn(&crate::widget::WidgetProps) -> bool); 5] = [
+        type Flag = fn(&crate::widget::WidgetProps) -> bool;
+        let flags: [(&str, Flag); 5] = [
             ("Fill width", |p| p.fill_width),
             ("Fill height", |p| p.fill_height),
             ("Lock position", |p| p.lock_position),

@@ -63,7 +63,7 @@ cargo test
 1. Run the builder with `cargo run`.
 2. Drag widgets from the palette into the central canvas or enabled panel areas.
 3. Select a widget and edit its properties in the Inspector tab.
-4. Use the Settings menu to change canvas size, grid size, panel visibility, and code generation options.
+4. The canvas is the window of the generated app; its edge is drawn and the area outside it dimmed. Resize it by dragging its right or bottom edge or its corner, or with View → Fit canvas to view; the Settings menu also sets canvas size, grid size, snap to grid, panel visibility, and code generation options.
 5. Use Preview mode or `F5` to interact with the designed UI without selection handles.
 6. Click `Generate Code` or press `Ctrl+G`.
 7. Copy the generated Rust into an app, or use the separate-file output as a starting point.
