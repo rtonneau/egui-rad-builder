@@ -54,6 +54,47 @@ use std::collections::{HashMap, HashSet};
 /// Width of the selection strips around a widget, in points.
 pub const STRIP_WIDTH: f32 = 6.0;
 
+/// The grid lines are not drawn when they would be closer than this, in points.
+pub const MIN_GRID_LINE_SPACING: f32 = 4.0;
+
+/// A widget drag as it started: where the widget was and how far the pointer has gone since. The
+/// position is always computed from these two (`snap(start + total)`), never from the previous
+/// position, so a drag made of many deltas smaller than the grid still moves the widget.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DragGesture {
+    /// The position of the widget when the drag started.
+    pub start: Pos2,
+    /// The sum of the pointer deltas since then.
+    pub total: Vec2,
+}
+
+impl DragGesture {
+    pub fn new(start: Pos2) -> Self {
+        Self {
+            start,
+            total: Vec2::ZERO,
+        }
+    }
+
+    /// Adds a frame's pointer delta.
+    pub fn add(&mut self, delta: Vec2) {
+        self.total += delta;
+    }
+
+    /// Where the dragged widget goes: the start plus the total offset, snapped to `grid` when it
+    /// is `Some`, then kept inside `[0, max]`.
+    pub fn target(&self, grid: Option<f32>, max: Vec2) -> Pos2 {
+        let mut p = self.start + self.total;
+        if let Some(grid) = grid {
+            p = snap_pos_with_grid(p, grid);
+        }
+        pos2(
+            p.x.clamp(0.0, max.x.max(0.0)),
+            p.y.clamp(0.0, max.y.max(0.0)),
+        )
+    }
+}
+
 /// What [`show`] needs besides the project and the selection.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CanvasOptions {
@@ -61,6 +102,8 @@ pub struct CanvasOptions {
     pub grid_size: f32,
     /// Whether to draw the grid lines.
     pub show_grid: bool,
+    /// Whether a dragged widget snaps to the grid (Alt held while dragging skips it).
+    pub snap_to_grid: bool,
     /// Edit mode (selection handles, dragging and resizing) rather than preview mode, which draws
     /// the widgets to be used.
     pub edit_mode: bool,
@@ -69,8 +112,9 @@ pub struct CanvasOptions {
 impl Default for CanvasOptions {
     fn default() -> Self {
         Self {
-            grid_size: 1.0,
+            grid_size: 8.0,
             show_grid: false,
+            snap_to_grid: true,
             edit_mode: true,
         }
     }
@@ -231,11 +275,15 @@ pub fn show(
 
 /// Draws the grid lines inside `rect`, `grid` points apart.
 fn draw_grid(ui: &Ui, rect: Rect, grid: f32) {
+    // Lines closer than this are a haze, not a guide.
+    if grid < MIN_GRID_LINE_SPACING {
+        return;
+    }
     let painter = ui.painter_at(rect);
     let g = grid.max(1.0);
     let cols = (rect.width() / g) as i32;
     let rows = (rect.height() / g) as i32;
-    let stroke = Stroke::new(1.0_f32, Color32::from_gray(40));
+    let stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(10));
     for c in 0..=cols {
         let x = rect.left() + c as f32 * g;
         painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], stroke);
@@ -719,6 +767,7 @@ impl<'a> Canvas<'a> {
         let sense = Sense::click_and_drag();
         let mut any_clicked = false;
         let mut drag_delta = Vec2::ZERO;
+        let mut drag_started = false;
         let mut drag_stopped = false;
         for (i, edge) in [top, right, bottom, left].into_iter().enumerate() {
             let resp = ui.interact(edge, Id::new(("rb_edge", id, i as u8)), sense);
@@ -737,7 +786,12 @@ impl<'a> Canvas<'a> {
                     zone: expanded,
                 });
             }
+            drag_started |= resp.drag_started();
             drag_stopped |= resp.drag_stopped();
+        }
+        let gesture_id = Id::new(("rb_drag_gesture", id));
+        if drag_started {
+            ui.ctx().data_mut(|d| d.remove::<DragGesture>(gesture_id));
         }
         if drag_stopped {
             self.drag = Some(WidgetDrag {
@@ -761,20 +815,35 @@ impl<'a> Canvas<'a> {
                 self.selected.push(id);
             }
         }
+        if drag_stopped {
+            ui.ctx().data_mut(|d| d.remove::<DragGesture>(gesture_id));
+        }
         if !absolute {
             return;
         }
 
         let bounds = self.bounds;
+        // Alt skips the snapping for this drag.
+        let alt = ui.ctx().input(|i| i.modifiers.alt);
+        let grid = (self.options.snap_to_grid && !alt).then_some(self.options.grid_size);
         let w = &mut self.project.widgets[index];
         let pos_before = w.pos;
         if drag_delta != Vec2::ZERO {
-            w.pos += drag_delta;
-            w.pos = snap_pos_with_grid(w.pos, self.options.grid_size);
-            let maxx = (bounds.x - w.size.x).max(0.0);
-            let maxy = (bounds.y - w.size.y).max(0.0);
-            w.pos.x = w.pos.x.clamp(0.0, maxx);
-            w.pos.y = w.pos.y.clamp(0.0, maxy);
+            let mut gesture = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<DragGesture>(gesture_id))
+                .unwrap_or_else(|| DragGesture::new(w.pos));
+            // The total offset is the pointer's distance from where it was pressed, which includes
+            // the first few points egui swallows before it starts a drag.
+            match ui
+                .ctx()
+                .input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
+            {
+                (Some(origin), Some(now)) => gesture.total = now - origin,
+                _ => gesture.add(drag_delta),
+            }
+            w.pos = gesture.target(grid, bounds - w.size);
+            ui.ctx().data_mut(|d| d.insert_temp(gesture_id, gesture));
         }
         let handle = {
             let hs = 12.0;
@@ -1621,6 +1690,7 @@ mod tests {
         ctx: egui::Context,
         time: f64,
         options: CanvasOptions,
+        modifiers: egui::Modifiers,
     }
 
     /// What the last frame of a [`Run`] did.
@@ -1654,7 +1724,35 @@ mod tests {
                 ctx: egui::Context::default(),
                 time: 0.0,
                 options: CanvasOptions::default(),
+                modifiers: Default::default(),
             }
+        }
+
+        /// Presses at `from` and moves to `to` in steps of `step` per frame, then releases.
+        fn slow_drag(
+            &mut self,
+            project: &mut Project,
+            selected: &mut Vec<WidgetId>,
+            from: Pos2,
+            to: Pos2,
+            step: Vec2,
+        ) {
+            let button = |pressed, at| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            self.frame(project, selected, vec![Event::PointerMoved(from)]);
+            self.frame(project, selected, vec![button(true, from)]);
+            let mut at = from;
+            while (to - at).length() > step.length() {
+                at += step;
+                self.frame(project, selected, vec![Event::PointerMoved(at)]);
+            }
+            self.frame(project, selected, vec![Event::PointerMoved(to)]);
+            self.frame(project, selected, vec![button(false, to)]);
+            self.frame(project, selected, Vec::new());
         }
 
         fn frame(
@@ -1667,6 +1765,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1500.0))),
                 time: Some(self.time),
                 predicted_dt: 0.1,
+                modifiers: self.modifiers,
                 events,
                 ..Default::default()
             };
@@ -2243,6 +2342,58 @@ mod tests {
             handle + vec2(30.0, 10.0),
         );
         assert_eq!(project.widgets[0].size, vec2(150.0, 40.0));
+    }
+
+    #[test]
+    fn a_slow_drag_of_one_point_per_frame_moves_a_widget_on_a_grid_of_ten() {
+        let drag_by = |snap: bool, alt: bool| {
+            let mut project = Project {
+                widgets: vec![widget(
+                    1,
+                    WidgetKind::Button,
+                    "Go",
+                    (100.0, 100.0),
+                    (120.0, 30.0),
+                    None,
+                )],
+                ..Project::default()
+            };
+            let mut selected = Vec::new();
+            let mut run = Run::new();
+            run.options.grid_size = 10.0;
+            run.options.snap_to_grid = snap;
+            let frame = run.settle(&mut project, &mut selected);
+            let rect = frame.rect(1);
+            let top = pos2(rect.center().x, rect.min.y - 3.0);
+            run.modifiers.alt = alt;
+            run.slow_drag(
+                &mut project,
+                &mut selected,
+                top,
+                top + vec2(24.0, 0.0),
+                vec2(1.0, 0.0),
+            );
+            project.widgets[0].pos
+        };
+        // 24 points in steps of 1: 124 snaps to 120. Each step alone (1 < 5) would never have
+        // moved it.
+        assert_eq!(drag_by(true, false), pos2(120.0, 100.0));
+        // Alt, or snapping off, keeps the exact position.
+        assert_eq!(drag_by(true, true), pos2(124.0, 100.0));
+        assert_eq!(drag_by(false, false), pos2(124.0, 100.0));
+    }
+
+    #[test]
+    fn a_drag_gesture_snaps_the_start_plus_the_total_and_stays_inside_the_area() {
+        let mut g = DragGesture::new(pos2(100.0, 100.0));
+        for _ in 0..7 {
+            g.add(vec2(1.0, -1.0));
+        }
+        let max = vec2(500.0, 500.0);
+        assert_eq!(g.target(Some(10.0), max), pos2(110.0, 90.0));
+        assert_eq!(g.target(None, max), pos2(107.0, 93.0));
+        g.add(vec2(1000.0, -1000.0));
+        assert_eq!(g.target(Some(10.0), max), pos2(500.0, 0.0));
     }
 
     #[test]

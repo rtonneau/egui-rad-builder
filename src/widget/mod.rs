@@ -1056,6 +1056,9 @@ impl Default for WidgetProps {
 }
 
 pub(crate) fn snap_pos_with_grid(p: Pos2, grid: f32) -> Pos2 {
+    if grid <= 0.0 {
+        return p;
+    }
     pos2((p.x / grid).round() * grid, (p.y / grid).round() * grid)
 }
 

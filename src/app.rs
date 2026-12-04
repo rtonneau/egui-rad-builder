@@ -61,6 +61,7 @@ pub struct RadBuilderApp {
     // Settings
     grid_size: f32,
     show_grid: bool,
+    snap_to_grid: bool,
     /// Where the dock areas lay in the last frame of the canvas
     areas: CanvasAreas,
     /// Where the canvas drew each widget in its last frame, for the tests.
@@ -107,8 +108,9 @@ impl Default for RadBuilderApp {
             next_id: 1,
             spawning: None,
             generated: String::new(),
-            grid_size: 1.0,
+            grid_size: 8.0,
             show_grid: false,
+            snap_to_grid: true,
             areas: CanvasAreas::default(),
             #[cfg(test)]
             last_drawn: HashMap::new(),
@@ -189,7 +191,7 @@ impl RadBuilderApp {
     fn move_to_area(&mut self, id: WidgetId, area: DockArea) {
         self.push_undo();
         if let Some(w) = self.project.widget(id) {
-            let snapped = snap_pos_with_grid(w.pos, self.grid_size);
+            let snapped = self.snap_pos(w.pos);
             ops::move_widget_to(&mut self.project, id, snapped);
         }
         ops::set_area(&mut self.project, id, area);
@@ -563,6 +565,7 @@ impl RadBuilderApp {
             &CanvasOptions {
                 grid_size: self.grid_size,
                 show_grid: self.show_grid,
+                snap_to_grid: self.snap_to_grid,
                 edit_mode: !self.preview_mode,
             },
         );
@@ -617,11 +620,13 @@ impl RadBuilderApp {
         }
     }
 
+    /// `p` snapped to the grid, or `p` itself when snapping is off.
     fn snap_pos(&self, p: Pos2) -> Pos2 {
-        pos2(
-            (p.x / self.grid_size).round() * self.grid_size,
-            (p.y / self.grid_size).round() * self.grid_size,
-        )
+        if self.snap_to_grid {
+            snap_pos_with_grid(p, self.grid_size)
+        } else {
+            p
+        }
     }
 
     fn palette_ui(&mut self, ui: &mut egui::Ui) {
@@ -1396,6 +1401,8 @@ impl RadBuilderApp {
                     ui.label("Grid Size");
                     ui.add(egui::DragValue::new(&mut self.grid_size).range(1.0..=64.0));
                 });
+                ui.checkbox(&mut self.snap_to_grid, "Snap to grid")
+                    .on_hover_text("Snap dragged and dropped widgets to the grid (hold Alt while dragging to skip)");
                 ui.horizontal(|ui| {
                     ui.label("Canvas size");
                     ui.add(egui::DragValue::new(&mut self.project.canvas_size.x));
@@ -1883,7 +1890,11 @@ impl RadBuilderApp {
 
         // Arrow keys: Nudge all selected widgets
         if !self.selected.is_empty() && (arrow_up || arrow_down || arrow_left || arrow_right) {
-            let nudge = self.grid_size.max(1.0);
+            let nudge = if self.snap_to_grid {
+                self.grid_size.max(1.0)
+            } else {
+                1.0
+            };
             let step = vec2(
                 if arrow_right { nudge } else { 0.0 } - if arrow_left { nudge } else { 0.0 },
                 if arrow_down { nudge } else { 0.0 } - if arrow_up { nudge } else { 0.0 },
@@ -2042,6 +2053,8 @@ mod tests {
                 ],
                 ..Project::default()
             },
+            grid_size: 1.0,
+            snap_to_grid: false,
             ..RadBuilderApp::default()
         };
         app.next_id = 6;
@@ -2300,6 +2313,7 @@ mod tests {
     fn the_area_picker_of_the_inspector_is_one_undo_step() {
         let mut app = nested_app();
         app.grid_size = 10.0;
+        app.snap_to_grid = true;
         app.project.widgets[0].pos = pos2(103.0, 107.0); // the Group, off the grid
         app.project.widgets[1].pos = pos2(123.0, 147.0); // its Label
         let before = app.project.clone();
@@ -2394,6 +2408,8 @@ mod tests {
                 widgets: vec![layout, first, second],
                 ..Project::default()
             },
+            grid_size: 1.0,
+            snap_to_grid: false,
             ..RadBuilderApp::default()
         };
         app.next_id = 4;
@@ -2797,6 +2813,8 @@ mod tests {
                 ],
                 ..Project::default()
             },
+            grid_size: 1.0,
+            snap_to_grid: false,
             ..RadBuilderApp::default()
         };
         app.next_id = 7;
@@ -3213,6 +3231,8 @@ mod tests {
                 ],
                 ..Project::default()
             },
+            grid_size: 1.0,
+            snap_to_grid: false,
             ..RadBuilderApp::default()
         };
         app.next_id = 6;
