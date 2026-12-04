@@ -1169,7 +1169,7 @@ impl RadBuilderApp {
                     .on_hover_text("Generate Rust code (Ctrl+G)")
                     .clicked()
                 {
-                    self.generated = self.generate_code();
+                    self.show_generated(self.generate_code());
                     ui.close_kind(egui::UiKind::Menu);
                 }
                 if ui
@@ -1178,7 +1178,7 @@ impl RadBuilderApp {
                     .clicked()
                 {
                     if let Ok(s) = self.project.to_json() {
-                        self.generated = s;
+                        self.show_generated(s);
                     }
                     ui.close_kind(egui::UiKind::Menu);
                 }
@@ -1440,7 +1440,7 @@ impl RadBuilderApp {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Generate Code").on_hover_text("Ctrl+G").clicked() {
-                    self.generated = self.generate_code();
+                    self.show_generated(self.generate_code());
                 }
                 // Preview/Edit mode toggle button
                 ui.separator();
@@ -1582,6 +1582,12 @@ impl RadBuilderApp {
                     }
                 });
         });
+    }
+
+    /// Puts `text` in the output and shows the Code tab, so a generation or an export is seen.
+    fn show_generated(&mut self, text: String) {
+        self.generated = text;
+        self.right_panel_tab = 1;
     }
 
     fn generate_code(&self) -> String {
@@ -1924,7 +1930,7 @@ impl RadBuilderApp {
 
         // Ctrl+G: Generate code
         if generate_pressed {
-            self.generated = self.generate_code();
+            self.show_generated(self.generate_code());
         }
 
         egui::TopBottomPanel::top("menubar").show(ctx, |ui| self.top_bar(ui));
@@ -2182,6 +2188,31 @@ mod tests {
 
     fn pos_of(app: &RadBuilderApp, id: u64) -> Pos2 {
         app.project.widget(WidgetId::new(id)).unwrap().pos
+    }
+
+    #[test]
+    fn generate_code_shows_the_code_tab_with_the_generated_code() {
+        let mut app = nested_app();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        assert_eq!(app.right_panel_tab, 0);
+        let at = app_text(&mut app, &ctx, &mut time, "Generate Code") + vec2(4.0, 4.0);
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![button(true, at)],
+            vec![button(false, at)],
+            Vec::new(),
+        ] {
+            app_frame(&mut app, &ctx, time, events);
+            time += 0.1;
+        }
+        assert_eq!(app.right_panel_tab, 1, "the Code tab is shown");
+        assert!(app.generated.contains("fn main"), "{}", app.generated);
+        let texts = app_frame(&mut app, &ctx, time, Vec::new());
+        assert!(
+            texts.iter().any(|(text, _)| text == "Generated Output"),
+            "the Code tab is drawn: {texts:?}"
+        );
     }
 
     #[test]
