@@ -588,3 +588,149 @@ pub fn flow_project() -> Project {
     project.panel_left_enabled = true;
     project
 }
+
+/// Fill everywhere: one widget of every kind filling both ways as a root of the canvas (a
+/// container placing its filled Label by x/y) and as a child of a Vertical (a container holding
+/// its filled Label in a flow), a Group, ScrollBox,
+/// CollapsingHeader and Window holding filled children placed by x/y (and a Group and a filled
+/// ScrollBox doing so as children of the Vertical), a Horizontal where a filled
+/// Button takes what a Label leaves, and filled roots of the left and top panels.
+pub fn fill_project() -> Project {
+    let mut project = Project::default();
+    let p = &mut project;
+    let fill = |w: &mut Widget, width: bool, height: bool| {
+        w.props.fill_width = width;
+        w.props.fill_height = height;
+    };
+    let nowhere = (999.0, 999.0);
+    let mut id = 1;
+    put(p, 1000, WidgetKind::Vertical, (400.0, 20.0), None, |_| {});
+    for (i, kind) in WidgetKind::all().iter().enumerate() {
+        let y = 20.0 + 30.0 * i as f32;
+        // The root places its children by x/y, the one in the Vertical (by default) in a flow.
+        put(p, id, *kind, (20.0, y), None, |w| {
+            fill(w, true, true);
+            w.props.flow = false;
+        });
+        put(p, id + 1, *kind, nowhere, Some(1000), |w| {
+            fill(w, true, i % 2 == 0)
+        });
+        if kind.is_container() {
+            put(
+                p,
+                id + 2,
+                WidgetKind::Label,
+                (30.0, y + 40.0),
+                Some(id),
+                |w| fill(w, true, false),
+            );
+            put(p, id + 3, WidgetKind::Label, nowhere, Some(id + 1), |w| {
+                fill(w, true, false)
+            });
+        }
+        id += 4;
+    }
+
+    // Containers placing filled children by x/y, one inside another.
+    put(p, 2000, WidgetKind::Group, (20.0, 1200.0), None, |w| {
+        w.size = egui::vec2(400.0, 300.0);
+        w.props.flow = false;
+    });
+    put(
+        p,
+        2001,
+        WidgetKind::ScrollBox,
+        (40.0, 1240.0),
+        Some(2000),
+        |w| {
+            fill(w, true, false);
+            w.props.flow = false;
+        },
+    );
+    put(
+        p,
+        2002,
+        WidgetKind::Button,
+        (50.0, 1250.0),
+        Some(2001),
+        |w| fill(w, true, false),
+    );
+    put(
+        p,
+        2003,
+        WidgetKind::CollapsingHeader,
+        (40.0, 1400.0),
+        Some(2000),
+        |w| {
+            w.props.checked = true;
+            w.props.flow = false;
+        },
+    );
+    put(
+        p,
+        2004,
+        WidgetKind::TextArea,
+        (60.0, 1430.0),
+        Some(2003),
+        |w| fill(w, true, true),
+    );
+    put(p, 2005, WidgetKind::Window, (500.0, 1200.0), None, |w| {
+        w.props.flow = false;
+    });
+    put(
+        p,
+        2006,
+        WidgetKind::Placeholder,
+        (510.0, 1250.0),
+        Some(2005),
+        |w| fill(w, true, true),
+    );
+
+    // Containers in a flow placing filled children by x/y: the room is the stored content size,
+    // or what egui has left on an axis the container fills.
+    put(p, 2100, WidgetKind::Group, nowhere, Some(1000), |w| {
+        w.props.flow = false;
+    });
+    put(
+        p,
+        2101,
+        WidgetKind::Button,
+        (1009.0, 1030.0),
+        Some(2100),
+        |w| fill(w, true, true),
+    );
+    put(p, 2102, WidgetKind::ScrollBox, nowhere, Some(1000), |w| {
+        w.props.flow = false;
+        fill(w, true, false);
+    });
+    put(
+        p,
+        2103,
+        WidgetKind::Label,
+        (1005.0, 1005.0),
+        Some(2102),
+        |w| fill(w, true, false),
+    );
+
+    // What a row has left after a label.
+    put(p, 3000, WidgetKind::Horizontal, (20.0, 1600.0), None, |w| {
+        w.size = egui::vec2(400.0, 40.0);
+    });
+    put(p, 3001, WidgetKind::Label, nowhere, Some(3000), |_| {});
+    put(p, 3002, WidgetKind::Button, nowhere, Some(3000), |w| {
+        fill(w, true, false)
+    });
+
+    // Roots of dock panels.
+    put(p, 4000, WidgetKind::Placeholder, (5.0, 10.0), None, |w| {
+        w.area = DockArea::Left;
+        fill(w, false, true);
+    });
+    put(p, 4001, WidgetKind::Button, (5.0, 5.0), None, |w| {
+        w.area = DockArea::Top;
+        fill(w, true, false);
+    });
+    project.panel_left_enabled = true;
+    project.panel_top_enabled = true;
+    project
+}

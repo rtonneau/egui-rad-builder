@@ -27,17 +27,39 @@
 //! are not greyed, its children are, one by one, so that they stay selectable (a disabled `Ui`
 //! registers no selection strips).
 //!
-//! In edit mode every widget has a selection outline, and the four edge strips around its rect
-//! select it. A widget placed absolutely is also resized by the handle at its bottom-right
-//! corner; a widget in a flow is selected by the strips around the rect egui gave it, and has no
-//! handle: its place is its order in the container.
+//! A widget with `fill_width` (`fill_height`) is drawn with that axis stretched
+//! ([`Widget::filled_size`], the one rule of Fill): placed by x/y, from its x (y) to the far edge
+//! of its parent's content (`Widget::content_rect`, of the parent as drawn, so a filled child of
+//! a filled container follows it), the Canvas or the room of the dock panel for a root; in a flow,
+//! over the room left in the layout. The generated code reads the same room at run time, so it
+//! stretches with the window. The resize handles that would change a filled axis are hidden.
 //!
-//! Every widget is dragged by its strips: one placed by x/y follows the pointer, one in a flow
-//! stays where it is, and the caller shows where the drag would drop and applies the drop when
+//! In edit mode every widget has a selection outline, and the four edge strips around its rect
+//! select it. A selected widget placed absolutely, without `lock_size`, also has 8 resize handles
+//! (corners and edge middles; the new rect is `resize_rect`: Shift resizes about the centre,
+//! `keep_aspect` keeps the ratio, Alt skips the grid). A widget in a flow is selected by the strips
+//! around the rect egui gave it, and has no handle: its place is its order in the container.
+//!
+//! Every widget is dragged by its strips: one placed by x/y follows the pointer (a selected one
+//! takes the other selected widgets placed by x/y along, by the same offset; one with
+//! `lock_position` does not move), one in a flow stays where it is, and the caller shows where the
+//! drag would drop and applies the drop when
 //! [`CanvasOutput::drag`](crate::canvas::CanvasOutput::drag) reports the release. The drop target
 //! (the deepest container under the pointer, and the slot in a flow) is the pure function
 //! [`resolve_drop`](crate::canvas::resolve_drop), and [`paint_drop_target`](crate::canvas::paint_drop_target)
 //! draws it.
+//!
+//! The Canvas edge is drawn, the central panel outside it is dimmed and its size is written in its
+//! bottom-right corner; a widget that leaves the Canvas is kept, with a warning outline. In edit
+//! mode the strips just outside its right and bottom edges and the handle at its corner resize it.
+//!
+//! In edit mode a drag that starts on no strip, handle or interactive widget of a panel (empty
+//! Canvas, an empty panel area, the background of a container) draws a selection box: the
+//! selection becomes the widgets whose drawn rect lies wholly inside it
+//! ([`box_selection`](crate::canvas::box_selection)), or with Alt held every widget it touches,
+//! and with Shift held these are added to the selection present when the drag began. A click
+//! there without a drag clears the selection, unless Shift is held. The sense of the box is
+//! registered first in each panel, so that everything else wins over it.
 
 use crate::codegen::{grid_rows, has_default_height, has_default_size, has_default_width};
 use crate::ops;
@@ -54,6 +76,384 @@ use std::collections::{HashMap, HashSet};
 /// Width of the selection strips around a widget, in points.
 pub const STRIP_WIDTH: f32 = 6.0;
 
+/// The grid lines are not drawn when they would be closer than this, in points.
+pub const MIN_GRID_LINE_SPACING: f32 = 4.0;
+
+/// Width of the strips just outside the right and bottom edges of the Canvas that resize it, and
+/// side of the handle at its corner, in points. The strips of a widget flush with the edge lie
+/// over the inner part of them ([`STRIP_WIDTH`]): the widget keeps its strips, and the outer part
+/// of the edge still resizes the Canvas.
+pub const CANVAS_STRIP_WIDTH: f32 = 10.0;
+
+/// The smallest Canvas, in points, either way.
+pub const MIN_CANVAS_SIZE: f32 = 100.0;
+
+/// The outline of a widget that does not lie wholly inside the Canvas.
+pub const OUTSIDE_CANVAS: Color32 = Color32::ORANGE;
+
+/// A widget drag as it started: where the widget was and how far the pointer has gone since. The
+/// position is always computed from these two (`snap(start + total)`), never from the previous
+/// position, so a drag made of many deltas smaller than the grid still moves the widget.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DragGesture {
+    /// The position of the widget when the drag started.
+    pub start: Pos2,
+    /// The sum of the pointer deltas since then.
+    pub total: Vec2,
+}
+
+impl DragGesture {
+    pub fn new(start: Pos2) -> Self {
+        Self {
+            start,
+            total: Vec2::ZERO,
+        }
+    }
+
+    /// Adds a frame's pointer delta.
+    pub fn add(&mut self, delta: Vec2) {
+        self.total += delta;
+    }
+
+    /// Where the dragged widget goes: the start plus the total offset, snapped to `grid` when it
+    /// is `Some`, then kept inside `[0, max]`.
+    pub fn target(&self, grid: Option<f32>, max: Vec2) -> Pos2 {
+        let mut p = self.start + self.total;
+        if let Some(grid) = grid {
+            p = snap_pos_with_grid(p, grid);
+        }
+        pos2(
+            p.x.clamp(0.0, max.x.max(0.0)),
+            p.y.clamp(0.0, max.y.max(0.0)),
+        )
+    }
+}
+
+/// The part of the Canvas a canvas resize drags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CanvasEdge {
+    /// The right edge: the width.
+    Right,
+    /// The bottom edge: the height.
+    Bottom,
+    /// The handle at the bottom-right corner: both.
+    Corner,
+}
+
+impl CanvasEdge {
+    /// The Canvas size a drag of this edge gives. `gesture` started at the size as a point
+    /// (`pos2(width, height)`); the dragged side is the start plus the total offset, snapped to
+    /// `grid` when it is `Some`, and no side is under [`MIN_CANVAS_SIZE`].
+    pub fn resize(self, gesture: &DragGesture, grid: Option<f32>) -> Vec2 {
+        let target = gesture.target(grid, Vec2::splat(f32::INFINITY));
+        let start = gesture.start;
+        let (x, y) = match self {
+            Self::Right => (target.x, start.y),
+            Self::Bottom => (start.x, target.y),
+            Self::Corner => (target.x, target.y),
+        };
+        vec2(x.max(MIN_CANVAS_SIZE), y.max(MIN_CANVAS_SIZE))
+    }
+}
+
+/// The Canvas size that fills `view`, the visible room of the central panel: whole points, and no
+/// side under [`MIN_CANVAS_SIZE`]. View → Fit canvas to view sets it.
+pub fn fitted_canvas_size(view: Vec2) -> Vec2 {
+    vec2(
+        view.x.floor().max(MIN_CANVAS_SIZE),
+        view.y.floor().max(MIN_CANVAS_SIZE),
+    )
+}
+
+/// The smallest widget a resize handle makes, in points.
+pub const MIN_WIDGET_SIZE: Vec2 = vec2(20.0, 16.0);
+
+/// The outline of a selection box; it is filled with the same colour, translucent.
+pub const BOX_SELECT: Color32 = Color32::from_rgb(110, 170, 255);
+
+/// Side of the square drawn for a resize handle, in points.
+pub const HANDLE_SIZE: f32 = 8.0;
+
+/// Side of the square in which a resize handle senses the pointer: a point more than the drawn
+/// square on each side.
+pub const HANDLE_HIT: f32 = HANDLE_SIZE + 2.0;
+
+/// One of the 8 resize handles of a selected widget: the 4 corners and the middles of the 4 edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ResizeHandle {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
+
+impl ResizeHandle {
+    pub const ALL: [Self; 8] = [
+        Self::TopLeft,
+        Self::Top,
+        Self::TopRight,
+        Self::Right,
+        Self::BottomRight,
+        Self::Bottom,
+        Self::BottomLeft,
+        Self::Left,
+    ];
+
+    /// The sides the handle drags, per axis: `-1` the left (top) edge, `1` the right (bottom)
+    /// edge, `0` none (an edge handle leaves the other axis alone).
+    pub fn sides(self) -> (f32, f32) {
+        match self {
+            Self::TopLeft => (-1.0, -1.0),
+            Self::Top => (0.0, -1.0),
+            Self::TopRight => (1.0, -1.0),
+            Self::Right => (1.0, 0.0),
+            Self::BottomRight => (1.0, 1.0),
+            Self::Bottom => (0.0, 1.0),
+            Self::BottomLeft => (-1.0, 1.0),
+            Self::Left => (-1.0, 0.0),
+        }
+    }
+
+    /// Whether a drag of the handle leaves the top-left corner where it is: the right, bottom and
+    /// bottom-right handles, the only ones of a widget with `lock_position`.
+    pub fn keeps_origin(self) -> bool {
+        let (sx, sy) = self.sides();
+        sx >= 0.0 && sy >= 0.0
+    }
+
+    /// Whether a drag of the handle changes a filled axis (`fill_width` is `x`, `fill_height`
+    /// `y`): such a handle is hidden, the parent sizes that axis.
+    pub fn changes_filled_axis(self, x: bool, y: bool) -> bool {
+        let (sx, sy) = self.sides();
+        (sx != 0.0 && x) || (sy != 0.0 && y)
+    }
+
+    /// Where the handle of a widget whose strips lie around `rect` lies: on their middle line.
+    pub fn center(self, rect: Rect) -> Pos2 {
+        self.center_at(rect, STRIP_WIDTH / 2.0)
+    }
+
+    /// Where the handle of a container in a flow lies, whose strips lie around `zone`, the rect
+    /// with the strips of its children: far enough out that the whole hit rect of the handle
+    /// stays outside `zone`, off the strips of the children.
+    pub fn center_outside(self, zone: Rect) -> Pos2 {
+        self.center_at(zone, HANDLE_HIT / 2.0)
+    }
+
+    /// The handle on `rect` expanded by `gap`.
+    fn center_at(self, rect: Rect, gap: f32) -> Pos2 {
+        let r = rect.expand(gap);
+        let (sx, sy) = self.sides();
+        r.center() + vec2(sx * r.width() / 2.0, sy * r.height() / 2.0)
+    }
+
+    fn cursor(self) -> egui::CursorIcon {
+        use egui::CursorIcon::*;
+        match self {
+            Self::TopLeft | Self::BottomRight => ResizeNwSe,
+            Self::TopRight | Self::BottomLeft => ResizeNeSw,
+            Self::Top | Self::Bottom => ResizeVertical,
+            Self::Left | Self::Right => ResizeHorizontal,
+        }
+    }
+}
+
+/// How the modifiers held during a resize change it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ResizeModifiers {
+    /// Shift: the widget grows or shrinks about its centre, both opposite sides moving.
+    pub symmetric: bool,
+    /// The grid the size snaps to; `None` when snapping is off or Alt is held.
+    pub grid: Option<f32>,
+    /// `lock_position`: the top-left corner stays, whatever the handle and Shift.
+    pub pinned: bool,
+}
+
+/// The rect a drag of `handle` by `offset` (the pointer's distance from the press) gives a widget
+/// whose rect was `start` when the drag began, all in the coordinates of its dock area.
+///
+/// The dragged sides move by the offset (both opposite sides, about the centre, when
+/// `modifiers.symmetric`); the other sides stay. The new size is snapped to `modifiers.grid`. With
+/// `keep_aspect` the ratio of `start` is kept: a corner follows the axis that changed more, an
+/// edge handle adjusts the other axis about the centre. With `modifiers.pinned` the top-left corner
+/// stays whatever the handle, Shift and the ratio: only the right and bottom sides move. The rect stays inside `bounds` (a
+/// widget that already crossed it is not made to shrink, only kept from growing further across),
+/// and no side is under `min`.
+pub(crate) fn resize_rect(
+    start: Rect,
+    handle: ResizeHandle,
+    offset: Vec2,
+    modifiers: ResizeModifiers,
+    keep_aspect: bool,
+    min: Vec2,
+    bounds: Rect,
+) -> Rect {
+    let (sx, sy) = handle.sides();
+    let symmetric = modifiers.symmetric && !modifiers.pinned;
+    let grow = if symmetric { 2.0 } else { 1.0 };
+    let snap = |v: f32| match modifiers.grid {
+        Some(g) if g > 0.0 => (v / g).round() * g,
+        _ => v,
+    };
+    // A dragged axis: the start plus the offset (twice it about the centre), snapped; at least the
+    // minimum, so that the ratio below never divides by nothing.
+    let length = |s: f32, now: f32, by: f32, least: f32| -> f32 {
+        if s == 0.0 {
+            now
+        } else {
+            snap(now + grow * s * by).max(least)
+        }
+    };
+    let mut w = length(sx, start.width(), offset.x, min.x);
+    let mut h = length(sy, start.height(), offset.y, min.y);
+    let ratio = start.width() / start.height();
+    let aspect = keep_aspect && ratio.is_finite() && ratio > 0.0;
+    if aspect {
+        let by_width = match (sx != 0.0, sy != 0.0) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => (w / start.width() - 1.0).abs() >= (h / start.height() - 1.0).abs(),
+        };
+        if by_width {
+            h = w / ratio;
+        } else {
+            w = h * ratio;
+        }
+    }
+
+    // Each axis is anchored at the side that stays (the low one when pinned), or at the centre
+    // when both sides move (Shift) or neither is dragged.
+    #[derive(Clone, Copy)]
+    enum Anchor {
+        Low,
+        Centre,
+        High,
+    }
+    let anchor = |s: f32| {
+        if modifiers.pinned || s > 0.0 && !symmetric {
+            Anchor::Low
+        } else if symmetric || s == 0.0 {
+            Anchor::Centre
+        } else {
+            Anchor::High
+        }
+    };
+    let (mx, my) = (anchor(sx), anchor(sy));
+    let anchored = |m: Anchor, lo: f32, hi: f32| -> f32 {
+        match m {
+            Anchor::Low => lo,
+            Anchor::Centre => (lo + hi) / 2.0,
+            Anchor::High => hi,
+        }
+    };
+    let ax = anchored(mx, start.min.x, start.max.x);
+    let ay = anchored(my, start.min.y, start.max.y);
+    // The largest size that keeps the rect inside `bounds` from its anchor; a widget that already
+    // crosses the bounds may keep its size.
+    let room = |m: Anchor, a: f32, lo: f32, hi: f32, now: f32| -> f32 {
+        let fits = match m {
+            Anchor::Low => hi - a,
+            Anchor::Centre => 2.0 * (a - lo).min(hi - a),
+            Anchor::High => a - lo,
+        };
+        fits.max(now)
+    };
+    let max_w = room(mx, ax, bounds.min.x, bounds.max.x, start.width());
+    let max_h = room(my, ay, bounds.min.y, bounds.max.y, start.height());
+    if aspect {
+        let fit = (max_w / w).min(max_h / h).min(1.0);
+        if fit.is_finite() && fit > 0.0 {
+            w *= fit;
+            h *= fit;
+        }
+        let grow_to_min = (min.x / w).max(min.y / h).max(1.0);
+        if grow_to_min.is_finite() {
+            w *= grow_to_min;
+            h *= grow_to_min;
+        }
+    } else {
+        w = w.min(max_w).max(min.x);
+        h = h.min(max_h).max(min.y);
+    }
+
+    let place = |m: Anchor, a: f32, len: f32| -> f32 {
+        match m {
+            Anchor::Low => a,
+            Anchor::Centre => a - len / 2.0,
+            Anchor::High => a - len,
+        }
+    };
+    Rect::from_min_size(pos2(place(mx, ax, w), place(my, ay, h)), vec2(w, h))
+}
+
+/// A drag of the widgets that move together: the selected widgets placed by x/y, when the grabbed
+/// one is selected, or the grabbed one alone.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GroupMove {
+    /// The widget whose strips are dragged.
+    pub grabbed: WidgetId,
+    /// Its drag: where it was and the pointer's offset since the press.
+    pub gesture: DragGesture,
+    /// Its size and the room of its dock area: it stays inside. A filled axis counts at
+    /// [`MIN_WIDGET_SIZE`]: it ends at the far edge wherever the widget lies.
+    pub grabbed_size: Vec2,
+    pub grabbed_bounds: Vec2,
+    /// The widgets that move, none nested in another (the nested ones move with them): each with
+    /// its position when the drag began, its size (a filled axis at [`MIN_WIDGET_SIZE`]) and the
+    /// room of its dock area.
+    pub members: Vec<(WidgetId, Pos2, Vec2, Vec2)>,
+}
+
+impl GroupMove {
+    /// Whether the grabbed widget moves alone. Only then is the drag a drop that may nest it in a
+    /// container or take it out of one ([`CanvasOutput::drag`]); a group, or a widget carried by
+    /// a selected container around it, is only moved.
+    pub fn alone(&self) -> bool {
+        matches!(self.members.as_slice(), [(only, ..)] if *only == self.grabbed)
+    }
+
+    /// The offset every member moves by: the one the grabbed widget gets from its drag (snapped to
+    /// `grid`, inside its area), then cut so that no member leaves its area further than it was.
+    pub fn offset(&self, grid: Option<f32>) -> Vec2 {
+        let target = self
+            .gesture
+            .target(grid, self.grabbed_bounds - self.grabbed_size);
+        let mut d = target - self.gesture.start;
+        for &(_, start, size, bounds) in &self.members {
+            let lo = (-start.to_vec2()).min(Vec2::ZERO);
+            let hi = (bounds - size - start.to_vec2()).max(Vec2::ZERO);
+            d = d.max(lo).min(hi);
+        }
+        d
+    }
+}
+
+/// A drag of a resize handle: the rect of the widget when it began, in the coordinates of its dock
+/// area, and the pointer's offset since the press.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ResizeGesture {
+    pub start: Rect,
+    pub total: Vec2,
+}
+
+/// The fill of the resize handles.
+pub const RESIZE_HANDLE: Color32 = Color32::from_rgb(100, 160, 255);
+
+/// The index of the surface of `area` in [`Canvas::area_bounds`].
+fn surface(area: DockArea) -> usize {
+    match area {
+        DockArea::Top => 0,
+        DockArea::Bottom => 1,
+        DockArea::Left => 2,
+        DockArea::Right => 3,
+        DockArea::Center | DockArea::Free => 4,
+    }
+}
+
 /// What [`show`] needs besides the project and the selection.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CanvasOptions {
@@ -61,17 +461,25 @@ pub struct CanvasOptions {
     pub grid_size: f32,
     /// Whether to draw the grid lines.
     pub show_grid: bool,
+    /// Whether a dragged widget snaps to the grid (Alt held while dragging skips it).
+    pub snap_to_grid: bool,
     /// Edit mode (selection handles, dragging and resizing) rather than preview mode, which draws
     /// the widgets to be used.
     pub edit_mode: bool,
+    /// Whether to show the Canvas edge: its border, the central panel dimmed outside it, its
+    /// `W × H` label, and a warning outline on the widgets that leave it. The PNG renderer, which
+    /// draws the generated app, turns it off.
+    pub canvas_edge: bool,
 }
 
 impl Default for CanvasOptions {
     fn default() -> Self {
         Self {
-            grid_size: 1.0,
+            grid_size: 8.0,
             show_grid: false,
+            snap_to_grid: true,
             edit_mode: true,
+            canvas_edge: true,
         }
     }
 }
@@ -84,6 +492,11 @@ pub struct AreaGeometry {
     /// The content origin: where `x = 0, y = 0` of the widgets of the area lies. It is the origin
     /// the generated code places them from.
     pub origin: Pos2,
+    /// The content size of the area from `origin`: the room of its filled roots (Fill) and the
+    /// content of Fit to parent for a root. The Canvas size for the central area, the room left
+    /// in the panel (`ui.available_size()` at its top, as the generated code reads it) for a dock
+    /// panel.
+    pub room: Vec2,
 }
 
 /// Where the dock areas of the last frame lie; an area that is not enabled has none.
@@ -138,8 +551,13 @@ pub struct CanvasOutput {
     /// A widget that was not drawn (a project with a widget in a disabled area) has none.
     pub drawn: HashMap<WidgetId, Rect>,
     /// The widget being dragged by its selection strips, if any: the caller decides where it
-    /// lands ([`resolve_drop`]) and applies the drop when `released`.
+    /// lands ([`resolve_drop`]) and applies the drop when `released`. A drag that moves several
+    /// widgets (the selection, or a widget with a selected container around it) is no drop, and
+    /// neither is a drag of a widget placed by x/y with `lock_position`: they report none.
     pub drag: Option<WidgetDrag>,
+    /// The visible room of the central panel, where the Canvas starts: View → Fit canvas to view
+    /// sizes the Canvas to it ([`fitted_canvas_size`]).
+    pub view: Option<Rect>,
 }
 
 /// A widget dragged by the strips around it.
@@ -174,9 +592,14 @@ pub fn show(
         project.panel_left_enabled,
         project.panel_right_enabled,
     ];
-    let canvas_size = project.canvas_size;
     let mut canvas = Canvas::new(project, selected, *options);
+    let bounds_id = Id::new("rb_area_bounds");
+    canvas.area_bounds = ctx
+        .data(|d| d.get_temp::<[Option<Vec2>; 5]>(bounds_id))
+        .unwrap_or_default();
+    canvas.area_bounds[surface(DockArea::Center)] = Some(canvas.project.canvas_size);
     let mut areas = CanvasAreas::default();
+    let mut view = None;
 
     if enabled[0] {
         egui::TopBottomPanel::top("rb_top")
@@ -207,35 +630,119 @@ pub fn show(
             });
     }
     egui::CentralPanel::default().show(ctx, |ui| {
+        view = Some(ui.max_rect());
+        let origin = ui.min_rect().min;
+        // The box selection senses the panel before anything else, so that everything wins.
+        canvas.box_sense(ui, surface(DockArea::Center));
+        // The edges are registered before the widgets, so that the strips of a widget flush with
+        // the edge lie over them (see `CANVAS_STRIP_WIDTH`). A drag of one resizes the Canvas,
+        // which this frame already draws at its new size.
+        if canvas.options.edit_mode {
+            let rect = Rect::from_min_size(origin, canvas.project.canvas_size);
+            canvas.canvas_edges(ui, rect);
+        }
         // Fixed canvas to mirror the generated app.
-        let rect = Rect::from_min_size(ui.min_rect().min, canvas_size);
+        let rect = Rect::from_min_size(origin, canvas.project.canvas_size);
         areas.center = Some(AreaGeometry {
             rect,
             origin: rect.min,
+            room: rect.size(),
         });
+        if canvas.options.canvas_edge {
+            dim_outside(ui, rect);
+            canvas.canvas_rect = Some(rect);
+        }
         ui.allocate_painter(rect.size(), Sense::hover());
         canvas.bounds = rect.size();
+        canvas.area_bounds[surface(DockArea::Center)] = Some(canvas.bounds);
         if canvas.options.show_grid {
             draw_grid(ui, rect, canvas.options.grid_size);
         }
+        if canvas.options.canvas_edge {
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(1.0_f32, Color32::from_gray(140)),
+                StrokeKind::Outside,
+            );
+        }
         for area in [DockArea::Center, DockArea::Free] {
-            canvas.draw_roots(ui, area, rect.min);
+            canvas.draw_roots(ui, area, rect.min, rect.size());
+        }
+        canvas.resize_handles(ui);
+        if canvas.options.canvas_edge {
+            size_label(ui, rect);
         }
     });
+    // A panel that is not shown has no room.
+    for (shown, i) in enabled.into_iter().zip(0..) {
+        if !shown {
+            canvas.area_bounds[i] = None;
+        }
+    }
+    let area_bounds = canvas.area_bounds;
+    ctx.data_mut(|d| d.insert_temp(bounds_id, area_bounds));
+    // Every widget has its drawn rect now: the box selects among all of them.
+    canvas.box_select(ctx);
     CanvasOutput {
         areas,
         drawn: canvas.drawn,
         drag: canvas.drag,
+        view,
     }
+}
+
+/// Dims the central panel outside the Canvas `canvas`.
+fn dim_outside(ui: &Ui, canvas: Rect) {
+    let panel = ui.clip_rect();
+    let fill = Color32::from_black_alpha(70);
+    // Above and below the Canvas the whole width, beside it its height.
+    let pieces = [
+        Rect::from_min_max(panel.min, pos2(panel.max.x, canvas.min.y)),
+        Rect::from_min_max(pos2(panel.min.x, canvas.max.y), panel.max),
+        Rect::from_min_max(
+            pos2(panel.min.x, canvas.min.y),
+            pos2(canvas.min.x, canvas.max.y),
+        ),
+        Rect::from_min_max(
+            pos2(canvas.max.x, canvas.min.y),
+            pos2(panel.max.x, canvas.max.y),
+        ),
+    ];
+    for piece in pieces {
+        if piece.is_positive() {
+            ui.painter().rect_filled(piece, 0.0, fill);
+        }
+    }
+}
+
+/// The text of the size label of a Canvas of `size`.
+fn size_text(size: Vec2) -> String {
+    format!("{} × {}", size.x.round(), size.y.round())
+}
+
+/// Writes the size of the Canvas `canvas` in its bottom-right corner, over the widgets.
+fn size_label(ui: &Ui, canvas: Rect) {
+    ui.painter().text(
+        canvas.max - vec2(4.0, 2.0),
+        egui::Align2::RIGHT_BOTTOM,
+        size_text(canvas.size()),
+        egui::FontId::proportional(11.0),
+        ui.visuals().weak_text_color(),
+    );
 }
 
 /// Draws the grid lines inside `rect`, `grid` points apart.
 fn draw_grid(ui: &Ui, rect: Rect, grid: f32) {
+    // Lines closer than this are a haze, not a guide.
+    if grid < MIN_GRID_LINE_SPACING {
+        return;
+    }
     let painter = ui.painter_at(rect);
     let g = grid.max(1.0);
     let cols = (rect.width() / g) as i32;
     let rows = (rect.height() / g) as i32;
-    let stroke = Stroke::new(1.0_f32, Color32::from_gray(40));
+    let stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(10));
     for c in 0..=cols {
         let x = rect.left() + c as f32 * g;
         painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], stroke);
@@ -257,6 +764,13 @@ struct Canvas<'a> {
     roots: Vec<(DockArea, Vec<usize>)>,
     /// The size of the area being drawn: a dragged or resized widget stays inside it.
     bounds: Vec2,
+    /// The room of each surface (the four panels, then the canvas) as last drawn: the widgets of
+    /// a group move stay inside theirs. A panel not drawn yet in this frame has the room of the
+    /// previous one.
+    area_bounds: [Option<Vec2>; 5],
+    /// The Canvas on the screen while the central panel is drawn and its edge is shown: a widget
+    /// that does not lie wholly inside it gets the warning outline.
+    canvas_rect: Option<Rect>,
     /// Whether a container being drawn is disabled: its children are drawn disabled one by one,
     /// not in one disabled scope, because a disabled `Ui` would not register the selection strips
     /// of the children.
@@ -266,6 +780,47 @@ struct Canvas<'a> {
     zones: HashMap<WidgetId, Rect>,
     /// The widget being dragged by its strips.
     drag: Option<WidgetDrag>,
+    /// The resize handles to register once every widget of the panel being drawn has its strips.
+    pending_handles: Vec<PendingHandles>,
+    /// What the pointer did to the box selection sense of the panels in this frame.
+    box_events: BoxEvents,
+}
+
+/// What the pointer did to the box selection sense of the panels ([`Canvas::box_sense`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct BoxEvents {
+    /// A box began: the rect of the sense of its panel, which bounds the box.
+    started: Option<Rect>,
+    dragged: bool,
+    stopped: bool,
+    /// A click without a drag.
+    clicked: bool,
+}
+
+/// A selection box being dragged, kept from frame to frame.
+#[derive(Clone, Debug)]
+struct BoxGesture {
+    /// Where the button was pressed.
+    start: Pos2,
+    /// The sense of the panel it started in: the box stays inside it.
+    surface: Rect,
+    /// The selection when the drag began, which Shift adds to.
+    base: Vec<WidgetId>,
+}
+
+/// The resize handles of a selected widget, waiting for [`Canvas::resize_handles`].
+struct PendingHandles {
+    /// The widget.
+    index: usize,
+    /// The rect the handles lie around: the rect of the widget, or for a container in a flow the
+    /// rect with the strips of its children, so that its handles stay off them.
+    around: Rect,
+    /// Whether `around` holds the strips of children: the handles then lie wholly outside it.
+    outside: bool,
+    /// The room of its dock area.
+    bounds: Vec2,
+    /// The clip rect of the `Ui` it was drawn in (a scroll box clips its children).
+    clip: Rect,
 }
 
 impl<'a> Canvas<'a> {
@@ -305,19 +860,179 @@ impl<'a> Canvas<'a> {
             kids,
             roots,
             bounds: Vec2::ZERO,
+            area_bounds: [None; 5],
+            canvas_rect: None,
             inherited_disabled: false,
             drawn: HashMap::new(),
             zones: HashMap::new(),
             drag: None,
+            pending_handles: Vec::new(),
+            box_events: BoxEvents::default(),
         }
+    }
+
+    /// Registers the sense of the box selection over the panel in `ui` (`key` tells the panels
+    /// apart), in edit mode. It comes before every other sense of the panel, which then wins the
+    /// hit test, and it keeps off the resize lines of the dock panels around it.
+    fn box_sense(&mut self, ui: &Ui, key: usize) {
+        if !self.options.edit_mode {
+            return;
+        }
+        let grab = ui.style().interaction.resize_grab_radius_side + 1.0;
+        let rect = ui.max_rect().intersect(ui.clip_rect().shrink(grab));
+        if !rect.is_positive() {
+            return;
+        }
+        let resp = ui.interact(
+            rect,
+            Id::new(("rb_box_select", key)),
+            Sense::click_and_drag(),
+        );
+        let events = &mut self.box_events;
+        if resp.drag_started() {
+            events.started = Some(rect);
+        }
+        events.dragged |= resp.dragged();
+        events.stopped |= resp.drag_stopped();
+        events.clicked |= resp.clicked();
+    }
+
+    /// Applies what the pointer did to the box selection in this frame, once every widget has its
+    /// drawn rect: a click clears the selection (not with Shift), and while a box is dragged the
+    /// selection is its [`box_selection`], and the box is painted over everything.
+    fn box_select(&mut self, ctx: &egui::Context) {
+        let gesture_id = Id::new("rb_box_gesture");
+        if !self.options.edit_mode {
+            ctx.data_mut(|d| d.remove::<BoxGesture>(gesture_id));
+            return;
+        }
+        let events = self.box_events;
+        let (alt, shift) = ctx.input(|i| (i.modifiers.alt, i.modifiers.shift));
+        if events.clicked && !shift {
+            self.selected.clear();
+        }
+        if let Some(surface) = events.started {
+            let start = ctx
+                .input(|i| i.pointer.press_origin().or(i.pointer.interact_pos()))
+                .unwrap_or(surface.min);
+            let gesture = BoxGesture {
+                start,
+                surface,
+                base: self.selected.clone(),
+            };
+            ctx.data_mut(|d| d.insert_temp(gesture_id, gesture));
+        }
+        if !(events.dragged || events.stopped) {
+            return;
+        }
+        let Some(gesture) = ctx.data_mut(|d| d.get_temp::<BoxGesture>(gesture_id)) else {
+            return;
+        };
+        let now = ctx
+            .input(|i| i.pointer.interact_pos())
+            .unwrap_or(gesture.start);
+        let rect = Rect::from_two_pos(gesture.start, now).intersect(gesture.surface);
+        *self.selected = box_selection(
+            self.project,
+            &self.drawn,
+            rect,
+            alt,
+            shift.then_some(gesture.base.as_slice()),
+        );
+        if events.stopped {
+            ctx.data_mut(|d| d.remove::<BoxGesture>(gesture_id));
+            return;
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            Id::new("rb_box_select_paint"),
+        ));
+        let [r, g, b, _] = BOX_SELECT.to_array();
+        painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(r, g, b, 40));
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0_f32, BOX_SELECT),
+            StrokeKind::Inside,
+        );
+    }
+
+    /// The strips just outside the right and bottom edges of the Canvas `rect` and the handle at
+    /// its corner: a drag of one resizes the Canvas (`project.canvas_size`) from its size when the
+    /// drag began plus the pointer's offset from the press, snapped to the grid unless Alt is held
+    /// or snapping is off. The application makes the whole drag one undo step.
+    fn canvas_edges(&mut self, ui: &mut Ui, rect: Rect) {
+        let w = CANVAS_STRIP_WIDTH;
+        let corner = Rect::from_min_size(rect.max, vec2(w, w));
+        let edges = [
+            (
+                CanvasEdge::Right,
+                Rect::from_min_max(
+                    pos2(rect.max.x, rect.min.y),
+                    pos2(rect.max.x + w, rect.max.y),
+                ),
+                egui::CursorIcon::ResizeHorizontal,
+            ),
+            (
+                CanvasEdge::Bottom,
+                Rect::from_min_max(
+                    pos2(rect.min.x, rect.max.y),
+                    pos2(rect.max.x, rect.max.y + w),
+                ),
+                egui::CursorIcon::ResizeVertical,
+            ),
+            (CanvasEdge::Corner, corner, egui::CursorIcon::ResizeNwSe),
+        ];
+        let gesture_id = Id::new("rb_canvas_resize_gesture");
+        // Alt skips the snapping for this drag.
+        let alt = ui.ctx().input(|i| i.modifiers.alt);
+        let grid = (self.options.snap_to_grid && !alt).then_some(self.options.grid_size);
+        // The strips sense clicks too: egui gives a press on a drag-only strip to a clickable
+        // widget near it whose rect the strip contains, the strip of a widget flush with the edge.
+        let sense = Sense::click_and_drag();
+        for (edge, strip, cursor) in edges {
+            let resp = ui.interact(strip, Id::new(("rb_canvas_edge", edge)), sense);
+            if resp.hovered() || resp.dragged() {
+                ui.ctx().set_cursor_icon(cursor);
+            }
+            if resp.drag_started() {
+                ui.ctx().data_mut(|d| d.remove::<DragGesture>(gesture_id));
+            }
+            if resp.dragged() {
+                let size = self.project.canvas_size;
+                let mut gesture = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp::<DragGesture>(gesture_id))
+                    .unwrap_or_else(|| DragGesture::new(pos2(size.x, size.y)));
+                // As for a widget drag, the offset is the pointer's distance from the press.
+                match ui
+                    .ctx()
+                    .input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
+                {
+                    (Some(origin), Some(now)) => gesture.total = now - origin,
+                    _ => gesture.add(resp.drag_delta()),
+                }
+                self.project.canvas_size = edge.resize(&gesture, grid);
+                ui.ctx().data_mut(|d| d.insert_temp(gesture_id, gesture));
+            }
+            if resp.drag_stopped() {
+                ui.ctx().data_mut(|d| d.remove::<DragGesture>(gesture_id));
+            }
+        }
+        ui.painter()
+            .rect_filled(corner.shrink(1.0), 2.0, Color32::from_gray(150));
     }
 
     /// Draws a dock panel: its widgets, placed from the content origin of the panel.
     fn panel(&mut self, ui: &mut Ui, area: DockArea) -> AreaGeometry {
         let rect = ui.clip_rect();
         let origin = ui.min_rect().min;
+        // The room of the filled roots, read where the generated code reads it.
+        let room = ui.available_size();
+        self.box_sense(ui, surface(area));
         // The widgets lie from the content origin, so the room they have ends at the panel's edge.
         self.bounds = (rect.max - origin).max(Vec2::ZERO);
+        self.area_bounds[surface(area)] = Some(self.bounds);
         if self.options.show_grid {
             draw_grid(
                 ui,
@@ -325,13 +1040,15 @@ impl<'a> Canvas<'a> {
                 self.options.grid_size,
             );
         }
-        self.draw_roots(ui, area, origin);
-        AreaGeometry { rect, origin }
+        self.draw_roots(ui, area, origin, room);
+        self.resize_handles(ui);
+        AreaGeometry { rect, origin, room }
     }
 
     /// Draws the widgets of `area` that are not nested, in z order (equal z in list order: the
-    /// later is painted over the earlier), placed from `origin`.
-    fn draw_roots(&mut self, ui: &mut Ui, area: DockArea, origin: Pos2) {
+    /// later is painted over the earlier), placed from `origin`; `room` is the content size of
+    /// the area, where a filled root ends.
+    fn draw_roots(&mut self, ui: &mut Ui, area: DockArea, origin: Pos2, room: Vec2) {
         let mut roots = self
             .roots
             .iter()
@@ -340,14 +1057,15 @@ impl<'a> Canvas<'a> {
             .unwrap_or_default();
         roots.sort_by_key(|&i| self.project.widgets[i].z);
         for index in roots {
-            self.draw_absolute(ui, index, origin, Vec2::ZERO);
+            self.draw_absolute(ui, index, origin, Vec2::ZERO, room.to_pos2());
         }
     }
 
     /// Draws the children of the container `container`, the widget at `index`. In a flow they are
     /// added to the layout of `ui` in list order, a Grid ending its rows where the generated code
     /// does. Otherwise they are placed at their canvas positions from `origin`, the content origin
-    /// of the container, in z order.
+    /// of the container, in z order, a filled child reaching the far edge of the content of
+    /// `container` as drawn (its size is the drawn one, Fill included).
     fn draw_children(&mut self, ui: &mut Ui, index: usize, container: &Widget, origin: Pos2) {
         let outer_disabled = self.inherited_disabled;
         self.inherited_disabled |= !container.props.enabled;
@@ -369,9 +1087,10 @@ impl<'a> Canvas<'a> {
             }
         } else {
             let offset = container.pos.to_vec2() + container.content_inset();
+            let far = container.content_rect().max;
             kids.sort_by_key(|&child| self.project.widgets[child].z);
             for child in kids {
-                self.draw_absolute(ui, child, origin, offset);
+                self.draw_absolute(ui, child, origin, offset, far);
             }
         }
         self.inherited_disabled = outer_disabled;
@@ -383,9 +1102,12 @@ impl<'a> Canvas<'a> {
     }
 
     /// Draws the widget at `index` at its own x/y: its rect lies at `pos - offset` from `origin`,
-    /// the content origin of its container (zero offset in a dock area).
-    fn draw_absolute(&mut self, ui: &mut Ui, index: usize, origin: Pos2, offset: Vec2) {
+    /// the content origin of its container (zero offset in a dock area). `far` is the far edge of
+    /// the content of its parent in canvas coordinates, where a filled axis ends
+    /// ([`Widget::filled_size`]).
+    fn draw_absolute(&mut self, ui: &mut Ui, index: usize, origin: Pos2, offset: Vec2, far: Pos2) {
         let mut w = self.project.widgets[index].clone();
+        w.size = w.filled_size(far - w.pos);
         let rect = Rect::from_min_size(origin + (w.pos.to_vec2() - offset), w.size);
         let backdrop = backdrop(ui, &w);
         // A container with children is not disabled as a whole (see `inherited_disabled`).
@@ -405,9 +1127,12 @@ impl<'a> Canvas<'a> {
         self.chrome(ui, index, rect, true, backdrop);
     }
 
-    /// Draws the widget at `index` as the next cell of the layout of `ui`.
+    /// Draws the widget at `index` as the next cell of the layout of `ui`. A filled axis takes
+    /// the room left in the layout ([`Widget::filled_size`]), which the generated code reads at
+    /// the same point (`ui.available_width()`).
     fn draw_flow_child(&mut self, ui: &mut Ui, index: usize) {
         let mut w = self.project.widgets[index].clone();
+        w.size = w.filled_size(ui.available_size());
         let backdrop = backdrop(ui, &w);
         let disabled =
             self.is_disabled(&w) && !(w.kind.is_container() && !self.kids[index].is_empty());
@@ -449,7 +1174,7 @@ impl<'a> Canvas<'a> {
             WidgetKind::ScrollBox => self.scroll_box(ui, index, w, in_flow),
             WidgetKind::Window => self.window_frame(ui, index, w, placed),
             kind if kind.is_layout() => self.layout(ui, index, w),
-            _ => leaf(ui, w, in_flow),
+            _ => leaf(ui, w, in_flow, self.project.widgets[index].size),
         }
     }
 
@@ -462,7 +1187,19 @@ impl<'a> Canvas<'a> {
         );
         let frame = Frame::group(ui.style()).show(ui, |ui| {
             if !has_children {
-                ui.set_min_size(w.size - vec2(12.0, 12.0));
+                // A filled axis takes all the frame has, as in the generated code.
+                ui.set_min_size(vec2(
+                    if w.props.fill_width {
+                        ui.available_width()
+                    } else {
+                        w.size.x - 12.0
+                    },
+                    if w.props.fill_height {
+                        ui.available_height()
+                    } else {
+                        w.size.y - 12.0
+                    },
+                ));
                 let contents = |ui: &mut Ui| {
                     group_title(ui, w);
                     ui.label("(group contents)");
@@ -528,9 +1265,14 @@ impl<'a> Canvas<'a> {
 
     fn scroll_box(&mut self, ui: &mut Ui, index: usize, w: &Widget, in_flow: bool) -> Rect {
         let has_children = !self.kids[index].is_empty();
+        // In edit mode a drag on the content draws a selection box instead of scrolling.
         let mut area = egui::ScrollArea::both()
             .id_salt(("scroll_box", w.id))
-            .auto_shrink([false, false]);
+            .auto_shrink([false, false])
+            .scroll_source(egui::scroll_area::ScrollSource {
+                drag: !self.options.edit_mode,
+                ..Default::default()
+            });
         // In a flow the scroll area has a maximum size only when its size is not the default.
         if !(in_flow && has_default_size(w)) {
             area = area.max_width(w.size.x - 4.0).max_height(w.size.y - 4.0);
@@ -559,12 +1301,13 @@ impl<'a> Canvas<'a> {
     }
 
     /// The bottom-right corner of the union of the absolute children of `container`, from its
-    /// content origin and never negative: the size its content needs to reach every child.
+    /// content origin and never negative: the size its content needs to reach every child. A
+    /// filled axis of a child needs no room of its own: it reaches as far as the content does.
     fn children_extent(&self, index: usize, container: &Widget) -> Vec2 {
         let content_origin = container.pos.to_vec2() + container.content_inset();
         self.kids[index].iter().fold(Vec2::ZERO, |extent, &child| {
             let c = &self.project.widgets[child];
-            extent.max(c.pos.to_vec2() - content_origin + c.size)
+            extent.max(c.pos.to_vec2() - content_origin + c.filled_size(Vec2::ZERO))
         })
     }
 
@@ -603,6 +1346,9 @@ impl<'a> Canvas<'a> {
             window = window.default_size(w.size);
         }
         let ctx = ui.ctx().clone();
+        // The window is a layer of its own: the handles of the widgets in it are registered and
+        // drawn there, after their strips, not on the layer of the panel that the window covers.
+        let outer_handles = std::mem::take(&mut self.pending_handles);
         let shown = window.show(&ctx, |ui| {
             if !has_children {
                 ui.label("(window contents)");
@@ -612,7 +1358,10 @@ impl<'a> Canvas<'a> {
                 let origin = ui.min_rect().min;
                 self.draw_children(ui, index, w, origin);
             }
+            self.resize_handles(ui);
         });
+        // A collapsed window draws nothing in it: its handles are dropped.
+        self.pending_handles = outer_handles;
         shown.map_or(Rect::NOTHING, |window| window.response.rect)
     }
 
@@ -654,8 +1403,9 @@ impl<'a> Canvas<'a> {
     }
 
     /// The selection chrome of the widget at `index`, drawn where its body was `rect`: the outline,
-    /// and in edit mode the strips around the rect that select it (and, when `absolute`, drag it)
-    /// and the resize handle. The strips of a container lie outside those of its children.
+    /// and in edit mode the strips around the rect that select it (and, when `absolute`, drag it).
+    /// The strips of a container lie outside those of its children. A selected widget placed by
+    /// x/y also gets resize handles, which [`Self::resize_handles`] registers after every strip.
     fn chrome(
         &mut self,
         ui: &mut Ui,
@@ -671,13 +1421,27 @@ impl<'a> Canvas<'a> {
             ui.painter().set(at, layout_outline(ui, rect, kind));
         }
         let is_selected = self.selected.contains(&id);
+        // A widget is kept when the Canvas shrinks past it, with a warning outline.
+        let outside = self
+            .canvas_rect
+            .is_some_and(|canvas| !canvas.expand(0.5).contains_rect(rect));
         let stroke = if is_selected {
             Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+        } else if outside {
+            Stroke::new(1.5_f32, OUTSIDE_CANVAS)
         } else {
             Stroke::new(1.0_f32, Color32::from_gray(90))
         };
         ui.painter()
             .rect_stroke(rect, CornerRadius::same(6), stroke, StrokeKind::Outside);
+        if is_selected && outside {
+            ui.painter().rect_stroke(
+                rect.expand(3.0),
+                CornerRadius::same(8),
+                Stroke::new(1.0_f32, OUTSIDE_CANVAS),
+                StrokeKind::Outside,
+            );
+        }
         if !self.options.edit_mode {
             return;
         }
@@ -714,21 +1478,29 @@ impl<'a> Canvas<'a> {
             pos2(grab.max.x, grab.min.y),
             pos2(expanded.max.x, grab.max.y),
         );
-        // Every widget is dragged by its strips: one placed by x/y moves with the drag, one in a
-        // flow stays and is dropped at the end.
+        // Every widget is dragged by its strips: one placed by x/y moves with the drag (with the
+        // rest of the selection when it is selected), one in a flow stays and is dropped at the
+        // end. A widget placed by x/y with `lock_position` is only selected by them.
+        let locked = absolute && self.project.widgets[index].props.lock_position;
         let sense = Sense::click_and_drag();
         let mut any_clicked = false;
+        let mut dragging = false;
         let mut drag_delta = Vec2::ZERO;
+        let mut drag_started = false;
         let mut drag_stopped = false;
         for (i, edge) in [top, right, bottom, left].into_iter().enumerate() {
             let resp = ui.interact(edge, Id::new(("rb_edge", id, i as u8)), sense);
-            if resp.hovered() {
+            if resp.hovered() && !locked {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
             if resp.clicked() {
                 any_clicked = true;
             }
+            if locked {
+                continue;
+            }
             if resp.dragged() {
+                dragging = true;
                 drag_delta += resp.drag_delta();
                 self.drag = Some(WidgetDrag {
                     id,
@@ -737,7 +1509,12 @@ impl<'a> Canvas<'a> {
                     zone: expanded,
                 });
             }
+            drag_started |= resp.drag_started();
             drag_stopped |= resp.drag_stopped();
+        }
+        let gesture_id = Id::new("rb_move_gesture");
+        if drag_started {
+            ui.ctx().data_mut(|d| d.remove::<GroupMove>(gesture_id));
         }
         if drag_stopped {
             self.drag = Some(WidgetDrag {
@@ -765,36 +1542,227 @@ impl<'a> Canvas<'a> {
             return;
         }
 
-        let bounds = self.bounds;
-        let w = &mut self.project.widgets[index];
-        let pos_before = w.pos;
-        if drag_delta != Vec2::ZERO {
-            w.pos += drag_delta;
-            w.pos = snap_pos_with_grid(w.pos, self.options.grid_size);
-            let maxx = (bounds.x - w.size.x).max(0.0);
-            let maxy = (bounds.y - w.size.y).max(0.0);
-            w.pos.x = w.pos.x.clamp(0.0, maxx);
-            w.pos.y = w.pos.y.clamp(0.0, maxy);
+        // Alt skips the snapping for this drag.
+        let alt = ui.ctx().input(|i| i.modifiers.alt);
+        let grid = (self.options.snap_to_grid && !alt).then_some(self.options.grid_size);
+        // The pointer's distance from where it was pressed, which includes the first few points
+        // egui swallows before it starts a drag.
+        let press_offset = ui
+            .ctx()
+            .input(|i| Some(i.pointer.interact_pos()? - i.pointer.press_origin()?));
+        if dragging {
+            let mut group = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<GroupMove>(gesture_id))
+                .filter(|g| g.grabbed == id)
+                .unwrap_or_else(|| self.group_move(index));
+            match press_offset {
+                Some(total) => group.gesture.total = total,
+                None => group.gesture.add(drag_delta),
+            }
+            let offset = group.offset(grid);
+            for &(member, start, _, _) in &group.members {
+                let Some(w) = self.project.widget_mut(member) else {
+                    continue;
+                };
+                let before = w.pos;
+                w.pos = start + offset;
+                // Children keep canvas coordinates: they move with their container.
+                let moved = w.pos - before;
+                ops::translate_descendants(self.project, member, moved);
+            }
+            if !group.alone() {
+                self.drag = None;
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(gesture_id, group));
         }
-        let handle = {
-            let hs = 12.0;
-            Rect::from_min_size(expanded.max - vec2(hs, hs), vec2(hs, hs))
+        if drag_stopped {
+            let group = ui.ctx().data_mut(|d| {
+                let group = d.get_temp::<GroupMove>(gesture_id);
+                d.remove::<GroupMove>(gesture_id);
+                group
+            });
+            if group.is_some_and(|g| g.grabbed == id && !g.alone()) {
+                self.drag = None;
+            }
+        }
+
+        // The resize handles of a selected widget whose size is not locked are registered after
+        // every widget of the panel (`resize_handles`), so that no strip drawn later wins over them.
+        let w = &self.project.widgets[index];
+        if is_selected && !w.props.lock_size {
+            self.pending_handles.push(PendingHandles {
+                index,
+                around: grab,
+                outside: grab != rect,
+                bounds: self.bounds,
+                clip: ui.clip_rect(),
+            });
+        }
+    }
+
+    /// Registers and draws the resize handles collected by [`Self::chrome`] while the panel in `ui`
+    /// was drawn, on top of every strip: the outer widgets first, so that the handles of a widget
+    /// nested in a container win over the container's, and siblings in draw order.
+    ///
+    /// A drag of a handle resizes the widget from its rect when the drag began plus the pointer's
+    /// offset from the press ([`resize_rect`]): snapped to the grid unless Alt is held or snapping
+    /// is off, about the centre with Shift. A widget with `lock_position` keeps its top-left
+    /// corner: it has only the right, bottom and bottom-right handles, and Shift does nothing.
+    fn resize_handles(&mut self, ui: &mut Ui) {
+        let mut pending = std::mem::take(&mut self.pending_handles);
+        if pending.is_empty() {
+            return;
+        }
+        let parent = self.project.parent_indices();
+        let depth = |mut i: usize| {
+            let mut d = 0;
+            while let Some(p) = parent[i] {
+                d += 1;
+                i = p;
+                if d > parent.len() {
+                    break;
+                }
+            }
+            d
         };
-        let rresp = ui.interact(handle, Id::new(("rb_resize", id)), Sense::click_and_drag());
-        if rresp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+        pending.sort_by_key(|p| depth(p.index));
+        let (alt, shift) = ui.ctx().input(|i| (i.modifiers.alt, i.modifiers.shift));
+        let grid = (self.options.snap_to_grid && !alt).then_some(self.options.grid_size);
+        let press_offset = ui
+            .ctx()
+            .input(|i| Some(i.pointer.interact_pos()? - i.pointer.press_origin()?));
+        for PendingHandles {
+            index,
+            around,
+            outside,
+            bounds,
+            clip,
+        } in pending
+        {
+            let w = &self.project.widgets[index];
+            let id = w.id;
+            // A filled axis is sized by its parent: no handle changes it, and the ratio cannot be
+            // kept against it.
+            let (fill_x, fill_y) = (w.props.fill_width, w.props.fill_height);
+            let keep_aspect = w.props.keep_aspect && !fill_x && !fill_y;
+            let pinned = w.props.lock_position;
+            let modifiers = ResizeModifiers {
+                symmetric: shift && !pinned,
+                grid,
+                pinned,
+            };
+            let bounds = Rect::from_min_size(Pos2::ZERO, bounds);
+            let resize_id = Id::new(("rb_resize_gesture", id));
+            let painter = ui.painter().with_clip_rect(clip);
+            for handle in ResizeHandle::ALL {
+                if (pinned && !handle.keeps_origin()) || handle.changes_filled_axis(fill_x, fill_y)
+                {
+                    continue;
+                }
+                let center = if outside {
+                    handle.center_outside(around)
+                } else {
+                    handle.center(around)
+                };
+                let hit = Rect::from_center_size(center, Vec2::splat(HANDLE_HIT)).intersect(clip);
+                if !hit.is_positive() {
+                    continue;
+                }
+                let resp = ui.interact(
+                    hit,
+                    Id::new(("rb_resize", id, handle)),
+                    Sense::click_and_drag(),
+                );
+                if resp.hovered() || resp.dragged() {
+                    ui.ctx().set_cursor_icon(handle.cursor());
+                }
+                if resp.drag_started() {
+                    ui.ctx().data_mut(|d| d.remove::<ResizeGesture>(resize_id));
+                }
+                if resp.dragged() {
+                    let w = &mut self.project.widgets[index];
+                    let mut gesture = ui
+                        .ctx()
+                        .data_mut(|d| d.get_temp::<ResizeGesture>(resize_id))
+                        .unwrap_or(ResizeGesture {
+                            start: Rect::from_min_size(w.pos, w.size),
+                            total: Vec2::ZERO,
+                        });
+                    match press_offset {
+                        Some(total) => gesture.total = total,
+                        None => gesture.total += resp.drag_delta(),
+                    }
+                    // A resize moves no child: they keep their canvas coordinates.
+                    let new = resize_rect(
+                        gesture.start,
+                        handle,
+                        gesture.total,
+                        modifiers,
+                        keep_aspect,
+                        MIN_WIDGET_SIZE,
+                        bounds,
+                    );
+                    w.pos = new.min;
+                    w.size = new.size();
+                    ui.ctx().data_mut(|d| d.insert_temp(resize_id, gesture));
+                }
+                if resp.drag_stopped() {
+                    ui.ctx().data_mut(|d| d.remove::<ResizeGesture>(resize_id));
+                }
+                painter.rect(
+                    Rect::from_center_size(center, Vec2::splat(HANDLE_SIZE)),
+                    1.0,
+                    RESIZE_HANDLE,
+                    Stroke::new(1.0_f32, Color32::WHITE),
+                    StrokeKind::Inside,
+                );
+            }
         }
-        if rresp.dragged() {
-            let delta = rresp.drag_delta();
-            w.size += delta;
-            w.size.x = w.size.x.max(20.0).min(bounds.x);
-            w.size.y = w.size.y.max(16.0).min(bounds.y);
+    }
+
+    /// The [`GroupMove`] of a drag of the strips of the widget at `index`, placed by x/y and not
+    /// locked: the selected widgets placed by x/y without `lock_position` when it is selected, else
+    /// itself; of a selected widget nested in another selected one, only the outer one (the inner
+    /// one moves with it).
+    fn group_move(&self, index: usize) -> GroupMove {
+        let project = &*self.project;
+        let grabbed = &project.widgets[index];
+        let ids: Vec<WidgetId> = if self.selected.contains(&grabbed.id) {
+            self.selected
+                .iter()
+                .copied()
+                .filter(|&s| {
+                    project.widget(s).is_some_and(|w| !w.props.lock_position)
+                        && !project
+                            .parent_of(s)
+                            .is_some_and(Widget::places_children_in_flow)
+                })
+                .collect()
+        } else {
+            vec![grabbed.id]
+        };
+        let bounds_of =
+            |area: DockArea| self.area_bounds[surface(area)].unwrap_or(Vec2::splat(f32::INFINITY));
+        let members = ops::outermost(project, &ids)
+            .into_iter()
+            .filter_map(|m| project.widget(m))
+            .map(|w| {
+                (
+                    w.id,
+                    w.pos,
+                    w.filled_size(MIN_WIDGET_SIZE),
+                    bounds_of(w.area),
+                )
+            })
+            .collect();
+        GroupMove {
+            grabbed: grabbed.id,
+            gesture: DragGesture::new(grabbed.pos),
+            grabbed_size: grabbed.filled_size(MIN_WIDGET_SIZE),
+            grabbed_bounds: self.bounds,
+            members,
         }
-        ui.painter()
-            .rect_filled(handle, 2.0, Color32::from_rgb(100, 160, 255));
-        // Children keep canvas coordinates: they move with their container.
-        let moved = w.pos - pos_before;
-        ops::translate_descendants(self.project, id, moved);
     }
 }
 
@@ -836,6 +1804,34 @@ fn flow_axis(container: &Widget) -> FlowAxis {
         // The body of a CollapsingHeader, ScrollBox or Window, and a vertical Group, is a column.
         _ => FlowAxis::Vertical,
     }
+}
+
+/// The selection a box `rect` (screen coordinates) makes: the widgets whose rect in `drawn`
+/// ([`CanvasOutput::drawn`]) lies wholly inside it, or with `touching` every widget whose rect
+/// meets it, in list order. With `base` (Shift held: the selection when the box began) they are
+/// added to it, after its own widgets. A widget that was not drawn is never in the box.
+pub fn box_selection(
+    project: &Project,
+    drawn: &HashMap<WidgetId, Rect>,
+    rect: Rect,
+    touching: bool,
+    base: Option<&[WidgetId]>,
+) -> Vec<WidgetId> {
+    let mut selection = base.map(<[WidgetId]>::to_vec).unwrap_or_default();
+    for w in &project.widgets {
+        let Some(r) = drawn.get(&w.id).filter(|r| r.is_finite()) else {
+            continue;
+        };
+        let hit = if touching {
+            rect.intersects(*r)
+        } else {
+            rect.contains_rect(*r)
+        };
+        if hit && !selection.contains(&w.id) {
+            selection.push(w.id);
+        }
+    }
+    selection
 }
 
 /// Which container takes a widget dropped at `pointer`, and where in it.
@@ -1153,8 +2149,10 @@ fn add_sized_if(ui: &mut Ui, sized: bool, w: &Widget, widget: impl egui::Widget)
 ///
 /// Placed by rect (`flow` false) the widget is sized to its rect where egui has a size setting for
 /// it. A cell of a flow is sized the way the generated code does it: only when the size is not the
-/// default of the kind (see the module docs of [`crate::codegen`]).
-fn leaf(ui: &mut Ui, w: &mut Widget, flow: bool) -> Rect {
+/// default of the kind (see the module docs of [`crate::codegen`]). The size of `w` is the drawn
+/// one, Fill included; `stored_size` is the size in the project, which decides what the generated
+/// code decides with it (the direction of a Separator: Fill does not turn it).
+fn leaf(ui: &mut Ui, w: &mut Widget, flow: bool, stored_size: Vec2) -> Rect {
     // Sized by the widget's rect when placed by rect, in a flow only when the size is not the
     // default.
     let sized = !flow || !has_default_size(w);
@@ -1305,9 +2303,9 @@ fn leaf(ui: &mut Ui, w: &mut Widget, flow: bool) -> Rect {
             shown.response.rect
         }
         WidgetKind::Separator => {
-            // Taller than wide: a vertical line, as in the generated code. In a flow egui draws it
-            // across the layout.
-            if w.size.y > w.size.x && !flow {
+            // Taller than wide: a vertical line, as in the generated code, which decides on the
+            // stored size (Fill does not turn it). In a flow egui draws it across the layout.
+            if stored_size.y > stored_size.x && !flow {
                 ui.add(egui::Separator::default().vertical()).rect
             } else {
                 ui.separator().rect
@@ -1621,12 +2619,14 @@ mod tests {
         ctx: egui::Context,
         time: f64,
         options: CanvasOptions,
+        modifiers: egui::Modifiers,
     }
 
     /// What the last frame of a [`Run`] did.
     struct Frame {
         output: CanvasOutput,
         texts: Vec<(String, Pos2)>,
+        shapes: Vec<egui::epaint::ClippedShape>,
     }
 
     impl Frame {
@@ -1646,6 +2646,28 @@ mod tests {
         fn origin(&self) -> Pos2 {
             self.output.areas.center.expect("the central panel").origin
         }
+
+        /// The Canvas on the screen.
+        fn canvas(&self) -> Rect {
+            self.output.areas.center.expect("the central panel").rect
+        }
+
+        /// The rects painted with a stroke of `color`, or filled with `color` when `filled`.
+        fn rects_of(&self, color: Color32, filled: bool) -> Vec<Rect> {
+            fn walk(shape: &Shape, color: Color32, filled: bool, out: &mut Vec<Rect>) {
+                match shape {
+                    Shape::Rect(r) if filled && r.fill == color => out.push(r.rect),
+                    Shape::Rect(r) if !filled && r.stroke.color == color => out.push(r.rect),
+                    Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, color, filled, out)),
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in &self.shapes {
+                walk(&clipped.shape, color, filled, &mut out);
+            }
+            out
+        }
     }
 
     impl Run {
@@ -1654,7 +2676,35 @@ mod tests {
                 ctx: egui::Context::default(),
                 time: 0.0,
                 options: CanvasOptions::default(),
+                modifiers: Default::default(),
             }
+        }
+
+        /// Presses at `from` and moves to `to` in steps of `step` per frame, then releases.
+        fn slow_drag(
+            &mut self,
+            project: &mut Project,
+            selected: &mut Vec<WidgetId>,
+            from: Pos2,
+            to: Pos2,
+            step: Vec2,
+        ) {
+            let button = |pressed, at| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            self.frame(project, selected, vec![Event::PointerMoved(from)]);
+            self.frame(project, selected, vec![button(true, from)]);
+            let mut at = from;
+            while (to - at).length() > step.length() {
+                at += step;
+                self.frame(project, selected, vec![Event::PointerMoved(at)]);
+            }
+            self.frame(project, selected, vec![Event::PointerMoved(to)]);
+            self.frame(project, selected, vec![button(false, to)]);
+            self.frame(project, selected, Vec::new());
         }
 
         fn frame(
@@ -1667,6 +2717,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1500.0))),
                 time: Some(self.time),
                 predicted_dt: 0.1,
+                modifiers: self.modifiers,
                 events,
                 ..Default::default()
             };
@@ -1678,6 +2729,7 @@ mod tests {
             Frame {
                 output: shown.expect("the canvas was shown"),
                 texts: painted_text(&output),
+                shapes: output.shapes,
             }
         }
 
@@ -2232,10 +3284,14 @@ mod tests {
         run.drag(&mut project, &mut selected, top, top + vec2(25.0, 15.0));
         assert_eq!(project.widgets[0].pos, pos2(125.0, 115.0));
         assert_eq!(selected, Vec::<WidgetId>::new(), "a drag is not a click");
-        // Dragging the handle at the bottom-right corner resizes it. Its inner half lies over the
-        // widget; the outer half shares the strips.
+        // Unselected, it has no handle: a drag at its corner moves it by the strips.
         let frame = run.frame(&mut project, &mut selected, Vec::new());
-        let handle = frame.rect(1).max - vec2(2.0, 2.0);
+        assert!(frame.rects_of(RESIZE_HANDLE, true).is_empty());
+        // Selected, the handle at the bottom-right corner resizes it.
+        selected.push(WidgetId::new(1));
+        let frame = run.frame(&mut project, &mut selected, Vec::new());
+        assert_eq!(frame.rects_of(RESIZE_HANDLE, true).len(), 8, "8 handles");
+        let handle = ResizeHandle::BottomRight.center(frame.rect(1));
         run.drag(
             &mut project,
             &mut selected,
@@ -2243,6 +3299,753 @@ mod tests {
             handle + vec2(30.0, 10.0),
         );
         assert_eq!(project.widgets[0].size, vec2(150.0, 40.0));
+        assert_eq!(project.widgets[0].pos, pos2(125.0, 115.0));
+    }
+
+    /// A point on the top strip of a widget drawn in `rect`, away from the handles.
+    fn strip_point(rect: Rect) -> Pos2 {
+        pos2(rect.min.x + 20.0, rect.min.y - 3.0)
+    }
+
+    /// A selected Button at (96, 96), 120 × 40, on a grid of 8, its handle `handle` dragged by
+    /// `by` with `modifiers` held: its rect after the drag.
+    fn handle_drag(
+        handle: ResizeHandle,
+        by: Vec2,
+        modifiers: egui::Modifiers,
+        keep_aspect: bool,
+    ) -> Rect {
+        let mut w = widget(
+            1,
+            WidgetKind::Button,
+            "Go",
+            (96.0, 96.0),
+            (120.0, 40.0),
+            None,
+        );
+        w.props.keep_aspect = keep_aspect;
+        let mut project = Project {
+            widgets: vec![w],
+            ..Project::default()
+        };
+        let mut selected = vec![WidgetId::new(1)];
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let at = handle.center(frame.rect(1));
+        run.modifiers = modifiers;
+        run.drag(&mut project, &mut selected, at, at + by);
+        let w = &project.widgets[0];
+        Rect::from_min_size(w.pos, w.size)
+    }
+
+    #[test]
+    fn an_edge_handle_changes_one_axis_and_the_size_snaps_to_the_grid() {
+        let none = egui::Modifiers::default();
+        // The right edge: the width only, 120 + 29 snapped to 152 on a grid of 8.
+        assert_eq!(
+            handle_drag(ResizeHandle::Right, vec2(29.0, 17.0), none, false),
+            Rect::from_min_size(pos2(96.0, 96.0), vec2(152.0, 40.0))
+        );
+        // The top edge: the height only, the bottom edge stays.
+        assert_eq!(
+            handle_drag(ResizeHandle::Top, vec2(11.0, -15.0), none, false),
+            Rect::from_min_max(pos2(96.0, 80.0), pos2(216.0, 136.0))
+        );
+        // The left edge, Alt held: no snapping, the right edge stays.
+        let alt = egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            handle_drag(ResizeHandle::Left, vec2(-13.0, 5.0), alt, false),
+            Rect::from_min_max(pos2(83.0, 96.0), pos2(216.0, 136.0))
+        );
+    }
+
+    #[test]
+    fn shift_resizes_about_the_centre_and_keep_aspect_keeps_the_ratio() {
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        // Shift: the right handle moved by 16 grows both sides by 16, the centre stays.
+        let r = handle_drag(ResizeHandle::Right, vec2(16.0, 0.0), shift, false);
+        assert_eq!(r, Rect::from_min_max(pos2(80.0, 96.0), pos2(232.0, 136.0)));
+        // Keep aspect (3 : 1): the bottom-right corner follows the axis that changed more.
+        let none = egui::Modifiers::default();
+        let r = handle_drag(ResizeHandle::BottomRight, vec2(60.0, 4.0), none, true);
+        assert_eq!(
+            r,
+            Rect::from_min_size(pos2(96.0, 96.0), vec2(184.0, 184.0 / 3.0))
+        );
+        // An edge handle adjusts the other axis too, about its centre.
+        let r = handle_drag(ResizeHandle::Bottom, vec2(0.0, 40.0), none, true);
+        assert_eq!(r.size(), vec2(240.0, 80.0));
+        assert_eq!(r.center().x, 156.0);
+        assert_eq!(r.min.y, 96.0);
+    }
+
+    #[test]
+    fn a_resize_keeps_the_minimum_and_stays_inside_the_area() {
+        let start = Rect::from_min_size(pos2(100.0, 100.0), vec2(120.0, 40.0));
+        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0));
+        let plain = ResizeModifiers::default();
+        let resize = |handle, offset, modifiers, aspect| {
+            resize_rect(
+                start,
+                handle,
+                offset,
+                modifiers,
+                aspect,
+                MIN_WIDGET_SIZE,
+                bounds,
+            )
+        };
+        // Shrunk past nothing, it keeps the minimum, its right edge staying.
+        assert_eq!(
+            resize(ResizeHandle::Left, vec2(500.0, 0.0), plain, false),
+            Rect::from_min_max(pos2(200.0, 100.0), pos2(220.0, 140.0))
+        );
+        // Grown past the area, it stops at its edge.
+        assert_eq!(
+            resize(ResizeHandle::BottomRight, vec2(500.0, 500.0), plain, false),
+            Rect::from_min_max(pos2(100.0, 100.0), pos2(300.0, 200.0))
+        );
+        // About the centre it stops when the nearer side reaches the edge.
+        let shift = ResizeModifiers {
+            symmetric: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            resize(ResizeHandle::Right, vec2(500.0, 0.0), shift, false),
+            Rect::from_min_max(pos2(20.0, 100.0), pos2(300.0, 140.0))
+        );
+        // With the ratio kept, both sides stop together.
+        let r = resize(ResizeHandle::BottomRight, vec2(500.0, 0.0), plain, true);
+        let expected = Rect::from_min_max(pos2(100.0, 100.0), pos2(300.0, 100.0 + 200.0 / 3.0));
+        assert!(
+            (r.min - expected.min).length() < 1e-3 && (r.max - expected.max).length() < 1e-3,
+            "{r:?}"
+        );
+        // The grid snaps the size.
+        let grid = ResizeModifiers {
+            grid: Some(8.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            resize(ResizeHandle::Bottom, vec2(0.0, 13.0), grid, false).size(),
+            vec2(120.0, 56.0)
+        );
+        // Pinned (`lock_position`): the top-left corner stays, whatever the handle, Shift and the
+        // ratio.
+        let pinned = ResizeModifiers {
+            symmetric: true,
+            pinned: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            resize(ResizeHandle::Right, vec2(16.0, 0.0), pinned, false),
+            Rect::from_min_size(pos2(100.0, 100.0), vec2(136.0, 40.0))
+        );
+        assert_eq!(
+            resize(ResizeHandle::Right, vec2(30.0, 0.0), pinned, true),
+            Rect::from_min_size(pos2(100.0, 100.0), vec2(150.0, 50.0))
+        );
+    }
+
+    /// The screen rect of the widget `id` after a frame without input.
+    fn rect_now(
+        run: &mut Run,
+        project: &mut Project,
+        selected: &mut Vec<WidgetId>,
+        id: u64,
+    ) -> Rect {
+        run.frame(project, selected, Vec::new()).rect(id)
+    }
+
+    #[test]
+    fn the_handles_of_a_selected_widget_win_over_the_strips_drawn_after_it() {
+        use WidgetKind::*;
+        // Two buttons 8 points apart: the right handle of A lies over the left strip of B, which
+        // has the higher z and is drawn later.
+        let mut b = Builder::new(DockArea::Free);
+        let a = b.add(Button, "A", (96.0, 96.0), (120.0, 40.0), None);
+        let next = b.add(Button, "B", (224.0, 96.0), (120.0, 40.0), None);
+        let mut project = b.project();
+        let mut selected = vec![WidgetId::new(a)];
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let at = ResizeHandle::Right.center(frame.rect(a));
+        assert!(
+            frame.rect(next).expand(STRIP_WIDTH).contains(at),
+            "on B's strip"
+        );
+        run.drag(&mut project, &mut selected, at, at + vec2(16.0, 0.0));
+        let w = |id: u64| project.widget(WidgetId::new(id)).unwrap().clone();
+        assert_eq!(w(a).size, vec2(136.0, 40.0), "A is resized");
+        assert_eq!(w(a).pos, pos2(96.0, 96.0));
+        assert_eq!(w(next).pos, pos2(224.0, 96.0), "B does not move");
+
+        // A selected child flush with the right edge of its container: its handle lies over the
+        // strip of the container, which is drawn after it.
+        let mut b = Builder::new(DockArea::Free);
+        let group = b.add(Group, "G", (96.0, 96.0), (300.0, 200.0), None);
+        let child = b.add(Button, "C", (274.0, 160.0), (120.0, 40.0), Some(group));
+        let mut project = b.project();
+        let mut selected = vec![WidgetId::new(child)];
+        let mut run = Run::new();
+        run.settle(&mut project, &mut selected);
+        let rect = rect_now(&mut run, &mut project, &mut selected, child);
+        let container = rect_now(&mut run, &mut project, &mut selected, group);
+        let at = ResizeHandle::Right.center(rect);
+        assert!(
+            container.max.x - rect.max.x < STRIP_WIDTH
+                && container.expand(STRIP_WIDTH).contains(at),
+            "near the edge: {rect:?} in {container:?}"
+        );
+        run.drag(&mut project, &mut selected, at, at + vec2(-16.0, 0.0));
+        let w = |id: u64| project.widget(WidgetId::new(id)).unwrap().clone();
+        assert_eq!(w(child).size, vec2(104.0, 40.0), "the child is resized");
+        assert_eq!(w(child).pos, pos2(274.0, 160.0));
+        assert_eq!(
+            w(group).pos,
+            pos2(96.0, 96.0),
+            "the container does not move"
+        );
+        assert_eq!(w(group).size, vec2(300.0, 200.0));
+    }
+
+    #[test]
+    fn the_handles_of_a_flow_container_stay_off_its_children() {
+        use WidgetKind::*;
+        // A row as high as its labels: its left handle, at mid-height, would lie on the left strip
+        // of the first label if it were placed around the row's own rect.
+        let mut b = Builder::new(DockArea::Free);
+        let row = b.add(Horizontal, "row", (48.0, 96.0), (400.0, 16.0), None);
+        let h1 = b.add(Label, "H1", (999.0, 999.0), (100.0, 24.0), Some(row));
+        b.add(Label, "H2", (999.0, 999.0), (100.0, 24.0), Some(row));
+        let mut project = b.project();
+        let mut selected = vec![WidgetId::new(row)];
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        assert_eq!(frame.rects_of(RESIZE_HANDLE, true).len(), 8);
+        let child = frame.rect(h1);
+        let body = frame.rect(row);
+        assert!(
+            (child.min.x - body.min.x).abs() < 0.5
+                && (child.center().y - body.center().y).abs() < 2.0,
+            "the label starts the row at its mid-height: {child:?} in {body:?}"
+        );
+        // The strips of the first child, out to 5 points from it: the left one at mid-height,
+        // and the top and bottom ones at their left ends, by the corners of the row. Each click
+        // selects the child and resizes nothing.
+        let before = project.clone();
+        for at in [
+            pos2(child.min.x - 5.0, child.center().y),
+            pos2(child.min.x - 5.0, child.min.y - 5.0),
+            pos2(child.min.x - 5.0, child.max.y + 5.0),
+        ] {
+            selected.clear();
+            selected.push(WidgetId::new(row));
+            run.frame(&mut project, &mut selected, Vec::new());
+            run.drag(&mut project, &mut selected, at, at);
+            assert_eq!(selected, vec![WidgetId::new(h1)], "at {at:?}");
+            assert_eq!(project, before, "at {at:?}");
+        }
+        // The handles lie wholly outside the zone of the children, and still resize the row.
+        selected.clear();
+        selected.push(WidgetId::new(row));
+        let frame = run.settle(&mut project, &mut selected);
+        let zone = child.expand(STRIP_WIDTH);
+        let handles = frame.rects_of(RESIZE_HANDLE, true);
+        for handle in &handles {
+            let hit = Rect::from_center_size(handle.center(), Vec2::splat(HANDLE_HIT));
+            assert!(!hit.intersects(zone.shrink(0.01)), "{hit:?} on {zone:?}");
+        }
+        let right = handles
+            .iter()
+            .max_by(|a, b| {
+                (a.center().x, -(a.center().y - body.center().y).abs())
+                    .partial_cmp(&(b.center().x, -(b.center().y - body.center().y).abs()))
+                    .unwrap()
+            })
+            .unwrap()
+            .center();
+        run.drag(&mut project, &mut selected, right, right + vec2(16.0, 0.0));
+        let w = project.widget(WidgetId::new(row)).unwrap();
+        assert_eq!((w.pos, w.size), (pos2(48.0, 96.0), vec2(416.0, 16.0)));
+    }
+
+    #[test]
+    fn the_handles_of_a_child_of_a_floating_window_resize_it() {
+        use WidgetKind::*;
+        // A Window in a flow is a real, floating egui::Window: a layer of its own over the panel.
+        let mut b = Builder::new(DockArea::Free);
+        let column = b.add(Vertical, "column", (48.0, 48.0), (400.0, 300.0), None);
+        // Its x/y children lie from its content origin less its own x/y: (0, 0) here.
+        let window = b.add(Window, "Win", (0.0, 0.0), (300.0, 200.0), Some(column));
+        let child = b.add(Button, "C", (64.0, 96.0), (120.0, 40.0), Some(window));
+        let mut project = b.project();
+        assert!(!project.widgets[window as usize - 1].props.flow);
+        let mut selected = vec![WidgetId::new(child)];
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        assert_eq!(frame.rects_of(RESIZE_HANDLE, true).len(), 8, "drawn");
+        let at = ResizeHandle::Right.center(frame.rect(child));
+        run.drag(&mut project, &mut selected, at, at + vec2(16.0, 0.0));
+        let w = project.widget(WidgetId::new(child)).unwrap();
+        assert_eq!((w.pos, w.size), (pos2(64.0, 96.0), vec2(136.0, 40.0)));
+    }
+
+    #[test]
+    fn lock_position_keeps_the_corner_of_a_resized_widget() {
+        let mut w = widget(
+            1,
+            WidgetKind::Button,
+            "Go",
+            (96.0, 96.0),
+            (120.0, 40.0),
+            None,
+        );
+        w.props.lock_position = true;
+        w.props.keep_aspect = true;
+        let mut project = Project {
+            widgets: vec![w],
+            ..Project::default()
+        };
+        let mut selected = vec![WidgetId::new(1)];
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        // Only the right, bottom and bottom-right handles.
+        let rect = frame.rect(1);
+        let mut handles = frame.rects_of(RESIZE_HANDLE, true);
+        handles.sort_by(|a, b| a.center().x.total_cmp(&b.center().x));
+        let centres: Vec<Pos2> = handles.iter().map(|h| h.center()).collect();
+        let mut expected: Vec<Pos2> = [
+            ResizeHandle::Bottom,
+            ResizeHandle::Right,
+            ResizeHandle::BottomRight,
+        ]
+        .into_iter()
+        .map(|h| h.center(rect))
+        .collect();
+        expected.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        let mut centres_sorted = centres.clone();
+        centres_sorted.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        assert_eq!(centres_sorted, expected);
+        // Shift does not centre the resize, and the ratio grows down, not about the centre.
+        run.modifiers.shift = true;
+        let at = ResizeHandle::Right.center(rect);
+        run.drag(&mut project, &mut selected, at, at + vec2(24.0, 0.0));
+        run.modifiers.shift = false;
+        assert_eq!(project.widgets[0].pos, pos2(96.0, 96.0));
+        assert_eq!(project.widgets[0].size, vec2(144.0, 48.0));
+    }
+
+    #[test]
+    fn lock_size_hides_the_handles_and_a_flow_child_has_none() {
+        let mut w = widget(
+            1,
+            WidgetKind::Button,
+            "Go",
+            (96.0, 96.0),
+            (120.0, 40.0),
+            None,
+        );
+        w.props.lock_size = true;
+        let mut project = Project {
+            widgets: vec![w],
+            ..Project::default()
+        };
+        let mut selected = vec![WidgetId::new(1)];
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        assert!(frame.rects_of(RESIZE_HANDLE, true).is_empty());
+        // A drag where the corner handle would be moves the widget by its strips instead.
+        let at = ResizeHandle::BottomRight.center(frame.rect(1));
+        run.drag(&mut project, &mut selected, at, at + vec2(16.0, 16.0));
+        assert_eq!(project.widgets[0].size, vec2(120.0, 40.0));
+        assert_eq!(project.widgets[0].pos, pos2(112.0, 112.0));
+
+        let mut project = flow_project();
+        let mut selected = vec![WidgetId::new(frame_id(&project, "H2"))];
+        let frame = run.settle(&mut project, &mut selected);
+        assert!(frame.rects_of(RESIZE_HANDLE, true).is_empty());
+    }
+
+    #[test]
+    fn lock_position_keeps_a_widget_selectable_but_not_dragged() {
+        let mut w = widget(
+            1,
+            WidgetKind::Button,
+            "Go",
+            (96.0, 96.0),
+            (120.0, 40.0),
+            None,
+        );
+        w.props.lock_position = true;
+        let mut project = Project {
+            widgets: vec![w],
+            ..Project::default()
+        };
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        // On the top strip, away from the handle in its middle.
+        let top = strip_point(frame.rect(1));
+        run.drag(&mut project, &mut selected, top, top);
+        assert_eq!(selected, vec![WidgetId::new(1)], "a click selects it");
+        let before = project.clone();
+        let mut drags = Vec::new();
+        let button = |pressed, at| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [
+            vec![Event::PointerMoved(top)],
+            vec![button(true, top)],
+            vec![Event::PointerMoved(top + vec2(40.0, 40.0))],
+            vec![button(false, top + vec2(40.0, 40.0))],
+        ] {
+            drags.push(run.frame(&mut project, &mut selected, events).output.drag);
+        }
+        assert_eq!(project, before, "a drag does nothing");
+        assert!(drags.iter().all(Option::is_none), "and drops nothing");
+        // Its size is not locked: the handles still resize it.
+        let frame = run.frame(&mut project, &mut selected, Vec::new());
+        let at = ResizeHandle::Right.center(frame.rect(1));
+        run.drag(&mut project, &mut selected, at, at + vec2(16.0, 0.0));
+        assert_eq!(project.widgets[0].size, vec2(136.0, 40.0));
+
+        // A flow child with lock_position is still dropped (its place is its order).
+        let mut project = flow_project();
+        let h2 = frame_id(&project, "H2");
+        project
+            .widget_mut(WidgetId::new(h2))
+            .unwrap()
+            .props
+            .lock_position = true;
+        let mut selected = Vec::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let rect = frame.rect(h2);
+        let at = pos2(rect.min.x - 3.0, rect.center().y);
+        let mut released = false;
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![button(true, at)],
+            vec![Event::PointerMoved(at + vec2(0.0, 200.0))],
+            vec![button(false, at + vec2(0.0, 200.0))],
+        ] {
+            let drag = run.frame(&mut project, &mut selected, events).output.drag;
+            released |= drag.is_some_and(|d| d.released && d.id == WidgetId::new(h2));
+        }
+        assert!(released, "the drop is reported");
+    }
+
+    #[test]
+    fn dragging_a_selected_widget_moves_the_selection_by_one_snapped_offset() {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        let a = b.add(Button, "A", (100.0, 100.0), (80.0, 30.0), None);
+        let group = b.add(Group, "G", (300.0, 100.0), (200.0, 150.0), None);
+        let child = b.add(Button, "C", (320.0, 140.0), (80.0, 30.0), Some(group));
+        let locked = b.add(Button, "L", (100.0, 300.0), (80.0, 30.0), None);
+        b.get(locked).props.lock_position = true;
+        let unselected = b.add(Button, "U", (600.0, 100.0), (80.0, 30.0), None);
+        let mut project = b.project();
+        // The Group and its child are both selected: the child moves once, with the Group.
+        let mut selected: Vec<WidgetId> = [a, group, child, locked]
+            .into_iter()
+            .map(WidgetId::new)
+            .collect();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let top = strip_point(frame.rect(a));
+        // 21 × 13 on a grid of 8: A goes to (120, 112). Several widgets move: it is no drop.
+        let button = |pressed, at| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let to = top + vec2(21.0, 13.0);
+        for events in [
+            vec![Event::PointerMoved(top)],
+            vec![button(true, top)],
+            vec![Event::PointerMoved(to)],
+            vec![button(false, to)],
+        ] {
+            let drag = run.frame(&mut project, &mut selected, events).output.drag;
+            assert_eq!(drag, None);
+        }
+        let pos = |id: u64| project.widget(WidgetId::new(id)).unwrap().pos;
+        assert_eq!(pos(a), pos2(120.0, 112.0));
+        assert_eq!(pos(group), pos2(320.0, 112.0));
+        assert_eq!(pos(child), pos2(340.0, 152.0), "moved once");
+        assert_eq!(pos(locked), pos2(100.0, 300.0), "locked");
+        assert_eq!(pos(unselected), pos2(600.0, 100.0), "not selected");
+
+        // The group stops where one of its widgets would leave the canvas.
+        let frame = run.frame(&mut project, &mut selected, Vec::new());
+        let top = strip_point(frame.rect(group));
+        run.drag(&mut project, &mut selected, top, top + vec2(-500.0, 0.0));
+        let pos = |id: u64| project.widget(WidgetId::new(id)).unwrap().pos;
+        assert_eq!(pos(a), pos2(0.0, 112.0));
+        assert_eq!(pos(group), pos2(200.0, 112.0));
+        assert_eq!(pos(child), pos2(220.0, 152.0));
+
+        // Dragging a widget that is not selected moves it alone.
+        let frame = run.frame(&mut project, &mut selected, Vec::new());
+        let top = strip_point(frame.rect(unselected));
+        run.drag(&mut project, &mut selected, top, top + vec2(16.0, 4.0));
+        let pos = |id: u64| project.widget(WidgetId::new(id)).unwrap().pos;
+        assert_eq!(pos(unselected), pos2(616.0, 104.0));
+        assert_eq!(pos(a), pos2(0.0, 112.0));
+    }
+
+    #[test]
+    fn a_slow_drag_of_one_point_per_frame_moves_a_widget_on_a_grid_of_ten() {
+        let drag_by = |snap: bool, alt: bool| {
+            let mut project = Project {
+                widgets: vec![widget(
+                    1,
+                    WidgetKind::Button,
+                    "Go",
+                    (100.0, 100.0),
+                    (120.0, 30.0),
+                    None,
+                )],
+                ..Project::default()
+            };
+            let mut selected = Vec::new();
+            let mut run = Run::new();
+            run.options.grid_size = 10.0;
+            run.options.snap_to_grid = snap;
+            let frame = run.settle(&mut project, &mut selected);
+            let rect = frame.rect(1);
+            let top = pos2(rect.center().x, rect.min.y - 3.0);
+            run.modifiers.alt = alt;
+            run.slow_drag(
+                &mut project,
+                &mut selected,
+                top,
+                top + vec2(24.0, 0.0),
+                vec2(1.0, 0.0),
+            );
+            project.widgets[0].pos
+        };
+        // 24 points in steps of 1: 124 snaps to 120. Each step alone (1 < 5) would never have
+        // moved it.
+        assert_eq!(drag_by(true, false), pos2(120.0, 100.0));
+        // Alt, or snapping off, keeps the exact position.
+        assert_eq!(drag_by(true, true), pos2(124.0, 100.0));
+        assert_eq!(drag_by(false, false), pos2(124.0, 100.0));
+    }
+
+    #[test]
+    fn a_drag_gesture_snaps_the_start_plus_the_total_and_stays_inside_the_area() {
+        let mut g = DragGesture::new(pos2(100.0, 100.0));
+        for _ in 0..7 {
+            g.add(vec2(1.0, -1.0));
+        }
+        let max = vec2(500.0, 500.0);
+        assert_eq!(g.target(Some(10.0), max), pos2(110.0, 90.0));
+        assert_eq!(g.target(None, max), pos2(107.0, 93.0));
+        g.add(vec2(1000.0, -1000.0));
+        assert_eq!(g.target(Some(10.0), max), pos2(500.0, 0.0));
+    }
+
+    #[test]
+    fn a_canvas_edge_resize_snaps_the_dragged_side_and_keeps_the_minimum() {
+        let g = |total: Vec2| {
+            let mut g = DragGesture::new(pos2(700.0, 600.0));
+            g.add(total);
+            g
+        };
+        let grid = Some(8.0);
+        assert_eq!(
+            CanvasEdge::Right.resize(&g(vec2(45.0, 33.0)), grid),
+            vec2(744.0, 600.0)
+        );
+        assert_eq!(
+            CanvasEdge::Bottom.resize(&g(vec2(45.0, -23.0)), grid),
+            vec2(700.0, 576.0)
+        );
+        assert_eq!(
+            CanvasEdge::Corner.resize(&g(vec2(45.0, -23.0)), None),
+            vec2(745.0, 577.0)
+        );
+        assert_eq!(
+            CanvasEdge::Corner.resize(&g(vec2(-1000.0, -550.0)), grid),
+            vec2(MIN_CANVAS_SIZE, MIN_CANVAS_SIZE)
+        );
+        assert_eq!(fitted_canvas_size(vec2(812.7, 640.2)), vec2(812.0, 640.0));
+        assert_eq!(fitted_canvas_size(vec2(40.0, 900.0)), vec2(100.0, 900.0));
+    }
+
+    #[test]
+    fn dragging_the_canvas_edges_and_corner_resizes_the_canvas() {
+        let mut project = Project::default();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let canvas = frame.canvas();
+        assert_eq!(canvas.size(), vec2(700.0, 600.0));
+        // The strips lie just outside the Canvas.
+        let right = pos2(canvas.max.x + 5.0, canvas.center().y);
+        run.drag(&mut project, &mut selected, right, right + vec2(45.0, 30.0));
+        assert_eq!(
+            project.canvas_size,
+            vec2(744.0, 600.0),
+            "right edge, snapped"
+        );
+        let canvas = run.frame(&mut project, &mut selected, Vec::new()).canvas();
+        assert_eq!(canvas.size(), vec2(744.0, 600.0), "drawn at its new size");
+        let bottom = pos2(canvas.center().x, canvas.max.y + 5.0);
+        run.drag(
+            &mut project,
+            &mut selected,
+            bottom,
+            bottom + vec2(30.0, -23.0),
+        );
+        assert_eq!(
+            project.canvas_size,
+            vec2(744.0, 576.0),
+            "bottom edge, snapped"
+        );
+        // Alt skips the snapping.
+        let canvas = run.frame(&mut project, &mut selected, Vec::new()).canvas();
+        let corner = canvas.max + vec2(5.0, 5.0);
+        run.modifiers.alt = true;
+        run.drag(
+            &mut project,
+            &mut selected,
+            corner,
+            corner + vec2(13.0, 7.0),
+        );
+        run.modifiers.alt = false;
+        assert_eq!(project.canvas_size, vec2(757.0, 583.0), "corner, Alt held");
+        // Snapping off keeps the exact size too, and the Canvas is never under the minimum.
+        run.options.snap_to_grid = false;
+        let canvas = run.frame(&mut project, &mut selected, Vec::new()).canvas();
+        let corner = canvas.max + vec2(5.0, 5.0);
+        run.drag(&mut project, &mut selected, corner, pos2(1.0, 1.0));
+        assert_eq!(project.canvas_size, vec2(MIN_CANVAS_SIZE, MIN_CANVAS_SIZE));
+        // In preview mode the edges do nothing.
+        run.options.edit_mode = false;
+        let canvas = run.frame(&mut project, &mut selected, Vec::new()).canvas();
+        let right = pos2(canvas.max.x + 5.0, canvas.center().y);
+        run.drag(&mut project, &mut selected, right, right + vec2(200.0, 0.0));
+        assert_eq!(project.canvas_size, vec2(MIN_CANVAS_SIZE, MIN_CANVAS_SIZE));
+    }
+
+    #[test]
+    fn a_widget_flush_with_the_canvas_edge_keeps_its_strips_over_the_edge() {
+        let mut project = Project {
+            widgets: vec![widget(
+                1,
+                WidgetKind::Button,
+                "Go",
+                (600.0, 100.0),
+                (100.0, 30.0),
+                None,
+            )],
+            ..Project::default()
+        };
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        run.options.snap_to_grid = false;
+        let frame = run.settle(&mut project, &mut selected);
+        let rect = frame.rect(1);
+        assert_eq!(
+            rect.max.x,
+            frame.canvas().max.x,
+            "flush with the right edge"
+        );
+        // Inside the strip of the widget, the widget is dragged.
+        let strip = pos2(rect.max.x + 3.0, rect.center().y);
+        run.drag(&mut project, &mut selected, strip, strip + vec2(0.0, 20.0));
+        assert_eq!(project.widgets[0].pos, pos2(600.0, 120.0));
+        assert_eq!(project.canvas_size, vec2(700.0, 600.0));
+        // Past it, the Canvas edge is resized.
+        let rect = run.frame(&mut project, &mut selected, Vec::new()).rect(1);
+        let edge = pos2(rect.max.x + 8.0, rect.center().y);
+        run.drag(&mut project, &mut selected, edge, edge + vec2(50.0, 0.0));
+        assert_eq!(project.canvas_size, vec2(750.0, 600.0));
+        assert_eq!(project.widgets[0].pos, pos2(600.0, 120.0));
+    }
+
+    #[test]
+    fn the_canvas_edge_is_drawn_with_its_size_and_widgets_outside_it_are_outlined() {
+        let mut project = Project {
+            widgets: vec![
+                widget(
+                    1,
+                    WidgetKind::Button,
+                    "In",
+                    (100.0, 100.0),
+                    (80.0, 30.0),
+                    None,
+                ),
+                widget(
+                    2,
+                    WidgetKind::Button,
+                    "Out",
+                    (650.0, 100.0),
+                    (80.0, 30.0),
+                    None,
+                ),
+            ],
+            ..Project::default()
+        };
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        for edit_mode in [true, false] {
+            run.options.edit_mode = edit_mode;
+            let frame = run.settle(&mut project, &mut selected);
+            let canvas = frame.canvas();
+            // The size label lies in the bottom-right corner.
+            let label = frame.at("700 × 600");
+            assert!(canvas.contains(label), "{label:?} in {canvas:?}");
+            assert!(label.x > canvas.center().x && label.y > canvas.center().y);
+            // The border, and the central panel dimmed around the Canvas.
+            assert!(
+                frame
+                    .rects_of(Color32::from_gray(140), false)
+                    .contains(&canvas)
+            );
+            let dimmed = frame.rects_of(Color32::from_black_alpha(70), true);
+            assert!(!dimmed.is_empty(), "edit mode {edit_mode}");
+            assert!(
+                dimmed
+                    .iter()
+                    .all(|piece| !piece.intersects(canvas.shrink(0.5)))
+            );
+            // The widget that leaves the Canvas is kept, with the warning outline.
+            let warned = frame.rects_of(OUTSIDE_CANVAS, false);
+            assert_eq!(warned, vec![frame.rect(2)], "edit mode {edit_mode}");
+        }
+        assert_eq!(project.widgets.len(), 2);
+        // Selected, it keeps the selection outline and gets the warning around it.
+        run.options.edit_mode = true;
+        selected.push(WidgetId::new(2));
+        let frame = run.settle(&mut project, &mut selected);
+        assert_eq!(
+            frame.rects_of(OUTSIDE_CANVAS, false),
+            vec![frame.rect(2).expand(3.0)]
+        );
+        // The PNG renderer turns the Canvas edge off.
+        run.options.canvas_edge = false;
+        let frame = run.settle(&mut project, &mut selected);
+        assert!(frame.texts.iter().all(|(text, _)| text != "700 × 600"));
+        assert!(frame.rects_of(OUTSIDE_CANVAS, false).is_empty());
+        assert!(
+            frame
+                .rects_of(Color32::from_black_alpha(70), true)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -2683,5 +4486,515 @@ mod tests {
         let zone = own.expand(2.0 * STRIP_WIDTH);
         let target = resolve_drop_in_zone(&project, &drawn, Some(id), at, Some(zone)).unwrap();
         assert_eq!((target.container.get(), target.slot), (9, Some(0)));
+    }
+
+    /// Two Buttons side by side and a Group holding two Buttons, for the box selection:
+    /// 1 at (100, 100) and 2 at (300, 100), 120 × 40; the Group 3 at (100, 300), 400 × 200, with
+    /// 4 at (150, 360) and 5 at (300, 360), 100 × 30.
+    fn box_project() -> Project {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        b.add(Button, "One", (100.0, 100.0), (120.0, 40.0), None);
+        b.add(Button, "Two", (300.0, 100.0), (120.0, 40.0), None);
+        let group = b.add(Group, "Grp", (100.0, 300.0), (400.0, 200.0), None);
+        b.add(Button, "Four", (150.0, 360.0), (100.0, 30.0), Some(group));
+        b.add(Button, "Five", (300.0, 360.0), (100.0, 30.0), Some(group));
+        b.project()
+    }
+
+    /// The ids of `selected`, for the assertions.
+    fn ids(selected: &[WidgetId]) -> Vec<u64> {
+        selected.iter().map(|id| id.get()).collect()
+    }
+
+    /// Drags a box on the canvas of `box_project` from `from` to `to` (canvas coordinates) with
+    /// `modifiers` held, the selection starting as `selected`: the selection after the release.
+    fn box_drag(
+        from: (f32, f32),
+        to: (f32, f32),
+        modifiers: egui::Modifiers,
+        selected: &[u64],
+    ) -> Vec<u64> {
+        let mut project = box_project();
+        let mut selected: Vec<WidgetId> = selected.iter().map(|&id| WidgetId::new(id)).collect();
+        let mut run = Run::new();
+        let origin = run.settle(&mut project, &mut selected).origin();
+        run.modifiers = modifiers;
+        run.drag(
+            &mut project,
+            &mut selected,
+            origin + vec2(from.0, from.1),
+            origin + vec2(to.0, to.1),
+        );
+        ids(&selected)
+    }
+
+    #[test]
+    fn box_selection_takes_the_widgets_wholly_inside_or_with_touching_every_one_it_meets() {
+        let project = box_project();
+        let drawn: HashMap<WidgetId, Rect> = project
+            .widgets
+            .iter()
+            .map(|w| (w.id, Rect::from_min_size(w.pos, w.size)))
+            .collect();
+        let rect = Rect::from_min_max(pos2(80.0, 80.0), pos2(320.0, 400.0));
+        // Inside: 1 and the child 4; 2, the Group and 5 stick out.
+        assert_eq!(
+            ids(&box_selection(&project, &drawn, rect, false, None)),
+            vec![1, 4]
+        );
+        // Touching: every widget the box meets, in list order.
+        assert_eq!(
+            ids(&box_selection(&project, &drawn, rect, true, None)),
+            vec![1, 2, 3, 4, 5]
+        );
+        // Added to a base, which keeps its order and is not repeated.
+        let base = [WidgetId::new(5), WidgetId::new(1)];
+        assert_eq!(
+            ids(&box_selection(&project, &drawn, rect, false, Some(&base))),
+            vec![5, 1, 4]
+        );
+        // A widget that was not drawn is never in the box.
+        let mut partial = drawn.clone();
+        partial.remove(&WidgetId::new(1));
+        partial.insert(WidgetId::new(4), Rect::NOTHING);
+        assert_eq!(
+            ids(&box_selection(&project, &partial, rect, true, None)),
+            vec![2, 3, 5]
+        );
+    }
+
+    #[test]
+    fn a_box_dragged_on_empty_canvas_selects_the_widgets_inside_it() {
+        let none = egui::Modifiers::default();
+        // Around the first Button, from either corner.
+        assert_eq!(box_drag((80.0, 80.0), (240.0, 160.0), none, &[2]), vec![1]);
+        assert_eq!(box_drag((240.0, 160.0), (80.0, 80.0), none, &[]), vec![1]);
+        // Over both Buttons but cutting them: none is wholly inside.
+        assert_eq!(
+            box_drag((80.0, 80.0), (440.0, 120.0), none, &[1]),
+            Vec::<u64>::new()
+        );
+        // From the background of the Group: its children, not the Group.
+        assert_eq!(
+            box_drag((480.0, 340.0), (130.0, 410.0), none, &[]),
+            vec![4, 5]
+        );
+    }
+
+    #[test]
+    fn with_alt_the_box_selects_every_widget_it_touches() {
+        let alt = egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(box_drag((80.0, 80.0), (320.0, 120.0), alt, &[]), vec![1, 2]);
+        // Into the Group: the Group and the child it reaches.
+        assert_eq!(
+            box_drag((80.0, 250.0), (200.0, 370.0), alt, &[]),
+            vec![3, 4]
+        );
+    }
+
+    #[test]
+    fn with_shift_the_box_adds_to_the_selection_present_at_the_start() {
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            box_drag((80.0, 80.0), (240.0, 160.0), shift, &[5, 2]),
+            vec![5, 2, 1]
+        );
+        // Without Shift the box replaces it.
+        let none = egui::Modifiers::default();
+        assert_eq!(
+            box_drag((80.0, 80.0), (240.0, 160.0), none, &[5, 2]),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn the_box_is_painted_and_selects_live_during_the_drag() {
+        let mut project = box_project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let origin = run.settle(&mut project, &mut selected).origin();
+        let (from, to) = (origin + vec2(80.0, 80.0), origin + vec2(240.0, 160.0));
+        let button = |pressed, at| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run.frame(&mut project, &mut selected, vec![Event::PointerMoved(from)]);
+        run.frame(&mut project, &mut selected, vec![button(true, from)]);
+        let frame = run.frame(&mut project, &mut selected, vec![Event::PointerMoved(to)]);
+        assert_eq!(ids(&selected), vec![1], "live");
+        assert_eq!(
+            frame.rects_of(BOX_SELECT, false),
+            vec![Rect::from_two_pos(from, to)],
+            "the outline of the box"
+        );
+        let frame = run.frame(&mut project, &mut selected, vec![button(false, to)]);
+        assert_eq!(ids(&selected), vec![1]);
+        assert!(
+            frame.rects_of(BOX_SELECT, false).is_empty(),
+            "gone on release"
+        );
+        // Nothing moved.
+        assert_eq!(project.widgets[0].pos, pos2(100.0, 100.0));
+    }
+
+    #[test]
+    fn a_click_on_empty_canvas_clears_the_selection_unless_shift_is_held() {
+        let click = |modifiers| {
+            let mut project = box_project();
+            let mut selected = vec![WidgetId::new(1), WidgetId::new(4)];
+            let mut run = Run::new();
+            let origin = run.settle(&mut project, &mut selected).origin();
+            run.modifiers = modifiers;
+            let at = origin + vec2(600.0, 50.0);
+            run.drag(&mut project, &mut selected, at, at);
+            ids(&selected)
+        };
+        assert_eq!(click(egui::Modifiers::default()), Vec::<u64>::new());
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(click(shift), vec![1, 4]);
+    }
+
+    #[test]
+    fn a_drag_on_a_strip_moves_the_widget_and_draws_no_box() {
+        let mut project = box_project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let at = strip_point(frame.rect(2));
+        run.drag(&mut project, &mut selected, at, at + vec2(-200.0, 100.0));
+        assert_ne!(project.widgets[1].pos, pos2(300.0, 100.0), "moved");
+        assert_eq!(
+            ids(&selected),
+            Vec::<u64>::new(),
+            "no box selected anything"
+        );
+    }
+
+    #[test]
+    fn a_box_in_a_dock_panel_selects_its_widgets() {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Left);
+        b.add(Button, "L", (20.0, 40.0), (80.0, 30.0), None);
+        let mut project = b.project();
+        project.panel_left_enabled = true;
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let origin = frame.output.areas.left.expect("the left panel").origin;
+        run.drag(
+            &mut project,
+            &mut selected,
+            origin + vec2(10.0, 20.0),
+            origin + vec2(110.0, 90.0),
+        );
+        assert_eq!(ids(&selected), vec![1]);
+    }
+
+    #[test]
+    fn preview_mode_has_no_box_selection() {
+        let mut project = box_project();
+        let mut selected = vec![WidgetId::new(2)];
+        let mut run = Run::new();
+        run.options.edit_mode = false;
+        let origin = run.settle(&mut project, &mut selected).origin();
+        run.drag(
+            &mut project,
+            &mut selected,
+            origin + vec2(80.0, 80.0),
+            origin + vec2(240.0, 160.0),
+        );
+        assert_eq!(ids(&selected), vec![2], "a drag selects nothing");
+        let at = origin + vec2(600.0, 50.0);
+        run.drag(&mut project, &mut selected, at, at);
+        assert_eq!(ids(&selected), vec![2], "a click clears nothing");
+    }
+
+    /// Filled widgets (Placeholders) as roots and in every container kind that places its
+    /// children by x/y, a filled Group holding a filled child among them. Ids: 1 a root filling
+    /// the width, 2 one filling the height, 3 a Group with 4, 5 a filled Group with 6, 7 a
+    /// CollapsingHeader with 8, 9 a ScrollBox with 10, 11 a Window with 12, 13 a root filling both.
+    fn fill_project() -> Project {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        let filled = |b: &mut Builder, pos, parent, width: bool, height: bool| {
+            let id = b.add(Placeholder, "F", pos, (50.0, 20.0), parent);
+            b.get(id).props.fill_width = width;
+            b.get(id).props.fill_height = height;
+            id
+        };
+        filled(&mut b, (50.0, 40.0), None, true, false);
+        filled(&mut b, (20.0, 900.0), None, false, true);
+        let group = b.add(Group, "Grp", (100.0, 100.0), (300.0, 200.0), None);
+        filled(&mut b, (120.0, 130.0), Some(group), true, false);
+        let wide = b.add(Group, "Wide", (100.0, 400.0), (300.0, 200.0), None);
+        b.get(wide).props.fill_width = true;
+        filled(&mut b, (120.0, 430.0), Some(wide), true, true);
+        let header = b.add(
+            CollapsingHeader,
+            "Hdr",
+            (450.0, 100.0),
+            (250.0, 150.0),
+            None,
+        );
+        b.get(header).props.checked = true;
+        filled(&mut b, (480.0, 140.0), Some(header), true, false);
+        let scroll = b.add(ScrollBox, "Scr", (450.0, 300.0), (250.0, 100.0), None);
+        filled(&mut b, (460.0, 310.0), Some(scroll), true, false);
+        let window = b.add(Window, "Win", (450.0, 650.0), (280.0, 200.0), None);
+        filled(&mut b, (470.0, 710.0), Some(window), true, false);
+        filled(&mut b, (800.0, 1000.0), None, true, true);
+        b.project()
+    }
+
+    #[test]
+    fn a_filled_widget_reaches_the_far_edge_of_the_content_of_its_parent() {
+        let mut project = fill_project();
+        assert_eq!(project.parent_problems(), vec![]);
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        let origin = frame.origin();
+        let canvas = project.canvas_size;
+        // From its own x/y to the right edge or the bottom of the Canvas.
+        assert_eq!(
+            frame.rect(1),
+            Rect::from_min_size(origin + vec2(50.0, 40.0), vec2(canvas.x - 50.0, 20.0))
+        );
+        assert_eq!(
+            frame.rect(2),
+            Rect::from_min_size(origin + vec2(20.0, 900.0), vec2(50.0, canvas.y - 900.0))
+        );
+        assert_eq!(frame.rect(13).max, origin + canvas);
+        // To the inner edge of the frame of a Group: 7 points of margin and stroke.
+        assert_eq!(frame.rect(4).max.x, origin.x + 100.0 + 300.0 - 7.0);
+        // A filled Group stretches, and its filled child follows it, both ways.
+        assert_eq!(frame.rect(5).max.x, origin.x + canvas.x);
+        assert_eq!(
+            frame.rect(6).max,
+            origin + vec2(canvas.x - 7.0, 400.0 + 200.0 - 7.0)
+        );
+        // The body of a header reaches its edge; a scroll box keeps its 4 points of slack.
+        assert_eq!(frame.rect(8).max.x, origin.x + 450.0 + 250.0);
+        assert_eq!(frame.rect(10).max.x, origin.x + 450.0 + 250.0 - 4.0);
+        assert_eq!(frame.rect(12).max.x, origin.x + 450.0 + 280.0 - 7.0);
+        // The canvas draws every widget where the project says (the layout warnings and Fit to
+        // parent read the same rects).
+        let rects = project.effective_rects(|area| project.canvas_room(area));
+        for (w, rect) in project.widgets.iter().zip(rects) {
+            assert_eq!(
+                frame.rect(w.id.get()),
+                rect.translate(origin.to_vec2()),
+                "{}",
+                w.id
+            );
+        }
+        // The stored sizes are kept: Fill only changes how the widget is drawn.
+        assert_eq!(project.widgets[0].size, vec2(50.0, 20.0));
+    }
+
+    #[test]
+    fn a_filled_root_of_a_dock_panel_reaches_the_edge_of_the_panel() {
+        let mut b = Builder::new(DockArea::Left);
+        let id = b.add(
+            WidgetKind::Placeholder,
+            "F",
+            (10.0, 30.0),
+            (50.0, 20.0),
+            None,
+        );
+        b.get(id).props.fill_width = true;
+        b.get(id).props.fill_height = true;
+        let mut project = b.project();
+        project.panel_left_enabled = true;
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        let left = frame.output.areas.left.expect("the left panel");
+        assert!(left.room.x > 50.0 && left.room.y > 500.0, "{left:?}");
+        assert_eq!(
+            frame.rect(id),
+            Rect::from_min_max(left.origin + vec2(10.0, 30.0), left.origin + left.room)
+        );
+        assert!(left.rect.contains_rect(frame.rect(id)), "{left:?}");
+    }
+
+    #[test]
+    fn a_filled_widget_in_a_flow_takes_the_room_left() {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        let column = b.add(Vertical, "column", (50.0, 50.0), (300.0, 200.0), None);
+        let wide = b.add(Button, "wide", (0.0, 0.0), (80.0, 30.0), Some(column));
+        b.get(wide).props.fill_width = true;
+        let row = b.add(Horizontal, "row", (50.0, 300.0), (400.0, 40.0), None);
+        let first = b.add(Label, "first", (0.0, 0.0), (100.0, 24.0), Some(row));
+        let rest = b.add(Button, "rest", (0.0, 0.0), (80.0, 30.0), Some(row));
+        b.get(rest).props.fill_width = true;
+        let mut project = b.project();
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        let origin = frame.origin();
+        // The whole width of the column, at the height of the widget.
+        let wide = frame.rect(wide);
+        assert_eq!(wide.min.x, origin.x + 50.0);
+        assert_eq!(wide.width(), 300.0);
+        assert_eq!(wide.height(), 30.0);
+        // What the row has left after the label, to its right edge.
+        let (first, rest) = (frame.rect(first), frame.rect(rest));
+        assert!(rest.min.x > first.max.x, "{first:?} {rest:?}");
+        assert!((rest.max.x - (origin.x + 450.0)).abs() < 0.5, "{rest:?}");
+    }
+
+    #[test]
+    fn the_resize_handles_of_a_filled_axis_are_hidden() {
+        let button = |fill_width: bool, fill_height: bool| {
+            let mut w = widget(
+                1,
+                WidgetKind::Button,
+                "Go",
+                (96.0, 96.0),
+                (120.0, 40.0),
+                None,
+            );
+            w.props.fill_width = fill_width;
+            w.props.fill_height = fill_height;
+            w.props.keep_aspect = true;
+            Project {
+                widgets: vec![w],
+                ..Project::default()
+            }
+        };
+        let mut selected = vec![WidgetId::new(1)];
+        let mut run = Run::new();
+        // The handles drawn around the widget, and how many handles were drawn.
+        let handles = |run: &mut Run, project: &mut Project, selected: &mut Vec<WidgetId>| {
+            let frame = run.settle(project, selected);
+            let drawn = frame.rects_of(RESIZE_HANDLE, true);
+            let found: Vec<ResizeHandle> = ResizeHandle::ALL
+                .into_iter()
+                .filter(|h| drawn.iter().any(|r| r.contains(h.center(frame.rect(1)))))
+                .collect();
+            (found, drawn.len())
+        };
+        let mut project = button(false, false);
+        assert_eq!(handles(&mut run, &mut project, &mut selected).1, 8);
+        let mut project = button(true, false);
+        assert_eq!(
+            handles(&mut run, &mut project, &mut selected),
+            (vec![ResizeHandle::Top, ResizeHandle::Bottom], 2)
+        );
+        let mut project = button(false, true);
+        assert_eq!(
+            handles(&mut run, &mut project, &mut selected),
+            (vec![ResizeHandle::Right, ResizeHandle::Left], 2)
+        );
+        let mut project = button(true, true);
+        assert_eq!(handles(&mut run, &mut project, &mut selected).1, 0);
+        // The bottom handle of a widget filling the width changes the height alone, even with
+        // keep_aspect: the ratio cannot be kept against the parent.
+        let mut project = button(true, false);
+        let frame = run.settle(&mut project, &mut selected);
+        let at = ResizeHandle::Bottom.center(frame.rect(1));
+        run.drag(&mut project, &mut selected, at, at + vec2(0.0, 24.0));
+        assert_eq!(project.widgets[0].pos, pos2(96.0, 96.0));
+        assert_eq!(project.widgets[0].size, vec2(120.0, 64.0));
+    }
+
+    /// Two right-to-left rows holding one label each: "HI" in a row that fills the width from
+    /// x = 50, "IH" in a row 100 wide at the same x. A label in a right-to-left row ends at the
+    /// right edge of the row, and both texts are as wide, so the distance between them is how
+    /// much wider the filled row is: the room of the area less 150. The `fill` probe of
+    /// `tests/codegen_layout.rs` runs the generated code of the same rows on a window wider than
+    /// the Canvas.
+    fn filled_rows() -> Project {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        let filled = b.add(RightToLeft, "filled", (50.0, 100.0), (100.0, 30.0), None);
+        b.get(filled).props.fill_width = true;
+        b.add(Label, "HI", (0.0, 0.0), (40.0, 24.0), Some(filled));
+        let fixed = b.add(RightToLeft, "fixed", (50.0, 200.0), (100.0, 30.0), None);
+        b.add(Label, "IH", (0.0, 0.0), (40.0, 24.0), Some(fixed));
+        b.project()
+    }
+
+    #[test]
+    fn a_filled_row_ends_at_the_canvas_edge_as_the_generated_one_ends_at_the_window() {
+        let mut project = filled_rows();
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        let gap = frame.at("HI").x - frame.at("IH").x;
+        assert!(
+            (gap - (project.canvas_size.x - 150.0)).abs() <= 1.0,
+            "the filled row ends {gap} points right of the fixed one"
+        );
+    }
+
+    #[test]
+    fn a_filled_widget_is_kept_inside_by_its_drawn_size_when_it_is_moved() {
+        // Filling the width from x = 648 on a 700 wide canvas, the Button is drawn 52 wide; with
+        // its stored width of 120 a vertical drag would push it back to x = 580. (On the grid of
+        // 8, so that snapping changes nothing.)
+        let mut w = widget(
+            1,
+            WidgetKind::Button,
+            "Go",
+            (648.0, 96.0),
+            (120.0, 30.0),
+            None,
+        );
+        w.props.fill_width = true;
+        let mut project = Project {
+            widgets: vec![w],
+            ..Project::default()
+        };
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let rect = frame.rect(1);
+        assert_eq!(rect.width(), project.canvas_size.x - 648.0);
+        let top = pos2(rect.center().x, rect.min.y - 3.0);
+        run.drag(&mut project, &mut selected, top, top + vec2(0.0, 48.0));
+        assert_eq!(project.widgets[0].pos, pos2(648.0, 144.0));
+        assert_eq!(project.widgets[0].size, vec2(120.0, 30.0));
+    }
+
+    /// A filled right-to-left row with the label "FG", placed by x/y in a Group 300 wide that is
+    /// itself the child of a Vertical 600 wide, and the fixed row "IH" of [`filled_rows`]. The
+    /// filled row ends at the content edge of the Group as drawn (50 + 300 - 7), not at the edge
+    /// of the Vertical. The `fill` probe of `tests/codegen_layout.rs` runs the same case.
+    fn filled_row_in_a_group_in_a_flow() -> Project {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        let fixed = b.add(RightToLeft, "fixed", (50.0, 200.0), (100.0, 30.0), None);
+        b.add(Label, "IH", (0.0, 0.0), (40.0, 24.0), Some(fixed));
+        let column = b.add(Vertical, "column", (50.0, 300.0), (600.0, 200.0), None);
+        let group = b.add(Group, "Grp", (0.0, 0.0), (300.0, 120.0), Some(column));
+        b.get(group).props.flow = false;
+        let row = b.add(RightToLeft, "row", (10.0, 50.0), (100.0, 30.0), Some(group));
+        b.get(row).props.fill_width = true;
+        b.add(Label, "FG", (0.0, 0.0), (40.0, 24.0), Some(row));
+        b.project()
+    }
+
+    #[test]
+    fn a_filled_child_of_a_container_in_a_flow_ends_at_the_content_edge_of_the_container() {
+        let mut project = filled_row_in_a_group_in_a_flow();
+        assert_eq!(project.parent_problems(), vec![]);
+        let mut selected = Vec::new();
+        let frame = Run::new().settle(&mut project, &mut selected);
+        let gap = frame.at("FG").x - frame.at("IH").x;
+        assert!(
+            (gap - (343.0 - 150.0)).abs() <= 1.0,
+            "the filled row ends {gap} points right of the fixed one"
+        );
     }
 }

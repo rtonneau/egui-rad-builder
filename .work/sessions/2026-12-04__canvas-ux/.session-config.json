@@ -1,0 +1,290 @@
+{
+  "session_id": "2026-12-04__canvas-ux",
+  "feature_name": "canvas-ux",
+  "scratch_dir": ".scratch/tests/2026-12-04__canvas-ux",
+  "created_at": "2026-12-04T06:54:42.978Z",
+  "template_version": 2,
+  "history": [
+    {
+      "at": "2026-12-04T06:54:42.978Z",
+      "event": "session_started",
+      "phase": "grill",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-04T07:02:38.609Z",
+      "event": "auto_started",
+      "phase": "grill",
+      "detail": {
+        "target": "finish",
+        "steps": "write:grill → plan → write:plan → ship → finish"
+      }
+    },
+    {
+      "at": "2026-12-04T07:03:07.186Z",
+      "event": "grill_written",
+      "phase": "plan-not-started",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-04T07:03:07.364Z",
+      "event": "plan_started",
+      "phase": "plan",
+      "files": [
+        "02-plan/plan.md"
+      ]
+    },
+    {
+      "at": "2026-12-04T07:03:56.833Z",
+      "event": "branch_created",
+      "phase": "plan",
+      "detail": {
+        "branch": "feat/canvas-ux",
+        "base": "main"
+      }
+    },
+    {
+      "at": "2026-12-04T07:03:56.857Z",
+      "event": "plan_written",
+      "phase": "ship",
+      "files": [
+        "02-plan/plan.md",
+        "02-plan/tickets/01-show-generated-code.md",
+        "02-plan/tickets/02-grid-and-snap.md",
+        "02-plan/tickets/03-widget-flag-props.md",
+        "02-plan/tickets/04-canvas-edge-and-size.md",
+        "02-plan/tickets/05-move-and-resize.md",
+        "02-plan/tickets/06-box-selection.md",
+        "02-plan/tickets/07-fill.md"
+      ],
+      "detail": {
+        "tickets": 7
+      }
+    },
+    {
+      "at": "2026-12-04T07:04:03.589Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/01-show-generated-code.md",
+        "03-implement/01-show-generated-code/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-show-generated-code"
+      }
+    },
+    {
+      "at": "2026-12-04T07:05:45.922Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/01-show-generated-code/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-show-generated-code",
+        "commit": "3764919"
+      }
+    },
+    {
+      "at": "2026-12-04T07:05:51.810Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-grid-and-snap.md",
+        "03-implement/02-grid-and-snap/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-grid-and-snap"
+      }
+    },
+    {
+      "at": "2026-12-04T07:10:33.492Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-grid-and-snap/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-grid-and-snap",
+        "commit": "a49ec41"
+      }
+    },
+    {
+      "at": "2026-12-04T07:10:39.672Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-widget-flag-props.md",
+        "03-implement/03-widget-flag-props/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-widget-flag-props"
+      }
+    },
+    {
+      "at": "2026-12-04T07:14:07.323Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/03-widget-flag-props/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-widget-flag-props",
+        "commit": "b806475"
+      }
+    },
+    {
+      "at": "2026-12-04T07:14:13.647Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/04-canvas-edge-and-size.md",
+        "03-implement/04-canvas-edge-and-size/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-canvas-edge-and-size"
+      }
+    },
+    {
+      "at": "2026-12-04T07:24:29.924Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/04-canvas-edge-and-size/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-canvas-edge-and-size",
+        "commit": "d712d52"
+      }
+    },
+    {
+      "at": "2026-12-04T07:24:35.540Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/05-move-and-resize.md",
+        "03-implement/05-move-and-resize/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-move-and-resize"
+      }
+    },
+    {
+      "at": "2026-12-04T08:06:43.950Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/05-move-and-resize/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-move-and-resize",
+        "commit": "80df4dc"
+      }
+    },
+    {
+      "at": "2026-12-04T08:06:49.086Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/06-box-selection.md",
+        "03-implement/06-box-selection/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "06-box-selection"
+      }
+    },
+    {
+      "at": "2026-12-04T08:13:44.196Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/06-box-selection/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "06-box-selection",
+        "commit": "72abd94"
+      }
+    },
+    {
+      "at": "2026-12-04T08:13:45.174Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/07-fill.md",
+        "03-implement/07-fill/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-fill"
+      }
+    },
+    {
+      "at": "2026-12-04T09:03:51.512Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/07-fill/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-fill",
+        "commit": "5392bad"
+      }
+    },
+    {
+      "at": "2026-12-04T09:04:08.393Z",
+      "event": "changelog_written",
+      "phase": "finish-pending",
+      "detail": {
+        "bump": "minor"
+      }
+    },
+    {
+      "at": "2026-12-04T09:04:17.104Z",
+      "event": "pr_opened",
+      "phase": "finish-pending",
+      "detail": {
+        "url": "https://github.com/rtonneau/egui-rad-builder/pull/3"
+      }
+    },
+    {
+      "at": "2026-12-04T09:04:09.084Z",
+      "event": "session_finished",
+      "phase": "finished",
+      "files": [
+        "INDEX.md"
+      ]
+    },
+    {
+      "at": "2026-12-04T09:04:17.128Z",
+      "event": "scratch_cleaned",
+      "phase": "finished",
+      "detail": {
+        "policy": "build-artifacts",
+        "removed": [
+          ".scratch/tests/2026-12-04__canvas-ux/__pycache__"
+        ],
+        "freedBytes": 993
+      }
+    }
+  ],
+  "current_phase": "finished",
+  "git": {
+    "branch": "feat/canvas-ux",
+    "base_branch": "main",
+    "branch_created_at": "2026-12-04T07:03:56.833Z",
+    "pr_url": "https://github.com/rtonneau/egui-rad-builder/pull/3"
+  },
+  "ship_mode": "delegate",
+  "changelog": {
+    "bump": "minor",
+    "floor": "minor",
+    "reason": null,
+    "bullets": 8,
+    "path": ".work/changelog/2026-12-04__canvas-ux.md",
+    "written_at": "2026-12-04T09:04:08.383Z"
+  },
+  "finished_at": "2026-12-04T09:04:09.084Z"
+}

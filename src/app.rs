@@ -61,8 +61,12 @@ pub struct RadBuilderApp {
     // Settings
     grid_size: f32,
     show_grid: bool,
+    snap_to_grid: bool,
     /// Where the dock areas lay in the last frame of the canvas
     areas: CanvasAreas,
+    /// The visible room of the central panel in the last frame: View → Fit canvas to view sizes
+    /// the Canvas to it.
+    canvas_view: Option<Rect>,
     /// Where the canvas drew each widget in its last frame, for the tests.
     #[cfg(test)]
     last_drawn: HashMap<WidgetId, Rect>,
@@ -77,9 +81,6 @@ pub struct RadBuilderApp {
     current_file: Option<PathBuf>,
     /// Error/status message to display
     status_message: Option<(String, std::time::Instant)>,
-    /// Drag selection box (start position when dragging to select)
-    #[allow(dead_code)]
-    drag_select_start: Option<Pos2>,
     /// Syntax highlighter for code preview
     highlighter: Highlighter,
     /// Whether to show syntax highlighting (can be toggled for performance)
@@ -107,16 +108,17 @@ impl Default for RadBuilderApp {
             next_id: 1,
             spawning: None,
             generated: String::new(),
-            grid_size: 1.0,
+            grid_size: 8.0,
             show_grid: false,
+            snap_to_grid: true,
             areas: CanvasAreas::default(),
+            canvas_view: None,
             #[cfg(test)]
             last_drawn: HashMap::new(),
             drag_rects: None,
             clipboard: Vec::new(),
             current_file: None,
             status_message: None,
-            drag_select_start: None,
             highlighter: Highlighter::new(),
             syntax_highlighting: true,
             auto_generate: false,
@@ -189,7 +191,7 @@ impl RadBuilderApp {
     fn move_to_area(&mut self, id: WidgetId, area: DockArea) {
         self.push_undo();
         if let Some(w) = self.project.widget(id) {
-            let snapped = snap_pos_with_grid(w.pos, self.grid_size);
+            let snapped = self.snap_pos(w.pos);
             ops::move_widget_to(&mut self.project, id, snapped);
         }
         ops::set_area(&mut self.project, id, area);
@@ -203,6 +205,18 @@ impl RadBuilderApp {
             self.history.push(before);
         }
         result
+    }
+
+    /// View → Fit canvas to view: sets the Canvas to the size of the visible room of the central
+    /// panel in the last frame, as one undo step (none when it already has that size).
+    fn fit_canvas_to_view(&mut self) {
+        let Some(view) = self.canvas_view else {
+            self.set_status("The canvas has not been drawn yet".into());
+            return;
+        };
+        let size = canvas::fitted_canvas_size(view.size());
+        // No status message: its line above the menu bar would shrink the view just fitted.
+        self.undoable_edit(|project| project.canvas_size = size);
     }
 
     /// Nests the widget `id` in the container `parent`, or makes it a root with `None`, as one undo
@@ -539,20 +553,6 @@ impl RadBuilderApp {
         self.status_message = Some((msg, std::time::Instant::now()));
     }
 
-    /// Get widgets in selection rect (for drag-box selection)
-    #[allow(dead_code)]
-    fn widgets_in_rect(&self, rect: Rect, area_origin: Pos2) -> Vec<WidgetId> {
-        self.project
-            .widgets
-            .iter()
-            .filter(|w| {
-                let widget_rect = Rect::from_min_size(area_origin + w.pos.to_vec2(), w.size);
-                rect.intersects(widget_rect)
-            })
-            .map(|w| w.id)
-            .collect()
-    }
-
     /// Draws the panels and the design canvas with [`canvas::show`], then the ghost of a widget
     /// being dragged from the palette and its drop.
     fn preview_panels_ui(&mut self, ctx: &egui::Context) {
@@ -563,10 +563,13 @@ impl RadBuilderApp {
             &CanvasOptions {
                 grid_size: self.grid_size,
                 show_grid: self.show_grid,
+                snap_to_grid: self.snap_to_grid,
                 edit_mode: !self.preview_mode,
+                canvas_edge: true,
             },
         );
         self.areas = output.areas;
+        self.canvas_view = output.view;
         #[cfg(test)]
         {
             self.last_drawn = output.drawn.clone();
@@ -617,11 +620,13 @@ impl RadBuilderApp {
         }
     }
 
+    /// `p` snapped to the grid, or `p` itself when snapping is off.
     fn snap_pos(&self, p: Pos2) -> Pos2 {
-        pos2(
-            (p.x / self.grid_size).round() * self.grid_size,
-            (p.y / self.grid_size).round() * self.grid_size,
-        )
+        if self.snap_to_grid {
+            snap_pos_with_grid(p, self.grid_size)
+        } else {
+            p
+        }
     }
 
     fn palette_ui(&mut self, ui: &mut egui::Ui) {
@@ -1007,6 +1012,7 @@ impl RadBuilderApp {
                 }
                 text_style_ui(ui, w);
                 number_format_ui(ui, w);
+                let fit = layout_flags_ui(ui, w);
                 ui.separator();
                 let pos_before = w.pos;
                 let mut new_parent = None;
@@ -1082,6 +1088,9 @@ impl RadBuilderApp {
                     }
                     if let Some(delta) = move_by {
                         self.move_among_siblings(id, delta);
+                    }
+                    if fit {
+                        self.fit_to_parent(&[id]);
                     }
                 }
             } else {
@@ -1169,7 +1178,7 @@ impl RadBuilderApp {
                     .on_hover_text("Generate Rust code (Ctrl+G)")
                     .clicked()
                 {
-                    self.generated = self.generate_code();
+                    self.show_generated(self.generate_code());
                     ui.close_kind(egui::UiKind::Menu);
                 }
                 if ui
@@ -1178,7 +1187,7 @@ impl RadBuilderApp {
                     .clicked()
                 {
                     if let Ok(s) = self.project.to_json() {
-                        self.generated = s;
+                        self.show_generated(s);
                     }
                     ui.close_kind(egui::UiKind::Menu);
                 }
@@ -1375,6 +1384,18 @@ impl RadBuilderApp {
                 if !multi_selected {
                     ui.label("Select 2+ widgets to align");
                 }
+                ui.separator();
+                if ui
+                    .add_enabled(!self.selected.is_empty(), egui::Button::new("Fit to parent"))
+                    .on_hover_text(
+                        "Place each selected widget at the content origin of its parent and give \
+                         it the content size (the canvas for a root)",
+                    )
+                    .clicked()
+                {
+                    self.fit_selected_to_parent();
+                    ui.close_kind(egui::UiKind::Menu);
+                }
             });
             });
 
@@ -1382,6 +1403,14 @@ impl RadBuilderApp {
                 ui.menu_button("View", |ui| {
                 ui.checkbox(&mut self.palette_open, "Show Palette");
                 ui.checkbox(&mut self.show_grid, "Show Grid");
+                if ui
+                    .button("Fit canvas to view")
+                    .on_hover_text("Size the canvas to the visible central area")
+                    .clicked()
+                {
+                    self.fit_canvas_to_view();
+                    ui.close_kind(egui::UiKind::Menu);
+                }
                 ui.checkbox(&mut self.syntax_highlighting, "Syntax Highlighting")
                     .on_hover_text("Enable syntax highlighting in code output");
                 ui.separator();
@@ -1396,6 +1425,8 @@ impl RadBuilderApp {
                     ui.label("Grid Size");
                     ui.add(egui::DragValue::new(&mut self.grid_size).range(1.0..=64.0));
                 });
+                ui.checkbox(&mut self.snap_to_grid, "Snap to grid")
+                    .on_hover_text("Snap dragged and dropped widgets to the grid (hold Alt while dragging to skip)");
                 ui.horizontal(|ui| {
                     ui.label("Canvas size");
                     ui.add(egui::DragValue::new(&mut self.project.canvas_size.x));
@@ -1440,7 +1471,7 @@ impl RadBuilderApp {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Generate Code").on_hover_text("Ctrl+G").clicked() {
-                    self.generated = self.generate_code();
+                    self.show_generated(self.generate_code());
                 }
                 // Preview/Edit mode toggle button
                 ui.separator();
@@ -1514,6 +1545,35 @@ impl RadBuilderApp {
         self.align(Align::CenterVertical);
     }
 
+    /// Fit to parent ([`ops::fit_to_parent`]) of the widgets `ids` as one undo step: each takes
+    /// the content of its parent, a root the Canvas or the room of its dock panel in the last
+    /// frame. Refused with a message for a child of a flow container.
+    fn fit_to_parent(&mut self, ids: &[WidgetId]) {
+        if ids.is_empty() {
+            return;
+        }
+        let areas = self.areas;
+        let canvas = self.project.canvas_size;
+        let room = move |area: DockArea| match area {
+            DockArea::Center | DockArea::Free => Some(canvas),
+            _ => areas.geometry(area).map(|g| g.room),
+        };
+        let before = self.current_snapshot();
+        match ops::fit_to_parent(&mut self.project, ids, room) {
+            Ok(_) => {
+                if self.project != before.project {
+                    self.history.push(before);
+                }
+            }
+            Err(message) => self.set_status(message),
+        }
+    }
+
+    fn fit_selected_to_parent(&mut self) {
+        let selected = self.selected.clone();
+        self.fit_to_parent(&selected);
+    }
+
     fn distribute(&mut self, axis: Axis) {
         if self.selected.len() < 3 || self.refuse_flow_children("distribute") {
             return;
@@ -1582,6 +1642,12 @@ impl RadBuilderApp {
                     }
                 });
         });
+    }
+
+    /// Puts `text` in the output and shows the Code tab, so a generation or an export is seen.
+    fn show_generated(&mut self, text: String) {
+        self.generated = text;
+        self.right_panel_tab = 1;
     }
 
     fn generate_code(&self) -> String {
@@ -1664,6 +1730,29 @@ fn text_style_ui(ui: &mut egui::Ui, w: &mut Widget) {
         ui.checkbox(&mut p.strong, "strong");
         ui.checkbox(&mut p.italics, "italics");
     });
+}
+
+/// The "Layout" block: the Fill, Lock and aspect flags, and the Fit to parent button. Returns
+/// whether Fit to parent was clicked: the caller fits the widget once the inspector lets go of it.
+fn layout_flags_ui(ui: &mut egui::Ui, w: &mut Widget) -> bool {
+    let p = &mut w.props;
+    ui.add_space(4.0);
+    ui.label("Layout");
+    ui.checkbox(&mut p.fill_width, "Fill width").on_hover_text(
+        "Stretch from x to the right edge of the parent's content (the canvas for a root); \
+         in a flow, take the width left. The generated code follows the window.",
+    );
+    ui.checkbox(&mut p.fill_height, "Fill height")
+        .on_hover_text(
+            "Stretch from y to the bottom of the parent's content (the canvas for a root); \
+         in a flow, take the height left. The generated code follows the window.",
+        );
+    ui.checkbox(&mut p.lock_position, "Lock position");
+    ui.checkbox(&mut p.lock_size, "Lock size");
+    ui.checkbox(&mut p.keep_aspect, "Keep aspect ratio");
+    ui.button("Fit to parent")
+        .on_hover_text("Place at the content origin of the parent and take its content size, once")
+        .clicked()
 }
 
 /// The number format props of the Slider and the DragValue.
@@ -1877,7 +1966,11 @@ impl RadBuilderApp {
 
         // Arrow keys: Nudge all selected widgets
         if !self.selected.is_empty() && (arrow_up || arrow_down || arrow_left || arrow_right) {
-            let nudge = self.grid_size.max(1.0);
+            let nudge = if self.snap_to_grid {
+                self.grid_size.max(1.0)
+            } else {
+                1.0
+            };
             let step = vec2(
                 if arrow_right { nudge } else { 0.0 } - if arrow_left { nudge } else { 0.0 },
                 if arrow_down { nudge } else { 0.0 } - if arrow_up { nudge } else { 0.0 },
@@ -1924,7 +2017,7 @@ impl RadBuilderApp {
 
         // Ctrl+G: Generate code
         if generate_pressed {
-            self.generated = self.generate_code();
+            self.show_generated(self.generate_code());
         }
 
         egui::TopBottomPanel::top("menubar").show(ctx, |ui| self.top_bar(ui));
@@ -2036,6 +2129,8 @@ mod tests {
                 ],
                 ..Project::default()
             },
+            grid_size: 1.0,
+            snap_to_grid: false,
             ..RadBuilderApp::default()
         };
         app.next_id = 6;
@@ -2185,6 +2280,147 @@ mod tests {
     }
 
     #[test]
+    fn generate_code_shows_the_code_tab_with_the_generated_code() {
+        let mut app = nested_app();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        assert_eq!(app.right_panel_tab, 0);
+        let at = app_text(&mut app, &ctx, &mut time, "Generate Code") + vec2(4.0, 4.0);
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![button(true, at)],
+            vec![button(false, at)],
+            Vec::new(),
+        ] {
+            app_frame(&mut app, &ctx, time, events);
+            time += 0.1;
+        }
+        assert_eq!(app.right_panel_tab, 1, "the Code tab is shown");
+        assert!(app.generated.contains("fn main"), "{}", app.generated);
+        let texts = app_frame(&mut app, &ctx, time, Vec::new());
+        assert!(
+            texts.iter().any(|(text, _)| text == "Generated Output"),
+            "the Code tab is drawn: {texts:?}"
+        );
+    }
+
+    /// Presses at `from`, moves the pointer to `to` in a few frames and releases there.
+    fn app_drag_points(
+        app: &mut RadBuilderApp,
+        ctx: &egui::Context,
+        time: &mut f64,
+        from: Pos2,
+        to: Pos2,
+    ) {
+        let mut frames = vec![vec![Event::PointerMoved(from)], vec![button(true, from)]];
+        for step in 1..=4 {
+            frames.push(vec![Event::PointerMoved(
+                from + (to - from) * step as f32 / 4.0,
+            )]);
+        }
+        frames.push(vec![button(false, to)]);
+        frames.push(Vec::new());
+        for events in frames {
+            app_frame(app, ctx, *time, events);
+            *time += 0.1;
+        }
+    }
+
+    #[test]
+    fn dragging_the_canvas_corner_resizes_it_snapped_in_one_undo_step() {
+        let mut app = RadBuilderApp::default();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        app_text(&mut app, &ctx, &mut time, "700 × 600");
+        let canvas = app.areas.center.unwrap().rect;
+        let corner = canvas.max + vec2(5.0, 5.0);
+        app_drag_points(
+            &mut app,
+            &ctx,
+            &mut time,
+            corner,
+            corner + vec2(61.0, -45.0),
+        );
+        // 761 x 555 on the default grid of 8.
+        assert_eq!(app.project.canvas_size, vec2(760.0, 552.0));
+        app_text(&mut app, &ctx, &mut time, "760 × 552");
+        assert!(app.history.can_undo());
+        undo_quietly(&mut app);
+        assert_eq!(app.project.canvas_size, vec2(700.0, 600.0));
+        assert!(!app.history.can_undo(), "one step for the whole drag");
+    }
+
+    #[test]
+    fn a_group_move_and_a_handle_resize_are_one_undo_step_each() {
+        let mut app = nested_app();
+        // Wide enough for the Label 5 to lie inside: a group move keeps its widgets in.
+        app.project.canvas_size = vec2(900.0, 600.0);
+        let before = app.project.clone();
+        // The Group (with its three descendants) and the Label 5 are selected.
+        app.selected = vec![WidgetId::new(1), WidgetId::new(5)];
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        app_text(&mut app, &ctx, &mut time, "Generate Code");
+        let origin = app.areas.center.unwrap().origin;
+        // The top strip of the Label, away from the handle in its middle.
+        let from = origin + pos_of(&app, 5).to_vec2() + vec2(10.0, -3.0);
+        app_drag_points(&mut app, &ctx, &mut time, from, from + vec2(30.0, 20.0));
+        let delta = vec2(30.0, 20.0);
+        for (id, was) in before.widgets.iter().map(|w| (w.id.get(), w.pos)) {
+            assert_eq!(pos_of(&app, id), was + delta, "widget {id} moved once");
+        }
+        assert!(app.project.parent_problems().is_empty());
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo(), "one step for the group move");
+
+        // The right handle of the selected Label widens it, in one step.
+        app.selected = vec![WidgetId::new(5)];
+        app_frame(&mut app, &ctx, time, Vec::new());
+        time += 0.1;
+        let rect = app.last_drawn[&WidgetId::new(5)];
+        let from = crate::canvas::ResizeHandle::Right.center(rect);
+        app_drag_points(&mut app, &ctx, &mut time, from, from + vec2(40.0, 9.0));
+        let label = app.project.widget(WidgetId::new(5)).unwrap();
+        let was = before.widget(WidgetId::new(5)).unwrap();
+        assert_eq!(label.size, was.size + vec2(40.0, 0.0));
+        assert_eq!(label.pos, was.pos);
+        undo_quietly(&mut app);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo(), "one step for the resize");
+    }
+
+    #[test]
+    fn fit_canvas_to_view_sizes_the_canvas_to_the_central_panel_in_one_undo_step() {
+        let mut app = RadBuilderApp::default();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        app_press_drag(&mut app, &ctx, &mut time, "View", vec2(0.0, 0.0));
+        app_press_drag(
+            &mut app,
+            &ctx,
+            &mut time,
+            "Fit canvas to view",
+            vec2(0.0, 0.0),
+        );
+        let view = app.canvas_view.expect("the central panel was drawn");
+        assert!(view.width() > 700.0 && view.height() > 600.0, "{view:?}");
+        assert_eq!(app.project.canvas_size, view.size().floor());
+        // The Canvas now fills the visible central area.
+        app_frame(&mut app, &ctx, time, Vec::new());
+        let canvas = app.areas.center.unwrap().rect;
+        assert_eq!(canvas.min, view.min);
+        assert!(
+            (view.max - canvas.max).length() < 1.0,
+            "{canvas:?} in {view:?}"
+        );
+        assert!(app.history.can_undo());
+        undo_quietly(&mut app);
+        assert_eq!(app.project.canvas_size, vec2(700.0, 600.0));
+        assert!(!app.history.can_undo(), "one step");
+    }
+
+    #[test]
     fn the_canvas_keeps_the_widget_list_in_order() {
         let mut app = nested_app();
         let before: Vec<u64> = app.project.widgets.iter().map(|w| w.id.get()).collect();
@@ -2266,9 +2502,56 @@ mod tests {
     }
 
     #[test]
+    fn fit_to_parent_of_the_inspector_is_one_undo_step_and_refused_in_a_flow() {
+        let mut app = nested_app();
+        let before = app.project.clone();
+        app.selected = vec![WidgetId::new(3)];
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        click_text(&mut app, &ctx, &mut time, "Fit to parent");
+        // The header takes the content of the Group (inside its frame margin of 7), and the
+        // Button in it moves along.
+        let group = before.widget(WidgetId::new(1)).unwrap();
+        assert_eq!(pos_of(&app, 3), group.pos + vec2(7.0, 7.0));
+        assert_eq!(
+            app.project.widget(WidgetId::new(3)).unwrap().size,
+            group.size - vec2(14.0, 14.0)
+        );
+        assert_eq!(
+            pos_of(&app, 4),
+            pos2(150.0, 230.0) + (pos_of(&app, 3) - pos2(120.0, 180.0))
+        );
+        app.undo();
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+
+        // A root takes the Canvas: the Align menu runs the same command on the selection.
+        app.selected = vec![WidgetId::new(5)];
+        app.fit_selected_to_parent();
+        assert_eq!(pos_of(&app, 5), pos2(0.0, 0.0));
+        assert_eq!(
+            app.project.widget(WidgetId::new(5)).unwrap().size,
+            app.project.canvas_size
+        );
+        app.undo();
+        assert_eq!(app.project, before);
+
+        // A child of a flow container is refused, with a message, and nothing changes.
+        app.project.widgets[0].props.flow = true;
+        let flowing = app.project.clone();
+        app.selected = vec![WidgetId::new(2)];
+        app.fit_selected_to_parent();
+        assert_eq!(app.project, flowing);
+        let message = &app.status_message.as_ref().expect("a message").0;
+        assert!(message.contains("cannot fit to parent"), "{message}");
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
     fn the_area_picker_of_the_inspector_is_one_undo_step() {
         let mut app = nested_app();
         app.grid_size = 10.0;
+        app.snap_to_grid = true;
         app.project.widgets[0].pos = pos2(103.0, 107.0); // the Group, off the grid
         app.project.widgets[1].pos = pos2(123.0, 147.0); // its Label
         let before = app.project.clone();
@@ -2363,6 +2646,8 @@ mod tests {
                 widgets: vec![layout, first, second],
                 ..Project::default()
             },
+            grid_size: 1.0,
+            snap_to_grid: false,
             ..RadBuilderApp::default()
         };
         app.next_id = 4;
@@ -2609,6 +2894,26 @@ mod tests {
         assert_eq!(app.project, before);
         assert!(!app.history.can_undo());
 
+        // The Layout block flags: one undo step per toggle.
+        type Flag = fn(&crate::widget::WidgetProps) -> bool;
+        let flags: [(&str, Flag); 5] = [
+            ("Fill width", |p| p.fill_width),
+            ("Fill height", |p| p.fill_height),
+            ("Lock position", |p| p.lock_position),
+            ("Lock size", |p| p.lock_size),
+            ("Keep aspect ratio", |p| p.keep_aspect),
+        ];
+        for (label, get) in flags {
+            let mut app = layout_app(WidgetKind::Group);
+            let before = app.project.clone();
+            app.selected = vec![WidgetId::new(1)];
+            app_press_drag(&mut app, &ctx, &mut time, label, vec2(0.0, 0.0));
+            assert!(get(&app.project.widgets[0].props), "{label}");
+            app.undo();
+            assert_eq!(app.project, before, "{label}");
+            assert!(!app.history.can_undo(), "{label}: one step for one toggle");
+        }
+
         // `columns` of a Grid, dragged over many frames: still one step.
         let columns = app.project.widgets[0].props.columns;
         let label = app_text(&mut app, &ctx, &mut time, "Columns");
@@ -2766,6 +3071,8 @@ mod tests {
                 ],
                 ..Project::default()
             },
+            grid_size: 1.0,
+            snap_to_grid: false,
             ..RadBuilderApp::default()
         };
         app.next_id = 7;
@@ -3182,6 +3489,8 @@ mod tests {
                 ],
                 ..Project::default()
             },
+            grid_size: 1.0,
+            snap_to_grid: false,
             ..RadBuilderApp::default()
         };
         app.next_id = 6;

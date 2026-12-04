@@ -458,6 +458,42 @@ impl Project {
         order
     }
 
+    /// The rect each widget is drawn in, by index into [`Project::widgets`], in canvas
+    /// coordinates: its own rect, with a filled axis stretched to the far edge of its parent's
+    /// content ([`Widget::filled_size`], [`Widget::content_rect_in`] of the parent's own drawn
+    /// rect, so a filled child of a filled container follows it). `room` gives the content size
+    /// of a dock area, the room of its roots: [`Project::canvas_room`] for the Canvas. The roots of
+    /// an area without one, and the children of a container that places them in a flow (egui
+    /// places them), keep their own rect.
+    pub fn effective_rects(&self, room: impl Fn(DockArea) -> Option<Vec2>) -> Vec<egui::Rect> {
+        let parents = self.parent_indices();
+        let mut rects: Vec<egui::Rect> = self
+            .widgets
+            .iter()
+            .map(|w| egui::Rect::from_min_size(w.pos, w.size))
+            .collect();
+        // A container comes before its children, so its rect is known when theirs is computed.
+        for i in self.draw_order() {
+            let w = &self.widgets[i];
+            let far = match parents[i] {
+                None => room(w.area).map(|room| room.to_pos2()),
+                Some(p) if self.widgets[p].places_children_in_flow() => None,
+                Some(p) => Some(self.widgets[p].content_rect_in(rects[p]).max),
+            };
+            if let Some(far) = far {
+                rects[i] = egui::Rect::from_min_size(w.pos, w.filled_size(far - w.pos));
+            }
+        }
+        rects
+    }
+
+    /// The room of the roots of `area` known from the project alone: the Canvas
+    /// (`canvas_size`) for the Center and Free areas, nothing for a dock panel, whose size egui
+    /// decides.
+    pub fn canvas_room(&self, area: DockArea) -> Option<Vec2> {
+        matches!(area, DockArea::Center | DockArea::Free).then_some(self.canvas_size)
+    }
+
     /// Every problem with the `parent` links of the widgets, in list order: a parent that does not
     /// exist, a parent that is not a container, a parent in another dock area, and widgets that
     /// are their own ancestor (each widget on a cycle is reported). The widgets with a problem are
@@ -501,14 +537,17 @@ impl Project {
     /// rects overlap, a widget that lies inside a container's rect without being its child (it is
     /// drawn over the container's frame), a `Free` or `Center` widget that sticks out of the
     /// canvas and a child that sticks out of its parent. Children of a container that places them
-    /// in flow ([`Widget::places_children_in_flow`]) are skipped, since their x/y mean nothing.
+    /// in flow ([`Widget::places_children_in_flow`]) are skipped, since their x/y mean nothing. A
+    /// filled widget is checked in the rect it is drawn in ([`Project::effective_rects`]).
     pub fn layout_warnings(&self) -> Vec<String> {
         // Rects closer than this to touching do not overlap, and a widget this far out still fits.
         const TOLERANCE: f32 = 2.0;
         let parents = self.parent_indices();
         let widgets = &self.widgets;
         let at = |i: usize| format!("widgets[{i}] (id {}, {:?})", widgets[i].id, widgets[i].kind);
-        let rect = |i: usize| egui::Rect::from_min_size(widgets[i].pos, widgets[i].size);
+        // A filled widget is checked where it is drawn: stretched to its parent's content.
+        let rects = self.effective_rects(|area| self.canvas_room(area));
+        let rect = |i: usize| rects[i];
         let finite = |i: usize| rect(i).min.is_finite() && rect(i).max.is_finite();
         let in_flow = |i: usize| parents[i].is_some_and(|p| widgets[p].places_children_in_flow());
         let placed: Vec<usize> = (0..widgets.len())

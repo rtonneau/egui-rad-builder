@@ -9,6 +9,8 @@
 
 #![warn(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links)]
+// The WidgetProps schema in `mcp` is one large `json!` literal.
+#![recursion_limit = "256"]
 
 /// Builder application state and code-generation settings.
 pub mod app;

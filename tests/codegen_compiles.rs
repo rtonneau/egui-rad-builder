@@ -40,6 +40,10 @@ fn cases() -> Vec<Case> {
             name: "flow".to_owned(),
             project: support::flow_project(),
         },
+        Case {
+            name: "fill".to_owned(),
+            project: support::fill_project(),
+        },
     ];
     for name in support::GROGNON {
         cases.push(Case {
@@ -497,5 +501,46 @@ fn the_flow_fixture_reaches_every_layout_and_flow_path() {
                 "{format:?}: widget {id} is in a flow and needs no scope"
             );
         }
+    }
+}
+
+#[test]
+fn the_fill_fixture_reaches_every_fill_path() {
+    let project = support::fill_project();
+    assert_eq!(
+        project.parent_problems(),
+        vec![],
+        "the fixture nests validly"
+    );
+    let code = generate_as(&project, CodeGenFormat::SingleFile);
+    for (path, needle) in [
+        (
+            "the room of the canvas",
+            "egui::vec2(700.0, 600.0));\n        let available = ui.available_size();",
+        ),
+        (
+            "a root filling both ways",
+            "egui::vec2((available.x - 20.0).max(0.0),(available.y - 20.0).max(0.0))",
+        ),
+        (
+            "the room of a container's content",
+            "let origin = ui.min_rect().min;\n                    let available = ui.available_size();",
+        ),
+        ("a filled body", "ui.available_width()"),
+        ("a body filling the height", "ui.available_height()"),
+        (
+            "a filled scroll box",
+            ".max_width(ui.available_width() - 4.0)",
+        ),
+        (
+            "the room of a container in a flow, its stored content",
+            "let available = egui::vec2(",
+        ),
+        (
+            "the room of a container in a flow, on an axis it fills",
+            "let available = egui::vec2(ui.available_width(),",
+        ),
+    ] {
+        assert!(code.contains(needle), "the fixture has no {path}:\n{code}");
     }
 }

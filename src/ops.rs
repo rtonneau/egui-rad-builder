@@ -475,7 +475,13 @@ pub fn drop_widget(
             None
         };
         if let Some(target) = target {
-            let at = clamp_pos(target, w.size, placement.bounds);
+            // A filled axis ends at the far edge wherever the widget lies: only its minimum
+            // size has to stay inside.
+            let at = clamp_pos(
+                target,
+                w.filled_size(crate::canvas::MIN_WIDGET_SIZE),
+                placement.bounds,
+            );
             move_widget_to(project, id, at);
         }
     }
@@ -882,6 +888,63 @@ pub fn match_widget_size(project: &mut Project, ids: &[WidgetId], what: MatchSiz
         }
     }
     true
+}
+
+/// Fit to parent: places each widget of `ids` at the content origin of its parent and gives it
+/// the content size, once (unlike Fill, which keeps following the parent). The parent's content is
+/// [`Widget::content_rect_in`] its rect as drawn ([`Project::effective_rects`], so a filled parent
+/// counts at its drawn size); a root fills its dock area, from `(0, 0)` to `room(area)` (the Canvas
+/// for Center and Free, see [`Project::canvas_room`]). Everything nested in a fitted container
+/// moves with it (children keep canvas coordinates). Outer widgets are fitted before the widgets
+/// nested in them. Unknown ids are skipped.
+///
+/// Refused, with a message and nothing changed, when one of the widgets is a child of a flow
+/// container (its place is its order, see [`flow_children`]), or a root of an area whose room is
+/// not known. Returns how many widgets were fitted.
+pub fn fit_to_parent(
+    project: &mut Project,
+    ids: &[WidgetId],
+    room: impl Fn(DockArea) -> Option<Vec2>,
+) -> Result<usize, String> {
+    if let Some(refusal) = flow_child_refusal(project, ids, "fit to parent") {
+        return Err(refusal);
+    }
+    let wanted: HashSet<WidgetId> = ids.iter().copied().collect();
+    let parents = project.parent_indices();
+    // Outer widgets first: a container comes before its children in the draw order.
+    let order: Vec<usize> = project
+        .draw_order()
+        .into_iter()
+        .filter(|&i| wanted.contains(&project.widgets[i].id))
+        .collect();
+    for &i in &order {
+        let w = &project.widgets[i];
+        if parents[i].is_none() && room(w.area).is_none() {
+            return Err(format!(
+                "cannot fit to parent: the size of the {:?} dock panel of widget {} is not known (is the panel shown?); nothing was changed",
+                w.area, w.id
+            ));
+        }
+    }
+    for &i in &order {
+        let content = match parents[i] {
+            Some(p) => {
+                let rects = project.effective_rects(&room);
+                project.widgets[p].content_rect_in(rects[p])
+            }
+            None => {
+                let size = room(project.widgets[i].area).unwrap_or_default();
+                egui::Rect::from_min_size(Pos2::ZERO, size)
+            }
+        };
+        let w = &mut project.widgets[i];
+        let moved = content.min - w.pos;
+        w.pos = content.min;
+        w.size = content.size().max(Vec2::splat(1.0));
+        let id = w.id;
+        translate_descendants(project, id, moved);
+    }
+    Ok(order.len())
 }
 
 /// A project with an id counter and undo/redo history, usable without a GUI.
@@ -2521,5 +2584,134 @@ mod tests {
             clamp_pos(pos2(-5.0, 9.0), vec2(30.0, 30.0), vec2(20.0, 100.0)),
             pos2(0.0, 9.0)
         );
+    }
+
+    /// A Group (with flow off) at 100, 50 holding a Button and, inside it, a Group holding a
+    /// Label; a Horizontal holding a Button; a root Button in the left panel.
+    fn fit_project() -> Project {
+        let mut p = Project::default();
+        let container = |id: u64, kind: WidgetKind, x: f32, y: f32, parent: Option<u64>| {
+            let mut c = w(id, x, y, 300.0, 200.0);
+            c.kind = kind;
+            c.props = kind.default_props();
+            c.props.flow = false;
+            c.parent = parent.map(WidgetId::new);
+            c
+        };
+        p.widgets
+            .push(container(1, WidgetKind::Group, 100.0, 50.0, None));
+        let mut button = w(2, 150.0, 90.0, 40.0, 20.0);
+        button.parent = Some(WidgetId::new(1));
+        p.widgets.push(button);
+        p.widgets
+            .push(container(3, WidgetKind::Group, 120.0, 120.0, Some(1)));
+        p.widgets.get_mut(2).unwrap().size = vec2(100.0, 60.0);
+        let mut label = w(4, 130.0, 130.0, 40.0, 20.0);
+        label.parent = Some(WidgetId::new(3));
+        p.widgets.push(label);
+        p.widgets
+            .push(container(5, WidgetKind::Horizontal, 10.0, 400.0, None));
+        let mut cell = w(6, 0.0, 0.0, 40.0, 20.0);
+        cell.parent = Some(WidgetId::new(5));
+        p.widgets.push(cell);
+        let mut docked = w(7, 5.0, 5.0, 40.0, 20.0);
+        docked.area = DockArea::Left;
+        p.widgets.push(docked);
+        assert_eq!(p.parent_problems(), vec![]);
+        p
+    }
+
+    #[test]
+    fn fit_to_parent_takes_the_content_of_the_parent_and_moves_the_children_along() {
+        let mut p = fit_project();
+        fn canvas(p: &Project) -> impl Fn(DockArea) -> Option<egui::Vec2> + '_ {
+            |area| p.canvas_room(area)
+        }
+        // A root takes the Canvas.
+        let mut q = p.clone();
+        assert_eq!(fit_to_parent(&mut q, &ids(&[1]), canvas(&p)), Ok(1));
+        assert_eq!(pos_of(&q, 1), pos2(0.0, 0.0));
+        assert_eq!(size_of(&q, 1), p.canvas_size);
+        // Its children keep their place in it: they moved by the same offset.
+        assert_eq!(pos_of(&q, 2), pos2(50.0, 40.0));
+        assert_eq!(pos_of(&q, 4), pos2(30.0, 80.0));
+
+        // A child takes the content of its Group: inside the margin of the frame.
+        let room = p.clone();
+        assert_eq!(fit_to_parent(&mut p, &ids(&[3]), canvas(&room)), Ok(1));
+        assert_eq!(pos_of(&p, 3), pos2(107.0, 57.0));
+        assert_eq!(size_of(&p, 3), vec2(286.0, 186.0));
+        assert_eq!(pos_of(&p, 4), pos2(117.0, 67.0), "the Label moved with it");
+
+        // The parent counts at its drawn size: a Group filling the Canvas width.
+        let mut p = fit_project();
+        p.widgets[0].props.fill_width = true;
+        let room = p.clone();
+        fit_to_parent(&mut p, &ids(&[2]), canvas(&room)).unwrap();
+        assert_eq!(pos_of(&p, 2), pos2(107.0, 57.0));
+        assert_eq!(size_of(&p, 2), vec2(700.0 - 100.0 - 14.0, 186.0));
+
+        // Container and child together: the container first, then the child in it.
+        let mut p = fit_project();
+        let room = p.clone();
+        assert_eq!(fit_to_parent(&mut p, &ids(&[3, 1]), canvas(&room)), Ok(2));
+        assert_eq!(pos_of(&p, 1), pos2(0.0, 0.0));
+        assert_eq!(pos_of(&p, 3), pos2(7.0, 7.0));
+        assert_eq!(size_of(&p, 3), p.canvas_size - vec2(14.0, 14.0));
+    }
+
+    #[test]
+    fn fit_to_parent_is_refused_for_flow_children_and_unknown_panels() {
+        let mut p = fit_project();
+        let before = p.clone();
+        let err =
+            fit_to_parent(&mut p, &ids(&[2, 6]), |area| before.canvas_room(area)).unwrap_err();
+        assert!(
+            err.contains("cannot fit to parent") && err.contains("flow"),
+            "{err}"
+        );
+        assert_eq!(p, before, "nothing was changed");
+        // The left panel has no size in the project: the caller gives it, or the fit is refused.
+        let err = fit_to_parent(&mut p, &ids(&[7]), |area| before.canvas_room(area)).unwrap_err();
+        assert!(err.contains("Left"), "{err}");
+        assert_eq!(p, before);
+        let fitted = fit_to_parent(&mut p, &ids(&[7]), |area| match area {
+            DockArea::Left => Some(vec2(180.0, 500.0)),
+            _ => None,
+        });
+        assert_eq!(fitted, Ok(1));
+        assert_eq!(pos_of(&p, 7), pos2(0.0, 0.0));
+        assert_eq!(size_of(&p, 7), vec2(180.0, 500.0));
+        // Unknown ids are skipped.
+        assert_eq!(fit_to_parent(&mut p, &ids(&[99]), |_| None), Ok(0));
+    }
+
+    #[test]
+    fn a_drop_keeps_a_filled_axis_inside_by_its_minimum_size_not_its_stored_one() {
+        // At x = 650 on a 700 wide canvas, a widget filling the width is 50 wide wherever its
+        // stored width (120) would have it: a drop that moves it down leaves its x alone.
+        let mut filled = w(1, 650.0, 100.0, 120.0, 30.0);
+        filled.props.fill_width = true;
+        let mut p = Project {
+            widgets: vec![filled],
+            ..Project::default()
+        };
+        let down = DropPlacement {
+            shift: vec2(0.0, 10.0),
+            bounds: vec2(700.0, 600.0),
+            ..free_at(0.0, 0.0)
+        };
+        assert_eq!(
+            drop_widget(&mut p, WidgetId::new(1), None, None, down),
+            Ok(true)
+        );
+        assert_eq!(pos_at(&p, 1), pos2(650.0, 110.0));
+        // Its minimum size still has to fit; an axis that does not fill keeps its own size.
+        let far = DropPlacement {
+            shift: vec2(1000.0, 1000.0),
+            ..down
+        };
+        drop_widget(&mut p, WidgetId::new(1), None, None, far).unwrap();
+        assert_eq!(pos_at(&p, 1), pos2(700.0 - 20.0, 600.0 - 30.0));
     }
 }

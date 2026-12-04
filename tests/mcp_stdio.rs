@@ -622,3 +622,75 @@ fn validate_project_reports_layout_warnings_over_stdio() {
 
     c.shutdown();
 }
+
+#[test]
+fn validates_and_renders_a_filled_widget_over_stdio() {
+    let mut c = Client::start();
+    c.handshake();
+    c.call("new_project", json!({"project": "f"})).json();
+    // Stored sizes too big for their parents: filled, the widgets fit where they are drawn.
+    let added = c
+        .call(
+            "add_widgets",
+            json!({"project": "f", "widgets": [
+                {
+                    "kind": "Placeholder", "x": 100, "y": 500, "width": 900, "height": 60,
+                    "props": {"fill_width": true}
+                },
+                {
+                    "kind": "Group", "x": 0, "y": 0, "width": 300, "height": 200,
+                    "props": {"flow": false},
+                    "children": [{
+                        "kind": "Button", "x": 20, "y": 40, "width": 500,
+                        "props": {"fill_width": true}
+                    }]
+                }
+            ]}),
+        )
+        .json();
+    let filled = added["widgets"][0]["id"].clone();
+    let text = c
+        .call("get_project", json!({"project": "f"}))
+        .ok()
+        .to_owned();
+    let report = c.call("validate_project", json!({"json": text})).json();
+    assert_eq!(report["valid"], true, "report: {report}");
+    assert_eq!(report["warnings"], json!([]), "report: {report}");
+
+    // Cropped to the filled widget: from x = 100 to the right edge of the 700 wide canvas.
+    let rendered = c.request(
+        "tools/call",
+        json!({"name": "render_png", "arguments": {"project": "f", "widget": filled}}),
+    );
+    let content = rendered["result"]["content"].as_array().expect("content");
+    assert_eq!(content[0]["type"], "image");
+    let size = content[1]["text"].as_str().expect("size text");
+    let (width, height) = size
+        .split(" pixels")
+        .next()
+        .and_then(|s| s.split_once(" x "))
+        .map(|(w, h)| (w.parse::<i64>().unwrap(), h.parse::<i64>().unwrap()))
+        .unwrap_or_else(|| panic!("no size in {size:?}"));
+    assert!((width - 600).abs() <= 2, "{size}");
+    assert!((height - 60).abs() <= 2, "{size}");
+
+    // Without Fill, the same stored width sticks out of the canvas.
+    c.call(
+        "update_widget",
+        json!({"project": "f", "id": filled, "props": {"fill_width": false}}),
+    )
+    .json();
+    let text = c
+        .call("get_project", json!({"project": "f"}))
+        .ok()
+        .to_owned();
+    let report = c.call("validate_project", json!({"json": text})).json();
+    assert!(
+        report["warnings"]
+            .to_string()
+            .contains("extends outside the canvas"),
+        "report: {report}"
+    );
+
+    c.shutdown();
+}
