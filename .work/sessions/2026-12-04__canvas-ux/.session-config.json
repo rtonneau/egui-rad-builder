@@ -136,6 +136,30 @@
         "ticket": "03-widget-flag-props",
         "commit": "b806475"
       }
+    },
+    {
+      "at": "2026-12-04T07:14:13.647Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/04-canvas-edge-and-size.md",
+        "03-implement/04-canvas-edge-and-size/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-canvas-edge-and-size"
+      }
+    },
+    {
+      "at": "2026-12-04T07:24:29.924Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/04-canvas-edge-and-size/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-canvas-edge-and-size",
+        "commit": "d712d52"
+      }
     }
   ],
   "current_phase": "ship",
