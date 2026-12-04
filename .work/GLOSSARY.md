@@ -42,3 +42,19 @@ _Avoid_: schema version, file version
 **Kind defaults**:
 The size and props a widget kind starts with; they fill every field a project file leaves out.
 _Avoid_: default props (when meaning the generic WidgetProps::default)
+
+**Canvas**:
+The design surface for the Center and Free areas: a rect of `canvas_size` that stands for the window of the generated app. Its edge is drawn and the space outside it is dimmed.
+_Avoid_: central panel, view (the central panel can be larger than the Canvas)
+
+**Box selection**:
+Selecting widgets by dragging a rectangle from empty Canvas or a container's background. It selects the widgets fully inside the rectangle, or every widget it touches while Alt is held. Shift adds to the current selection.
+_Avoid_: marquee, rubber band, lasso
+
+**Fill**:
+The `fill_width` / `fill_height` props: the widget stretches from its own x (or y) to the far edge of its parent's content (the Canvas for a root), and the generated code uses the space left.
+_Avoid_: stretch, expand, full size
+
+**Lock**:
+The `lock_size` / `lock_position` props: they stop the Canvas from resizing or moving the widget. The inspector and MCP can still change it, and codegen ignores them.
+_Avoid_: pin, freeze
