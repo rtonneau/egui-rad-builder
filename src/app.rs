@@ -81,9 +81,6 @@ pub struct RadBuilderApp {
     current_file: Option<PathBuf>,
     /// Error/status message to display
     status_message: Option<(String, std::time::Instant)>,
-    /// Drag selection box (start position when dragging to select)
-    #[allow(dead_code)]
-    drag_select_start: Option<Pos2>,
     /// Syntax highlighter for code preview
     highlighter: Highlighter,
     /// Whether to show syntax highlighting (can be toggled for performance)
@@ -122,7 +119,6 @@ impl Default for RadBuilderApp {
             clipboard: Vec::new(),
             current_file: None,
             status_message: None,
-            drag_select_start: None,
             highlighter: Highlighter::new(),
             syntax_highlighting: true,
             auto_generate: false,
@@ -555,20 +551,6 @@ impl RadBuilderApp {
     /// Set a status message that will auto-clear after a few seconds
     fn set_status(&mut self, msg: String) {
         self.status_message = Some((msg, std::time::Instant::now()));
-    }
-
-    /// Get widgets in selection rect (for drag-box selection)
-    #[allow(dead_code)]
-    fn widgets_in_rect(&self, rect: Rect, area_origin: Pos2) -> Vec<WidgetId> {
-        self.project
-            .widgets
-            .iter()
-            .filter(|w| {
-                let widget_rect = Rect::from_min_size(area_origin + w.pos.to_vec2(), w.size);
-                rect.intersects(widget_rect)
-            })
-            .map(|w| w.id)
-            .collect()
     }
 
     /// Draws the panels and the design canvas with [`canvas::show`], then the ghost of a widget

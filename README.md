@@ -62,7 +62,7 @@ cargo test
 
 1. Run the builder with `cargo run`.
 2. Drag widgets from the palette into the central canvas or enabled panel areas.
-3. Select a widget and edit its properties in the Inspector tab. Dragging a selected widget by its strips moves every selected widget placed by x/y by the same offset. A selected widget placed by x/y has 8 resize handles (corners and edge middles); the size snaps to the grid, Alt skips the snapping, and Shift resizes about the widget's centre.
+3. Select a widget and edit its properties in the Inspector tab. Dragging a selected widget by its strips moves every selected widget placed by x/y by the same offset. A selected widget placed by x/y has 8 resize handles (corners and edge middles); the size snaps to the grid, Alt skips the snapping, and Shift resizes about the widget's centre. Drag on empty canvas, an empty panel area or a container's background to draw a selection box: it selects the widgets wholly inside it, every widget it touches with Alt held, and adds them to the selection with Shift held. A click on empty canvas clears the selection (not with Shift).
 4. The canvas is the window of the generated app; its edge is drawn and the area outside it dimmed. Resize it by dragging its right or bottom edge or its corner, or with View → Fit canvas to view; the Settings menu also sets canvas size, grid size, snap to grid, panel visibility, and code generation options.
 5. Use Preview mode or `F5` to interact with the designed UI without selection handles.
 6. Click `Generate Code` or press `Ctrl+G`.
@@ -215,6 +215,10 @@ cargo test --test mcp_stdio
 | `[` | Send selected widgets backward in z-order |
 | `]` | Bring selected widgets forward in z-order |
 | `F5` | Toggle Edit/Preview mode |
+| Drag on empty canvas | Box selection: the widgets wholly inside the box |
+| `Alt` + drag on empty canvas | Box selection: every widget the box touches |
+| `Shift` + drag on empty canvas | Add the widgets of the box to the selection |
+| Click on empty canvas | Clear the selection (`Shift` keeps it) |
 
 ## Known Limitations
 

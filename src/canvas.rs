@@ -45,6 +45,14 @@
 //! The Canvas edge is drawn, the central panel outside it is dimmed and its size is written in its
 //! bottom-right corner; a widget that leaves the Canvas is kept, with a warning outline. In edit
 //! mode the strips just outside its right and bottom edges and the handle at its corner resize it.
+//!
+//! In edit mode a drag that starts on no strip, handle or interactive widget of a panel (empty
+//! Canvas, an empty panel area, the background of a container) draws a selection box: the
+//! selection becomes the widgets whose drawn rect lies wholly inside it
+//! ([`box_selection`](crate::canvas::box_selection)), or with Alt held every widget it touches,
+//! and with Shift held these are added to the selection present when the drag began. A click
+//! there without a drag clears the selection, unless Shift is held. The sense of the box is
+//! registered first in each panel, so that everything else wins over it.
 
 use crate::codegen::{grid_rows, has_default_height, has_default_size, has_default_width};
 use crate::ops;
@@ -152,6 +160,9 @@ pub fn fitted_canvas_size(view: Vec2) -> Vec2 {
 
 /// The smallest widget a resize handle makes, in points.
 pub const MIN_WIDGET_SIZE: Vec2 = vec2(20.0, 16.0);
+
+/// The outline of a selection box; it is filled with the same colour, translucent.
+pub const BOX_SELECT: Color32 = Color32::from_rgb(110, 170, 255);
 
 /// Side of the square drawn for a resize handle, in points.
 pub const HANDLE_SIZE: f32 = 8.0;
@@ -600,6 +611,8 @@ pub fn show(
     egui::CentralPanel::default().show(ctx, |ui| {
         view = Some(ui.max_rect());
         let origin = ui.min_rect().min;
+        // The box selection senses the panel before anything else, so that everything wins.
+        canvas.box_sense(ui, surface(DockArea::Center));
         // The edges are registered before the widgets, so that the strips of a widget flush with
         // the edge lie over them (see `CANVAS_STRIP_WIDTH`). A drag of one resizes the Canvas,
         // which this frame already draws at its new size.
@@ -647,6 +660,8 @@ pub fn show(
     }
     let area_bounds = canvas.area_bounds;
     ctx.data_mut(|d| d.insert_temp(bounds_id, area_bounds));
+    // Every widget has its drawn rect now: the box selects among all of them.
+    canvas.box_select(ctx);
     CanvasOutput {
         areas,
         drawn: canvas.drawn,
@@ -745,6 +760,30 @@ struct Canvas<'a> {
     drag: Option<WidgetDrag>,
     /// The resize handles to register once every widget of the panel being drawn has its strips.
     pending_handles: Vec<PendingHandles>,
+    /// What the pointer did to the box selection sense of the panels in this frame.
+    box_events: BoxEvents,
+}
+
+/// What the pointer did to the box selection sense of the panels ([`Canvas::box_sense`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct BoxEvents {
+    /// A box began: the rect of the sense of its panel, which bounds the box.
+    started: Option<Rect>,
+    dragged: bool,
+    stopped: bool,
+    /// A click without a drag.
+    clicked: bool,
+}
+
+/// A selection box being dragged, kept from frame to frame.
+#[derive(Clone, Debug)]
+struct BoxGesture {
+    /// Where the button was pressed.
+    start: Pos2,
+    /// The sense of the panel it started in: the box stays inside it.
+    surface: Rect,
+    /// The selection when the drag began, which Shift adds to.
+    base: Vec<WidgetId>,
 }
 
 /// The resize handles of a selected widget, waiting for [`Canvas::resize_handles`].
@@ -806,7 +845,94 @@ impl<'a> Canvas<'a> {
             zones: HashMap::new(),
             drag: None,
             pending_handles: Vec::new(),
+            box_events: BoxEvents::default(),
         }
+    }
+
+    /// Registers the sense of the box selection over the panel in `ui` (`key` tells the panels
+    /// apart), in edit mode. It comes before every other sense of the panel, which then wins the
+    /// hit test, and it keeps off the resize lines of the dock panels around it.
+    fn box_sense(&mut self, ui: &Ui, key: usize) {
+        if !self.options.edit_mode {
+            return;
+        }
+        let grab = ui.style().interaction.resize_grab_radius_side + 1.0;
+        let rect = ui.max_rect().intersect(ui.clip_rect().shrink(grab));
+        if !rect.is_positive() {
+            return;
+        }
+        let resp = ui.interact(
+            rect,
+            Id::new(("rb_box_select", key)),
+            Sense::click_and_drag(),
+        );
+        let events = &mut self.box_events;
+        if resp.drag_started() {
+            events.started = Some(rect);
+        }
+        events.dragged |= resp.dragged();
+        events.stopped |= resp.drag_stopped();
+        events.clicked |= resp.clicked();
+    }
+
+    /// Applies what the pointer did to the box selection in this frame, once every widget has its
+    /// drawn rect: a click clears the selection (not with Shift), and while a box is dragged the
+    /// selection is its [`box_selection`], and the box is painted over everything.
+    fn box_select(&mut self, ctx: &egui::Context) {
+        let gesture_id = Id::new("rb_box_gesture");
+        if !self.options.edit_mode {
+            ctx.data_mut(|d| d.remove::<BoxGesture>(gesture_id));
+            return;
+        }
+        let events = self.box_events;
+        let (alt, shift) = ctx.input(|i| (i.modifiers.alt, i.modifiers.shift));
+        if events.clicked && !shift {
+            self.selected.clear();
+        }
+        if let Some(surface) = events.started {
+            let start = ctx
+                .input(|i| i.pointer.press_origin().or(i.pointer.interact_pos()))
+                .unwrap_or(surface.min);
+            let gesture = BoxGesture {
+                start,
+                surface,
+                base: self.selected.clone(),
+            };
+            ctx.data_mut(|d| d.insert_temp(gesture_id, gesture));
+        }
+        if !(events.dragged || events.stopped) {
+            return;
+        }
+        let Some(gesture) = ctx.data_mut(|d| d.get_temp::<BoxGesture>(gesture_id)) else {
+            return;
+        };
+        let now = ctx
+            .input(|i| i.pointer.interact_pos())
+            .unwrap_or(gesture.start);
+        let rect = Rect::from_two_pos(gesture.start, now).intersect(gesture.surface);
+        *self.selected = box_selection(
+            self.project,
+            &self.drawn,
+            rect,
+            alt,
+            shift.then_some(gesture.base.as_slice()),
+        );
+        if events.stopped {
+            ctx.data_mut(|d| d.remove::<BoxGesture>(gesture_id));
+            return;
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            Id::new("rb_box_select_paint"),
+        ));
+        let [r, g, b, _] = BOX_SELECT.to_array();
+        painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(r, g, b, 40));
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0_f32, BOX_SELECT),
+            StrokeKind::Inside,
+        );
     }
 
     /// The strips just outside the right and bottom edges of the Canvas `rect` and the handle at
@@ -879,6 +1005,7 @@ impl<'a> Canvas<'a> {
     fn panel(&mut self, ui: &mut Ui, area: DockArea) -> AreaGeometry {
         let rect = ui.clip_rect();
         let origin = ui.min_rect().min;
+        self.box_sense(ui, surface(area));
         // The widgets lie from the content origin, so the room they have ends at the panel's edge.
         self.bounds = (rect.max - origin).max(Vec2::ZERO);
         self.area_bounds[surface(area)] = Some(self.bounds);
@@ -1093,9 +1220,14 @@ impl<'a> Canvas<'a> {
 
     fn scroll_box(&mut self, ui: &mut Ui, index: usize, w: &Widget, in_flow: bool) -> Rect {
         let has_children = !self.kids[index].is_empty();
+        // In edit mode a drag on the content draws a selection box instead of scrolling.
         let mut area = egui::ScrollArea::both()
             .id_salt(("scroll_box", w.id))
-            .auto_shrink([false, false]);
+            .auto_shrink([false, false])
+            .scroll_source(egui::scroll_area::ScrollSource {
+                drag: !self.options.edit_mode,
+                ..Default::default()
+            });
         // In a flow the scroll area has a maximum size only when its size is not the default.
         if !(in_flow && has_default_size(w)) {
             area = area.max_width(w.size.x - 4.0).max_height(w.size.y - 4.0);
@@ -1615,6 +1747,34 @@ fn flow_axis(container: &Widget) -> FlowAxis {
         // The body of a CollapsingHeader, ScrollBox or Window, and a vertical Group, is a column.
         _ => FlowAxis::Vertical,
     }
+}
+
+/// The selection a box `rect` (screen coordinates) makes: the widgets whose rect in `drawn`
+/// ([`CanvasOutput::drawn`]) lies wholly inside it, or with `touching` every widget whose rect
+/// meets it, in list order. With `base` (Shift held: the selection when the box began) they are
+/// added to it, after its own widgets. A widget that was not drawn is never in the box.
+pub fn box_selection(
+    project: &Project,
+    drawn: &HashMap<WidgetId, Rect>,
+    rect: Rect,
+    touching: bool,
+    base: Option<&[WidgetId]>,
+) -> Vec<WidgetId> {
+    let mut selection = base.map(<[WidgetId]>::to_vec).unwrap_or_default();
+    for w in &project.widgets {
+        let Some(r) = drawn.get(&w.id).filter(|r| r.is_finite()) else {
+            continue;
+        };
+        let hit = if touching {
+            rect.intersects(*r)
+        } else {
+            rect.contains_rect(*r)
+        };
+        if hit && !selection.contains(&w.id) {
+            selection.push(w.id);
+        }
+    }
+    selection
 }
 
 /// Which container takes a widget dropped at `pointer`, and where in it.
@@ -4267,5 +4427,238 @@ mod tests {
         let zone = own.expand(2.0 * STRIP_WIDTH);
         let target = resolve_drop_in_zone(&project, &drawn, Some(id), at, Some(zone)).unwrap();
         assert_eq!((target.container.get(), target.slot), (9, Some(0)));
+    }
+
+    /// Two Buttons side by side and a Group holding two Buttons, for the box selection:
+    /// 1 at (100, 100) and 2 at (300, 100), 120 × 40; the Group 3 at (100, 300), 400 × 200, with
+    /// 4 at (150, 360) and 5 at (300, 360), 100 × 30.
+    fn box_project() -> Project {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        b.add(Button, "One", (100.0, 100.0), (120.0, 40.0), None);
+        b.add(Button, "Two", (300.0, 100.0), (120.0, 40.0), None);
+        let group = b.add(Group, "Grp", (100.0, 300.0), (400.0, 200.0), None);
+        b.add(Button, "Four", (150.0, 360.0), (100.0, 30.0), Some(group));
+        b.add(Button, "Five", (300.0, 360.0), (100.0, 30.0), Some(group));
+        b.project()
+    }
+
+    /// The ids of `selected`, for the assertions.
+    fn ids(selected: &[WidgetId]) -> Vec<u64> {
+        selected.iter().map(|id| id.get()).collect()
+    }
+
+    /// Drags a box on the canvas of `box_project` from `from` to `to` (canvas coordinates) with
+    /// `modifiers` held, the selection starting as `selected`: the selection after the release.
+    fn box_drag(
+        from: (f32, f32),
+        to: (f32, f32),
+        modifiers: egui::Modifiers,
+        selected: &[u64],
+    ) -> Vec<u64> {
+        let mut project = box_project();
+        let mut selected: Vec<WidgetId> = selected.iter().map(|&id| WidgetId::new(id)).collect();
+        let mut run = Run::new();
+        let origin = run.settle(&mut project, &mut selected).origin();
+        run.modifiers = modifiers;
+        run.drag(
+            &mut project,
+            &mut selected,
+            origin + vec2(from.0, from.1),
+            origin + vec2(to.0, to.1),
+        );
+        ids(&selected)
+    }
+
+    #[test]
+    fn box_selection_takes_the_widgets_wholly_inside_or_with_touching_every_one_it_meets() {
+        let project = box_project();
+        let drawn: HashMap<WidgetId, Rect> = project
+            .widgets
+            .iter()
+            .map(|w| (w.id, Rect::from_min_size(w.pos, w.size)))
+            .collect();
+        let rect = Rect::from_min_max(pos2(80.0, 80.0), pos2(320.0, 400.0));
+        // Inside: 1 and the child 4; 2, the Group and 5 stick out.
+        assert_eq!(
+            ids(&box_selection(&project, &drawn, rect, false, None)),
+            vec![1, 4]
+        );
+        // Touching: every widget the box meets, in list order.
+        assert_eq!(
+            ids(&box_selection(&project, &drawn, rect, true, None)),
+            vec![1, 2, 3, 4, 5]
+        );
+        // Added to a base, which keeps its order and is not repeated.
+        let base = [WidgetId::new(5), WidgetId::new(1)];
+        assert_eq!(
+            ids(&box_selection(&project, &drawn, rect, false, Some(&base))),
+            vec![5, 1, 4]
+        );
+        // A widget that was not drawn is never in the box.
+        let mut partial = drawn.clone();
+        partial.remove(&WidgetId::new(1));
+        partial.insert(WidgetId::new(4), Rect::NOTHING);
+        assert_eq!(
+            ids(&box_selection(&project, &partial, rect, true, None)),
+            vec![2, 3, 5]
+        );
+    }
+
+    #[test]
+    fn a_box_dragged_on_empty_canvas_selects_the_widgets_inside_it() {
+        let none = egui::Modifiers::default();
+        // Around the first Button, from either corner.
+        assert_eq!(box_drag((80.0, 80.0), (240.0, 160.0), none, &[2]), vec![1]);
+        assert_eq!(box_drag((240.0, 160.0), (80.0, 80.0), none, &[]), vec![1]);
+        // Over both Buttons but cutting them: none is wholly inside.
+        assert_eq!(
+            box_drag((80.0, 80.0), (440.0, 120.0), none, &[1]),
+            Vec::<u64>::new()
+        );
+        // From the background of the Group: its children, not the Group.
+        assert_eq!(
+            box_drag((480.0, 340.0), (130.0, 410.0), none, &[]),
+            vec![4, 5]
+        );
+    }
+
+    #[test]
+    fn with_alt_the_box_selects_every_widget_it_touches() {
+        let alt = egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(box_drag((80.0, 80.0), (320.0, 120.0), alt, &[]), vec![1, 2]);
+        // Into the Group: the Group and the child it reaches.
+        assert_eq!(
+            box_drag((80.0, 250.0), (200.0, 370.0), alt, &[]),
+            vec![3, 4]
+        );
+    }
+
+    #[test]
+    fn with_shift_the_box_adds_to_the_selection_present_at_the_start() {
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            box_drag((80.0, 80.0), (240.0, 160.0), shift, &[5, 2]),
+            vec![5, 2, 1]
+        );
+        // Without Shift the box replaces it.
+        let none = egui::Modifiers::default();
+        assert_eq!(
+            box_drag((80.0, 80.0), (240.0, 160.0), none, &[5, 2]),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn the_box_is_painted_and_selects_live_during_the_drag() {
+        let mut project = box_project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let origin = run.settle(&mut project, &mut selected).origin();
+        let (from, to) = (origin + vec2(80.0, 80.0), origin + vec2(240.0, 160.0));
+        let button = |pressed, at| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run.frame(&mut project, &mut selected, vec![Event::PointerMoved(from)]);
+        run.frame(&mut project, &mut selected, vec![button(true, from)]);
+        let frame = run.frame(&mut project, &mut selected, vec![Event::PointerMoved(to)]);
+        assert_eq!(ids(&selected), vec![1], "live");
+        assert_eq!(
+            frame.rects_of(BOX_SELECT, false),
+            vec![Rect::from_two_pos(from, to)],
+            "the outline of the box"
+        );
+        let frame = run.frame(&mut project, &mut selected, vec![button(false, to)]);
+        assert_eq!(ids(&selected), vec![1]);
+        assert!(
+            frame.rects_of(BOX_SELECT, false).is_empty(),
+            "gone on release"
+        );
+        // Nothing moved.
+        assert_eq!(project.widgets[0].pos, pos2(100.0, 100.0));
+    }
+
+    #[test]
+    fn a_click_on_empty_canvas_clears_the_selection_unless_shift_is_held() {
+        let click = |modifiers| {
+            let mut project = box_project();
+            let mut selected = vec![WidgetId::new(1), WidgetId::new(4)];
+            let mut run = Run::new();
+            let origin = run.settle(&mut project, &mut selected).origin();
+            run.modifiers = modifiers;
+            let at = origin + vec2(600.0, 50.0);
+            run.drag(&mut project, &mut selected, at, at);
+            ids(&selected)
+        };
+        assert_eq!(click(egui::Modifiers::default()), Vec::<u64>::new());
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(click(shift), vec![1, 4]);
+    }
+
+    #[test]
+    fn a_drag_on_a_strip_moves_the_widget_and_draws_no_box() {
+        let mut project = box_project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let at = strip_point(frame.rect(2));
+        run.drag(&mut project, &mut selected, at, at + vec2(-200.0, 100.0));
+        assert_ne!(project.widgets[1].pos, pos2(300.0, 100.0), "moved");
+        assert_eq!(
+            ids(&selected),
+            Vec::<u64>::new(),
+            "no box selected anything"
+        );
+    }
+
+    #[test]
+    fn a_box_in_a_dock_panel_selects_its_widgets() {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Left);
+        b.add(Button, "L", (20.0, 40.0), (80.0, 30.0), None);
+        let mut project = b.project();
+        project.panel_left_enabled = true;
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let origin = frame.output.areas.left.expect("the left panel").origin;
+        run.drag(
+            &mut project,
+            &mut selected,
+            origin + vec2(10.0, 20.0),
+            origin + vec2(110.0, 90.0),
+        );
+        assert_eq!(ids(&selected), vec![1]);
+    }
+
+    #[test]
+    fn preview_mode_has_no_box_selection() {
+        let mut project = box_project();
+        let mut selected = vec![WidgetId::new(2)];
+        let mut run = Run::new();
+        run.options.edit_mode = false;
+        let origin = run.settle(&mut project, &mut selected).origin();
+        run.drag(
+            &mut project,
+            &mut selected,
+            origin + vec2(80.0, 80.0),
+            origin + vec2(240.0, 160.0),
+        );
+        assert_eq!(ids(&selected), vec![2], "a drag selects nothing");
+        let at = origin + vec2(600.0, 50.0);
+        run.drag(&mut project, &mut selected, at, at);
+        assert_eq!(ids(&selected), vec![2], "a click clears nothing");
     }
 }
