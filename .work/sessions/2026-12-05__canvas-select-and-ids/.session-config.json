@@ -110,6 +110,30 @@
         "ticket": "02-codegen-names",
         "commit": "1d48b0c"
       }
+    },
+    {
+      "at": "2026-12-06T07:52:16.132Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-gui-names.md",
+        "03-implement/03-gui-names/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-gui-names"
+      }
+    },
+    {
+      "at": "2026-12-06T07:54:59.531Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/03-gui-names/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-gui-names",
+        "commit": "9ceda1a"
+      }
     }
   ],
   "current_phase": "ship",
