@@ -166,6 +166,12 @@ pub struct Widget {
     /// relative to the parent.
     #[serde(default)]
     pub parent: Option<WidgetId>,
+    /// The Typed name of the widget, if the user (or an agent) gave it one; it is written to the
+    /// project file as is. A widget without one has an Auto name, derived from its parent chain,
+    /// kind and id and never stored (see [`crate::project::Project::names`]). Set it through
+    /// [`crate::ops::rename_widget`], which keeps the Names valid and unique.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl Widget {
@@ -243,6 +249,80 @@ impl Widget {
             },
         )
     }
+}
+
+/// The strict Rust keywords (up to the 2024 edition). No Name may be one, since a Name becomes a
+/// field of the generated state struct.
+const STRICT_KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+    "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
+    "unsafe", "use", "where", "while",
+];
+
+/// The reserved Rust keywords (up to the 2024 edition), refused as Names like the strict ones.
+const RESERVED_KEYWORDS: &[&str] = &[
+    "abstract", "become", "box", "do", "final", "gen", "macro", "override", "priv", "try",
+    "typeof", "unsized", "virtual", "yield",
+];
+
+/// Why `name` cannot be a widget's Name, or `None` when it can: a Name is not empty, holds only
+/// ASCII lowercase letters, digits and `_`, does not start with a digit, is not `_` alone and is
+/// not a Rust keyword (strict or reserved), so it is a snake_case Rust identifier.
+pub fn name_problem(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some("a name cannot be empty".to_owned());
+    }
+    if let Some(c) = name
+        .chars()
+        .find(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_'))
+    {
+        return Some(format!(
+            "`{name}` holds {c:?}: a name uses only lowercase ASCII letters, digits and `_`"
+        ));
+    }
+    if name.starts_with(|c: char| c.is_ascii_digit()) {
+        return Some(format!("`{name}` starts with a digit"));
+    }
+    if name == "_" {
+        return Some("`_` alone is not an identifier".to_owned());
+    }
+    if STRICT_KEYWORDS.contains(&name) || RESERVED_KEYWORDS.contains(&name) {
+        return Some(format!("`{name}` is a Rust keyword"));
+    }
+    None
+}
+
+/// Whether `name` can be a widget's Name; see [`name_problem`] for the rules.
+pub fn is_valid_name(name: &str) -> bool {
+    name_problem(name).is_none()
+}
+
+/// `name` itself when it is free, otherwise the first free `<base>_<n>`: a `name` that already
+/// ends in `_<number>` counts up from that number (`ok_2` gives `ok_3`), any other from 2 (`ok`
+/// gives `ok_2`). This is the Name a copy of a widget with a Typed name gets. A valid `name`
+/// gives a valid Name.
+pub fn next_free_name(name: &str, is_taken: impl Fn(&str) -> bool) -> String {
+    if !is_taken(name) {
+        return name.to_owned();
+    }
+    let (base, start) = match name.rsplit_once('_') {
+        Some((base, digits))
+            if !base.is_empty()
+                && !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            (
+                base,
+                digits.parse::<u64>().map_or(2, |n| n.saturating_add(1)),
+            )
+        }
+        _ => (name, 2),
+    };
+    (start..)
+        .map(|n| format!("{base}_{n}"))
+        .find(|candidate| !is_taken(candidate))
+        .unwrap_or_else(|| format!("{name}_2"))
 }
 
 /// The egui control a [`Widget`] represents.
@@ -425,6 +505,69 @@ impl WidgetKind {
             WidgetKind::Window => WINDOW_CONTENT_END_INSET,
             WidgetKind::ScrollBox => SCROLL_BOX_CONTENT_END_INSET,
             _ => Vec2::ZERO,
+        }
+    }
+
+    /// The base of the Auto name of a widget of this kind, which `_<id>` follows: the prefix of
+    /// the generated state field (`text` for a TextEdit, `checked` for a Checkbox, `window` for a
+    /// Window, whose field is `<name>_open`), and the kind in snake_case for the kinds that keep
+    /// no state (`label`, `image_text_button`, `group`).
+    pub const fn field_base(&self) -> &'static str {
+        match self {
+            WidgetKind::TextEdit => "text",
+            WidgetKind::Password => "pass",
+            WidgetKind::TextArea => "textarea",
+            WidgetKind::Code => "code",
+            WidgetKind::Checkbox => "checked",
+            WidgetKind::SelectableLabel
+            | WidgetKind::RadioGroup
+            | WidgetKind::ComboBox
+            | WidgetKind::MenuButton => "sel",
+            WidgetKind::CollapsingHeader => "open",
+            WidgetKind::Window => "window",
+            WidgetKind::Slider => "value",
+            WidgetKind::ProgressBar => "progress",
+            WidgetKind::AngleSelector => "angle",
+            WidgetKind::DragValue => "drag",
+            WidgetKind::TabBar => "tab",
+            WidgetKind::DatePicker => "date",
+            WidgetKind::ColorPicker => "color",
+            // These kinds keep no state: the kind in snake_case.
+            WidgetKind::Label => "label",
+            WidgetKind::Small => "small",
+            WidgetKind::Monospace => "monospace",
+            WidgetKind::Heading => "heading",
+            WidgetKind::Button => "button",
+            WidgetKind::ImageTextButton => "image_text_button",
+            WidgetKind::Link => "link",
+            WidgetKind::Hyperlink => "hyperlink",
+            WidgetKind::Separator => "separator",
+            WidgetKind::Tree => "tree",
+            WidgetKind::Spinner => "spinner",
+            WidgetKind::Image => "image",
+            WidgetKind::Placeholder => "placeholder",
+            WidgetKind::Group => "group",
+            WidgetKind::ScrollBox => "scroll_box",
+            WidgetKind::Columns => "columns",
+            WidgetKind::Horizontal => "horizontal",
+            WidgetKind::Vertical => "vertical",
+            WidgetKind::HorizontalWrapped => "horizontal_wrapped",
+            WidgetKind::RightToLeft => "right_to_left",
+            WidgetKind::Grid => "grid",
+        }
+    }
+
+    /// The short code a visible container of this kind adds, followed by its id, to the Auto
+    /// names of the widgets nested in it: `w` (Window), `g` (Group), `ch` (CollapsingHeader) and
+    /// `sb` (ScrollBox). Layout kinds, being invisible, and the kinds that hold no children have
+    /// none.
+    pub const fn name_code(&self) -> Option<&'static str> {
+        match self {
+            WidgetKind::Window => Some("w"),
+            WidgetKind::Group => Some("g"),
+            WidgetKind::CollapsingHeader => Some("ch"),
+            WidgetKind::ScrollBox => Some("sb"),
+            _ => None,
         }
     }
 
@@ -1338,6 +1481,7 @@ mod tests {
                 area: DockArea::Free,
                 props: kind.default_props(),
                 parent: None,
+                name: None,
             };
             // A new visible container flows, a leaf has no children to place.
             assert_eq!(
@@ -1360,6 +1504,7 @@ mod tests {
             area: DockArea::Free,
             props: group,
             parent: None,
+            name: None,
         };
         assert!(!group.places_children_in_flow());
         let mut row = group.clone();
@@ -1511,6 +1656,7 @@ mod tests {
             area: DockArea::Free,
             props: WidgetKind::CollapsingHeader.default_props(),
             parent: None,
+            name: None,
         };
         widget.props.text_size = text_size;
         let mut measured = None;
@@ -1688,5 +1834,121 @@ mod tests {
         let input_widgets = WidgetKind::widgets_in_category(WidgetCategory::Input);
         assert!(input_widgets.contains(&WidgetKind::TextEdit));
         assert!(input_widgets.contains(&WidgetKind::Slider));
+    }
+
+    #[test]
+    fn valid_names_are_snake_case_identifiers() {
+        for name in [
+            "ok",
+            "settings",
+            "text_7",
+            "w2_g5_text_7",
+            "_private",
+            "a1",
+            "__",
+            "union",
+        ] {
+            assert!(is_valid_name(name), "{name} should be valid");
+        }
+        for name in [
+            "",
+            "_",
+            "7up",
+            "0",
+            "Name",
+            "camelCase",
+            "with space",
+            "dash-ed",
+            "caf\u{e9}",
+            "ok!",
+        ] {
+            assert!(!is_valid_name(name), "{name:?} should be refused");
+            assert!(name_problem(name).is_some());
+        }
+    }
+
+    #[test]
+    fn strict_and_reserved_keywords_are_refused() {
+        for name in [
+            "fn", "let", "match", "self", "type", "struct", "async", "dyn", "static", "true",
+        ] {
+            assert!(!is_valid_name(name), "strict keyword {name}");
+            assert!(name_problem(name).unwrap().contains("keyword"));
+        }
+        for name in [
+            "abstract", "box", "do", "gen", "try", "yield", "macro", "priv",
+        ] {
+            assert!(!is_valid_name(name), "reserved keyword {name}");
+        }
+        // A keyword inside a longer name is fine.
+        assert!(is_valid_name("fn_1") && is_valid_name("my_type"));
+    }
+
+    #[test]
+    fn next_free_name_keeps_a_free_name_and_counts_up_otherwise() {
+        let taken = ["ok", "ok_2", "ok_3", "sensor_1", "fn_9", "_2"];
+        let is_taken = |n: &str| taken.contains(&n);
+        assert_eq!(next_free_name("free", is_taken), "free");
+        assert_eq!(next_free_name("ok", is_taken), "ok_4");
+        assert_eq!(next_free_name("ok_2", is_taken), "ok_4");
+        assert_eq!(next_free_name("sensor_1", is_taken), "sensor_2");
+        // The base alone may be a keyword: the suffixed name is still valid.
+        assert_eq!(next_free_name("fn_9", is_taken), "fn_10");
+        // No base before the digits: the whole name takes the suffix.
+        assert_eq!(next_free_name("_2", is_taken), "_2_2");
+        for name in ["ok_4", "sensor_2", "fn_10", "_2_2"] {
+            assert!(is_valid_name(name));
+        }
+    }
+
+    #[test]
+    fn field_bases_follow_the_generated_state_fields() {
+        let cases = [
+            (WidgetKind::TextEdit, "text"),
+            (WidgetKind::Password, "pass"),
+            (WidgetKind::TextArea, "textarea"),
+            (WidgetKind::Code, "code"),
+            (WidgetKind::Checkbox, "checked"),
+            (WidgetKind::SelectableLabel, "sel"),
+            (WidgetKind::RadioGroup, "sel"),
+            (WidgetKind::ComboBox, "sel"),
+            (WidgetKind::MenuButton, "sel"),
+            (WidgetKind::CollapsingHeader, "open"),
+            (WidgetKind::Window, "window"),
+            (WidgetKind::Slider, "value"),
+            (WidgetKind::ProgressBar, "progress"),
+            (WidgetKind::AngleSelector, "angle"),
+            (WidgetKind::DragValue, "drag"),
+            (WidgetKind::TabBar, "tab"),
+            (WidgetKind::DatePicker, "date"),
+            (WidgetKind::ColorPicker, "color"),
+            (WidgetKind::Label, "label"),
+            (WidgetKind::ImageTextButton, "image_text_button"),
+            (WidgetKind::ScrollBox, "scroll_box"),
+            (WidgetKind::HorizontalWrapped, "horizontal_wrapped"),
+            (WidgetKind::RightToLeft, "right_to_left"),
+        ];
+        for (kind, base) in cases {
+            assert_eq!(kind.field_base(), base, "{kind:?}");
+        }
+        // Every base makes a valid Name with an id.
+        for kind in WidgetKind::all() {
+            assert!(
+                is_valid_name(&format!("{}_12", kind.field_base())),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_visible_containers_have_a_name_code() {
+        assert_eq!(WidgetKind::Window.name_code(), Some("w"));
+        assert_eq!(WidgetKind::Group.name_code(), Some("g"));
+        assert_eq!(WidgetKind::CollapsingHeader.name_code(), Some("ch"));
+        assert_eq!(WidgetKind::ScrollBox.name_code(), Some("sb"));
+        for kind in WidgetKind::all() {
+            let visible_container = kind.is_container() && !kind.is_layout();
+            assert_eq!(kind.name_code().is_some(), visible_container, "{kind:?}");
+        }
     }
 }

@@ -181,6 +181,7 @@ pub fn every_kind_project() -> Project {
                 area: DockArea::all()[next_id as usize % DockArea::all().len()],
                 props,
                 parent: None,
+                name: None,
             });
             next_id += 1;
         }
@@ -214,6 +215,7 @@ fn put(
         area,
         props: kind.default_props(),
         parent: parent.map(WidgetId::new),
+        name: None,
     };
     edit(&mut widget);
     project.widgets.push(widget);

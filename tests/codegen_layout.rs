@@ -52,6 +52,7 @@ fn widget(
         area,
         props,
         parent: parent.map(WidgetId::new),
+        name: None,
     }
 }
 

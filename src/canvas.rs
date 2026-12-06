@@ -2552,6 +2552,7 @@ mod tests {
             area: DockArea::Free,
             props,
             parent: parent.map(WidgetId::new),
+            name: None,
         }
     }
 

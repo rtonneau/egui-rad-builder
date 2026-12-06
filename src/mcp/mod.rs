@@ -666,6 +666,7 @@ fn build_specs(
             area,
             props,
             parent: link.map(|(p, _)| p),
+            name: None,
         });
         let children = build_specs(
             project,

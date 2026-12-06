@@ -1746,6 +1746,7 @@ mod tests {
                 area: areas[i % 6],
                 props,
                 parent: None,
+                name: None,
             });
         }
         project.panel_top_enabled = true;
@@ -1764,6 +1765,7 @@ mod tests {
             area: DockArea::Free,
             props: kind.default_props(),
             parent: None,
+            name: None,
         };
         edit(&mut widget);
         Project {
@@ -2462,6 +2464,7 @@ mod tests {
             area: DockArea::Free,
             props,
             parent: parent.map(WidgetId::new),
+            name: None,
         }
     }
 

@@ -11,7 +11,7 @@
 
 use crate::history::{History, HistorySnapshot};
 use crate::project::{Project, ProjectError};
-use crate::widget::{DockArea, Widget, WidgetId, WidgetKind};
+use crate::widget::{DockArea, Widget, WidgetId, WidgetKind, name_problem, next_free_name};
 use egui::{Pos2, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -552,6 +552,7 @@ pub fn insert_copy(project: &mut Project, next_id: &mut u64, widget: &Widget) ->
             .is_some_and(|parent| parent.kind.is_container() && parent.area == copy.area)
     });
     project.widgets.push(copy);
+    free_copied_names(project, &[new_id]);
     new_id
 }
 
@@ -576,7 +577,9 @@ pub fn duplicate_widgets(
 /// Appends a copy of the widget `root` and of its descendants; returns the id of the copy of
 /// `root`.
 fn copy_subtree(project: &mut Project, next_id: &mut u64, root: WidgetId) -> WidgetId {
-    insert_subtree(project, next_id, &subtree_widgets(project, root))
+    let copies = insert_subtree(project, next_id, &subtree_widgets(project, root));
+    free_copied_names(project, &copies);
+    copies[0]
 }
 
 /// Clones of the widget `id` and of every widget nested in it: the widget first, then its
@@ -597,9 +600,10 @@ pub fn subtree_widgets(project: &Project, id: WidgetId) -> Vec<Widget> {
 }
 
 /// Appends copies of `members`, a widget followed by its descendants (see [`subtree_widgets`]),
-/// with fresh ids; returns the id of the copy of the first one. The copies of the descendants are
-/// nested in the copies; the first one keeps its `parent` as it is.
-fn insert_subtree(project: &mut Project, next_id: &mut u64, members: &[Widget]) -> WidgetId {
+/// with fresh ids; returns the ids of the copies in the order of `members` (the copy of the first
+/// one first). The copies of the descendants are nested in the copies; the first one keeps its
+/// `parent` as it is. The copies keep the Typed names of the originals: see [`free_copied_names`].
+fn insert_subtree(project: &mut Project, next_id: &mut u64, members: &[Widget]) -> Vec<WidgetId> {
     let root = members[0].id;
     // Ids are given out in paint order, so the copies keep the z order of the originals (a copy's
     // z is its id).
@@ -610,6 +614,7 @@ fn insert_subtree(project: &mut Project, next_id: &mut u64, members: &[Widget]) 
         new_ids.insert(old, WidgetId::new(*next_id));
         *next_id += 1;
     }
+    let mut copies = Vec::with_capacity(members.len());
     for original in members {
         let mut copy = original.clone();
         copy.id = new_ids[&original.id];
@@ -619,9 +624,77 @@ fn insert_subtree(project: &mut Project, next_id: &mut u64, members: &[Widget]) 
         if original.id != root {
             copy.parent = copy.parent.map(|p| new_ids.get(&p).copied().unwrap_or(p));
         }
+        copies.push(copy.id);
         project.widgets.push(copy);
     }
-    new_ids[&root]
+    copies
+}
+
+/// Gives each of the widgets `copies` that carries a Typed name (copied from its original) a
+/// free one: the name itself when no other widget has it as its Name, otherwise the next free
+/// suffix ([`next_free_name`]: `ok` gives `ok_2`, `ok_2` gives `ok_3`). Copies of widgets with an
+/// Auto name stay Auto. The copies are handled in list order, each seeing the names given before.
+fn free_copied_names(project: &mut Project, copies: &[WidgetId]) {
+    let copy_set: HashSet<WidgetId> = copies.iter().copied().collect();
+    // The Typed names of the copies, taken off while the Names of the other widgets are gathered.
+    let mut typed = Vec::new();
+    for w in &mut project.widgets {
+        if copy_set.contains(&w.id)
+            && let Some(name) = w.name.take()
+        {
+            typed.push((w.id, name));
+        }
+    }
+    if typed.is_empty() {
+        return;
+    }
+    let mut taken: HashSet<String> = project
+        .widgets
+        .iter()
+        .zip(project.names())
+        .filter(|(w, _)| !copy_set.contains(&w.id))
+        .map(|(_, name)| name)
+        .collect();
+    for (id, name) in typed {
+        let free = next_free_name(&name, |candidate| taken.contains(candidate));
+        taken.insert(free.clone());
+        if let Some(w) = project.widget_mut(id) {
+            w.name = Some(free);
+        }
+    }
+}
+
+/// Gives the widget `id` the Typed name `name`, or, with `None` or an empty name, takes its Typed
+/// name away so it has an Auto name again (see [`Project::names`]).
+///
+/// Refuses, changing nothing, an unknown id, a name that is not valid ([`name_problem`]) and a
+/// name that is already the Name of another widget, Typed or Auto. Giving a widget the Name it
+/// already has (even its own Auto name, which makes it Typed) is fine.
+pub fn rename_widget(
+    project: &mut Project,
+    id: WidgetId,
+    name: Option<String>,
+) -> Result<(), String> {
+    let Some(at) = project.widgets.iter().position(|w| w.id == id) else {
+        return Err(format!("no widget has id {id}"));
+    };
+    let name = name.filter(|name| !name.is_empty());
+    if let Some(name) = &name {
+        if let Some(problem) = name_problem(name) {
+            return Err(format!("invalid name: {problem}"));
+        }
+        let names = project.names();
+        if let Some(other) = (0..names.len()).find(|&i| i != at && names[i] == *name) {
+            let w = &project.widgets[other];
+            return Err(format!(
+                "the name `{name}` is already used by widget {} ({})",
+                w.id,
+                w.kind.display_name()
+            ));
+        }
+    }
+    project.widgets[at].name = name;
+    Ok(())
 }
 
 /// Pastes what a clipboard kept of a widget and of everything nested in it (see
@@ -636,7 +709,8 @@ pub fn paste_widgets(
     widgets: &[Widget],
 ) -> Option<WidgetId> {
     let first = widgets.first()?;
-    let new_id = insert_subtree(project, next_id, widgets);
+    let copies = insert_subtree(project, next_id, widgets);
+    let new_id = copies[0];
     let parent = first.parent.filter(|p| {
         project
             .widget(*p)
@@ -645,6 +719,7 @@ pub fn paste_widgets(
     if let Some(copy) = project.widget_mut(new_id) {
         copy.parent = parent;
     }
+    free_copied_names(project, &copies);
     Some(new_id)
 }
 
@@ -669,6 +744,7 @@ pub fn spawn_widget(
         area,
         props: kind.default_props(),
         parent: None,
+        name: None,
     });
     id
 }
@@ -1122,6 +1198,18 @@ impl Editor {
         Ok(())
     }
 
+    /// Gives a widget a Typed name, or with `None` (or an empty name) an Auto name again; see
+    /// [`rename_widget`]. One undo step when it changes anything; nothing is recorded when it is
+    /// refused.
+    pub fn rename(&mut self, id: WidgetId, name: Option<String>) -> Result<(), String> {
+        let before = self.snapshot();
+        rename_widget(&mut self.project, id, name)?;
+        if self.project != before.project {
+            self.history.push(before);
+        }
+        Ok(())
+    }
+
     /// Moves a widget among its siblings; see [`move_among_siblings`]. Returns whether it moved.
     pub fn move_among_siblings(&mut self, id: WidgetId, delta: isize) -> bool {
         let before = self.snapshot();
@@ -1223,6 +1311,7 @@ mod tests {
             area: DockArea::Free,
             props: WidgetKind::Button.default_props(),
             parent: None,
+            name: None,
         }
     }
 
@@ -1546,6 +1635,7 @@ mod tests {
             area: DockArea::Free,
             props,
             parent: parent.map(WidgetId::new),
+            name: None,
         }
     }
 
@@ -2713,5 +2803,151 @@ mod tests {
         };
         drop_widget(&mut p, WidgetId::new(1), None, None, far).unwrap();
         assert_eq!(pos_at(&p, 1), pos2(700.0 - 20.0, 600.0 - 30.0));
+    }
+
+    fn typed_name(p: &Project, id: u64) -> Option<&str> {
+        p.widget(WidgetId::new(id)).unwrap().name.as_deref()
+    }
+
+    fn name_of(p: &Project, id: u64) -> String {
+        p.name_of(WidgetId::new(id)).unwrap()
+    }
+
+    #[test]
+    fn rename_sets_and_clears_a_typed_name() {
+        let mut p = nested();
+        let id = WidgetId::new(3);
+        assert_eq!(name_of(&p, 4), "g1_w3_label_4");
+        rename_widget(&mut p, id, Some("settings".to_owned())).unwrap();
+        assert_eq!(typed_name(&p, 3), Some("settings"));
+        assert_eq!(name_of(&p, 3), "settings");
+        // The Auto names below follow.
+        assert_eq!(name_of(&p, 4), "settings_label_4");
+        // Renaming to the same name changes nothing; `None` and "" go back to Auto.
+        rename_widget(&mut p, id, Some("settings".to_owned())).unwrap();
+        rename_widget(&mut p, id, None).unwrap();
+        assert_eq!(typed_name(&p, 3), None);
+        assert_eq!(name_of(&p, 3), "g1_window_3");
+        rename_widget(&mut p, id, Some("x".to_owned())).unwrap();
+        rename_widget(&mut p, id, Some(String::new())).unwrap();
+        assert_eq!(typed_name(&p, 3), None);
+        // A widget may take its own Auto name as its Typed name.
+        rename_widget(&mut p, id, Some("g1_window_3".to_owned())).unwrap();
+        assert_eq!(typed_name(&p, 3), Some("g1_window_3"));
+    }
+
+    #[test]
+    fn rename_refuses_invalid_and_used_names() {
+        let mut p = nested();
+        rename_widget(&mut p, WidgetId::new(8), Some("ok".to_owned())).unwrap();
+        let before = p.clone();
+        let refused = |p: &mut Project, id: u64, name: &str| {
+            rename_widget(p, WidgetId::new(id), Some(name.to_owned())).unwrap_err()
+        };
+        for bad in ["Ok", "1st", "fn", "yield", "a b", "_"] {
+            let e = refused(&mut p, 2, bad);
+            assert!(e.starts_with("invalid name"), "{bad}: {e}");
+        }
+        // Taken by a Typed name, and by Auto names (a root and a nested one).
+        let e = refused(&mut p, 2, "ok");
+        assert!(e.contains("widget 8"), "{e}");
+        assert!(refused(&mut p, 2, "group_6").contains("widget 6"));
+        assert!(refused(&mut p, 2, "g6_label_7").contains("widget 7"));
+        // A container may not take the Auto name one of its children has now.
+        assert!(refused(&mut p, 1, "g1_button_2").contains("widget 2"));
+        assert!(rename_widget(&mut p, WidgetId::new(99), Some("z".to_owned())).is_err());
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn copies_of_typed_names_get_the_next_free_suffix_and_auto_copies_stay_auto() {
+        let mut p = nested();
+        rename_widget(&mut p, WidgetId::new(1), Some("form".to_owned())).unwrap();
+        rename_widget(&mut p, WidgetId::new(4), Some("title".to_owned())).unwrap();
+        let mut next = 20;
+        // Duplicating Group 1 copies 2, 3, 4 and 5 along.
+        let copy = duplicate_widgets(&mut p, &mut next, &ids(&[1]))[0];
+        let copy_of = |p: &Project, original: u64| -> u64 {
+            // The copy of a descendant of 1 has the same kind and lies 20 lower right.
+            let o = p.widget(WidgetId::new(original)).unwrap();
+            p.widgets
+                .iter()
+                .find(|w| w.id.get() >= 20 && w.kind == o.kind && w.pos == o.pos + vec2(20.0, 20.0))
+                .unwrap()
+                .id
+                .get()
+        };
+        assert_eq!(p.widget(copy).unwrap().name.as_deref(), Some("form_2"));
+        assert_eq!(typed_name(&p, copy_of(&p, 4)), Some("title_2"));
+        // Auto copies stay Auto and follow the Typed name of their copied container.
+        let button = copy_of(&p, 2);
+        assert_eq!(typed_name(&p, button), None);
+        assert_eq!(name_of(&p, button), format!("form_2_button_{button}"));
+        // A copy of a copy counts up.
+        let again = duplicate_widgets(&mut p, &mut next, &[copy])[0];
+        assert_eq!(p.widget(again).unwrap().name.as_deref(), Some("form_3"));
+        // Every Name is still unique.
+        let names = p.names();
+        let unique: HashSet<&String> = names.iter().collect();
+        assert_eq!(unique.len(), names.len());
+
+        // insert_copy (paste of one widget) does the same.
+        let original = p.widget(WidgetId::new(4)).unwrap().clone();
+        let pasted = insert_copy(&mut p, &mut next, &original);
+        // `title`, `title_2` and `title_3` (the copy of the copy) are taken.
+        assert_eq!(p.widget(pasted).unwrap().name.as_deref(), Some("title_4"));
+    }
+
+    #[test]
+    fn a_pasted_typed_name_that_is_free_is_kept() {
+        let mut p = nested();
+        rename_widget(&mut p, WidgetId::new(3), Some("settings".to_owned())).unwrap();
+        let clipboard = subtree_widgets(&p, WidgetId::new(3));
+        // Cut and paste: the name is free again, so the copy keeps it.
+        delete_widgets(&mut p, &ids(&[3]));
+        let mut next = 20;
+        let copy = paste_widgets(&mut p, &mut next, &clipboard).unwrap();
+        assert_eq!(p.widget(copy).unwrap().name.as_deref(), Some("settings"));
+        // Pasted again while the first copy is there: a suffix.
+        let second = paste_widgets(&mut p, &mut next, &clipboard).unwrap();
+        assert_eq!(
+            p.widget(second).unwrap().name.as_deref(),
+            Some("settings_2")
+        );
+    }
+
+    #[test]
+    fn a_copy_avoids_an_auto_name_too() {
+        let mut p = nested();
+        // Label 8 typed `label_10`; Label 11 has the Auto name `label_11`. A copy of 8 counts up
+        // from 10 and skips the Auto name as well.
+        rename_widget(&mut p, WidgetId::new(8), Some("label_10".to_owned())).unwrap();
+        p.widgets
+            .push(node(11, WidgetKind::Label, (0.0, 0.0), None));
+        let mut next = 20;
+        // `label_10` is taken by 8, `label_11` by the Auto name of 11.
+        let copy = duplicate_widgets(&mut p, &mut next, &ids(&[8]))[0];
+        assert_eq!(p.widget(copy).unwrap().name.as_deref(), Some("label_12"));
+    }
+
+    #[test]
+    fn editor_rename_is_one_undo_step() {
+        let mut e = Editor::from_project(nested());
+        e.rename(WidgetId::new(1), Some("form".to_owned())).unwrap();
+        assert_eq!(
+            e.project().name_of(WidgetId::new(2)).unwrap(),
+            "form_button_2"
+        );
+        // Refused and no-op renames record nothing.
+        assert!(e.rename(WidgetId::new(2), Some("form".to_owned())).is_err());
+        e.rename(WidgetId::new(1), Some("form".to_owned())).unwrap();
+        e.rename(WidgetId::new(1), None).unwrap();
+        assert!(e.undo());
+        assert_eq!(typed_name(e.project(), 1), Some("form"));
+        assert!(e.undo());
+        assert_eq!(typed_name(e.project(), 1), None);
+        assert!(!e.can_undo());
+        assert!(e.redo());
+        assert_eq!(typed_name(e.project(), 1), Some("form"));
     }
 }
