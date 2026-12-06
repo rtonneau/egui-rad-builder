@@ -86,6 +86,30 @@
         "ticket": "01-name-model",
         "commit": "25852fc"
       }
+    },
+    {
+      "at": "2026-12-06T07:46:17.314Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-codegen-names.md",
+        "03-implement/02-codegen-names/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-codegen-names"
+      }
+    },
+    {
+      "at": "2026-12-06T07:52:13.431Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-codegen-names/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-codegen-names",
+        "commit": "1d48b0c"
+      }
     }
   ],
   "current_phase": "ship",
