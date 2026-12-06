@@ -297,8 +297,9 @@ impl Project {
     /// props. A widget with a `parent` and no `area` takes the area of its parent (or of the
     /// nearest ancestor that gives one). The props added after version 1 (`flow`, `striped`, ...)
     /// are filled from the kind defaults like any other missing prop, so a version 1 container,
-    /// which has no children, gets `flow` true and generates the code it always did. Nothing is
-    /// written back to any file.
+    /// which has no children, gets `flow` true and generates the code it always did. A widget
+    /// with `name_auto: true` (what the MCP get_project writes next to an Auto name) keeps an
+    /// Auto name: its `name` is dropped. Nothing is written back to any file.
     pub fn from_value(mut value: Value) -> Result<Self, ProjectError> {
         let Some(root) = value.as_object_mut() else {
             // Not an object: let serde report the type mismatch.
@@ -850,8 +851,23 @@ fn build_widget(raw: Value, version: u64, next_id: &mut u64) -> Result<Widget, S
     if version < 2 {
         migrate_v1_props(kind, &mut w);
     }
+    drop_auto_name(&mut w)?;
     fill_widget(kind, &mut w, next_id)?;
     serde_json::from_value(Value::Object(w)).map_err(|e| e.to_string())
+}
+
+/// Reads `name_auto`, the marker the MCP get_project writes next to the `name` of a widget with
+/// an Auto name. `true` drops both, so the widget keeps an Auto name (Auto names are never
+/// stored); `false`, `null` or no marker keep `name` as the Typed name.
+fn drop_auto_name(widget: &mut Map<String, Value>) -> Result<(), String> {
+    match widget.remove("name_auto") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(()),
+        Some(Value::Bool(true)) => {
+            widget.remove("name");
+            Ok(())
+        }
+        Some(other) => Err(format!("name_auto: expected a boolean, got {other}")),
+    }
 }
 
 /// v1 to v2: give the props introduced in v2 the values that reproduce v0.2.2 output.
@@ -1676,5 +1692,30 @@ mod tests {
         );
         assert_eq!(v2.widgets[0].name, None);
         assert_eq!(v2.names(), vec!["checked_1"]);
+    }
+
+    #[test]
+    fn name_auto_true_keeps_an_auto_name() {
+        let with = |marker: &str| {
+            format!(
+                r#"{{"widgets": [{{"kind": {{"t": "Checkbox"}}, "name": "agreed"{marker}}}],
+                "canvas_size": [700.0, 600.0], "panel_top_enabled": false,
+                "panel_bottom_enabled": false, "panel_left_enabled": false,
+                "panel_right_enabled": false}}"#
+            )
+        };
+        let auto = load(&with(r#", "name_auto": true"#));
+        assert_eq!(auto.widgets[0].name, None);
+        assert_eq!(auto.names(), vec!["checked_1"]);
+        for typed in ["", r#", "name_auto": false"#, r#", "name_auto": null"#] {
+            let p = load(&with(typed));
+            assert_eq!(p.widgets[0].name.as_deref(), Some("agreed"), "{typed}");
+        }
+        let err = Project::from_json(&with(r#", "name_auto": "yes""#)).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("widgets[0]: name_auto: expected a boolean"),
+            "{err}"
+        );
     }
 }

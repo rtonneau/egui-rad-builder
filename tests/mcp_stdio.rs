@@ -694,3 +694,201 @@ fn validates_and_renders_a_filled_widget_over_stdio() {
 
     c.shutdown();
 }
+
+#[test]
+fn names_widgets_and_addresses_them_by_name_over_stdio() {
+    let mut c = Client::start();
+    c.handshake();
+    c.call("new_project", json!({"project": "n"})).json();
+
+    // Typed names in a tree; the result gives every Name and marks the Auto ones.
+    let added = c
+        .call(
+            "add_widgets",
+            json!({"project": "n", "widgets": [
+                {"kind": "Group", "name": "form", "props": {"flow": false}, "children": [
+                    {"kind": "TextEdit", "name": "email"},
+                    {"kind": "Checkbox"}
+                ]},
+                {"kind": "Button", "name": "send", "x": 300, "y": 10}
+            ]}),
+        )
+        .json();
+    let form = &added["widgets"][0];
+    assert_eq!(form["name"], "form");
+    assert_eq!(form["children"][0]["name"], "email");
+    assert_eq!(form["children"][1]["name"], "form_checked_3");
+    assert_eq!(form["children"][1]["name_auto"], true);
+    let single = c
+        .call(
+            "add_widget",
+            json!({"project": "n", "kind": "Label", "x": 300, "y": 60, "name": "status"}),
+        )
+        .json();
+    assert_eq!(single["name"], "status");
+
+    // A taken or invalid name is a tool error that changes nothing.
+    for (name, expect) in [
+        ("email", "already used by widget 2"),
+        ("Send!", "invalid name"),
+    ] {
+        let refused = c.call(
+            "add_widget",
+            json!({"project": "n", "kind": "Label", "name": name}),
+        );
+        assert!(
+            refused.is_error && refused.text.contains(expect),
+            "{}",
+            refused.text
+        );
+    }
+    assert_eq!(
+        c.call("list_projects", json!({})).json()["projects"][0]["widgets"],
+        5
+    );
+
+    // update_widget addresses the widget and its new container by Name, and renames it.
+    let moved = c
+        .call(
+            "update_widget",
+            json!({"project": "n", "id": "send", "parent": "form", "index": 0,
+                   "name": "submit"}),
+        )
+        .json();
+    assert_eq!(moved["parent"], 1);
+    assert_eq!(moved["name"], "submit");
+    // null goes back to an Auto name, which follows the container's Typed name.
+    let auto = c
+        .call(
+            "update_widget",
+            json!({"project": "n", "id": "submit", "name": null}),
+        )
+        .json();
+    assert_eq!(auto["name"], "form_button_4");
+    assert_eq!(auto["name_auto"], true);
+
+    // Lists of widgets take Names (and ids) too.
+    let aligned = c
+        .call(
+            "align_widgets",
+            json!({"project": "n", "ids": ["status", "form_button_4", 2], "how": "left"}),
+        )
+        .json();
+    assert!(
+        aligned["widgets"]
+            .as_array()
+            .expect("widgets")
+            .iter()
+            .any(|w| w["name"] == "status"),
+        "{aligned}"
+    );
+    let rendered = c.request(
+        "tools/call",
+        json!({"name": "render_png", "arguments": {"project": "n", "widget": "form"}}),
+    );
+    assert_eq!(
+        rendered["result"]["content"][0]["type"], "image",
+        "{rendered}"
+    );
+
+    // An unknown Name is a clear tool error.
+    let unknown = c.call(
+        "delete_widgets",
+        json!({"project": "n", "ids": ["status", "nope"]}),
+    );
+    assert!(
+        unknown.is_error && unknown.text.contains("no widget named `nope`"),
+        "{}",
+        unknown.text
+    );
+    let unknown = c.call(
+        "update_widget",
+        json!({"project": "n", "id": "email", "parent": "nowhere"}),
+    );
+    assert!(
+        unknown.is_error && unknown.text.contains("no widget named `nowhere`"),
+        "{}",
+        unknown.text
+    );
+
+    // get_project marks Auto names; importing the text keeps them Auto, so renaming the
+    // container still renames its children.
+    let text = c
+        .call("get_project", json!({"project": "n", "compact": true}))
+        .ok()
+        .to_owned();
+    let value: Value = serde_json::from_str(&text).expect("JSON");
+    let marked: Vec<(String, bool)> = value["widgets"]
+        .as_array()
+        .expect("widgets")
+        .iter()
+        .map(|w| {
+            (
+                w["name"].as_str().expect("name").to_owned(),
+                w["name_auto"] == true,
+            )
+        })
+        .collect();
+    assert!(marked.contains(&("form".to_owned(), false)), "{marked:?}");
+    assert!(
+        marked.contains(&("form_checked_3".to_owned(), true)),
+        "{marked:?}"
+    );
+    c.call("import_project", json!({"project": "copy", "json": text}))
+        .json();
+    c.call(
+        "update_widget",
+        json!({"project": "copy", "id": "form", "name": "signup"}),
+    )
+    .json();
+    let copy = c
+        .call("get_project", json!({"project": "copy"}))
+        .ok()
+        .to_owned();
+    assert!(copy.contains("signup_checked_3"), "{copy}");
+    assert!(copy.contains("signup_button_4"), "{copy}");
+    // The generated state fields carry the Names, as the library generates them.
+    let code = c
+        .call("generate_code", json!({"project": "copy"}))
+        .ok()
+        .to_owned();
+    assert!(code.contains("signup_checked_3"), "{code}");
+    assert_eq!(code, library_code(&copy, CodeGenFormat::SingleFile, true));
+
+    // validate_project reports invalid and duplicate Typed names; import refuses them.
+    let mut bad = value.clone();
+    bad["widgets"][1]["name"] = json!("form");
+    bad["widgets"][1]
+        .as_object_mut()
+        .expect("widget")
+        .remove("name_auto");
+    bad["widgets"][2]["name"] = json!("Bad-Name");
+    bad["widgets"][2]
+        .as_object_mut()
+        .expect("widget")
+        .remove("name_auto");
+    let report = c
+        .call("validate_project", json!({"json": bad.to_string()}))
+        .json();
+    assert_eq!(report["valid"], false, "{report}");
+    let problems = report["problems"].to_string();
+    assert!(
+        problems.contains("the name `form` is already used by widgets[0]"),
+        "{report}"
+    );
+    assert!(problems.contains("invalid name"), "{report}");
+    let refused = c.call(
+        "import_project",
+        json!({"project": "bad", "json": bad.to_string()}),
+    );
+    assert!(
+        refused.is_error
+            && refused
+                .text
+                .contains("already used by widgets[0] (id 1, Group)"),
+        "{}",
+        refused.text
+    );
+
+    c.shutdown();
+}
