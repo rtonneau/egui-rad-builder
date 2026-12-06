@@ -752,3 +752,124 @@ fn names_widgets_and_addresses_them_by_name_over_stdio() {
 
     c.shutdown();
 }
+
+/// The Designer skill as the plugin ships it; the server must serve these very bytes.
+const DESIGNER_SKILL: &str = include_str!("../plugin/skills/egui-ui-designer/SKILL.md");
+
+/// Text of the first message of a `prompts/get` result.
+fn prompt_text(response: &Value) -> &str {
+    response["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("prompt has no text message: {response}"))
+}
+
+#[test]
+fn serves_the_designer_skill_as_a_prompt_and_a_skill_over_stdio() {
+    let mut c = Client::start();
+    let info = c.handshake();
+    let capabilities = &info["capabilities"];
+    assert!(capabilities["prompts"].is_object(), "{info}");
+    assert!(capabilities["resources"].is_object(), "{info}");
+    assert!(
+        capabilities["extensions"]["io.modelcontextprotocol/skills"].is_object(),
+        "{info}"
+    );
+    assert!(
+        info["instructions"].as_str().unwrap().contains("design_ui"),
+        "{info}"
+    );
+
+    // prompts/list: one prompt, design_ui, with two optional arguments.
+    let listed = c.request("prompts/list", json!({}));
+    let prompts = listed["result"]["prompts"].as_array().unwrap();
+    assert_eq!(prompts.len(), 1, "{listed}");
+    assert_eq!(prompts[0]["name"], "design_ui");
+    let arguments: Vec<(&str, bool)> = prompts[0]["arguments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["name"].as_str().unwrap(),
+                a["required"].as_bool().unwrap_or(false),
+            )
+        })
+        .collect();
+    assert_eq!(arguments, [("brief", false), ("project", false)]);
+
+    // Without a Brief, the prompt is the skill body and asks for the Brief first.
+    let bare = c.request("prompts/get", json!({"name": "design_ui"}));
+    let text = prompt_text(&bare);
+    assert_eq!(bare["result"]["messages"][0]["role"], "user");
+    assert!(text.starts_with("# egui UI designer"), "{text}");
+    assert!(
+        !text.contains("description:"),
+        "frontmatter left in: {text}"
+    );
+    assert!(text.contains("## 5. Recipes"));
+    assert!(text.contains("No Brief was given"), "{text}");
+
+    // With a Brief and a project, both are in the text and nothing asks for the Brief.
+    let briefed = c.request(
+        "prompts/get",
+        json!({"name": "design_ui", "arguments": {
+            "brief": "A login dialog for a CAD tool", "project": "cad"
+        }}),
+    );
+    let text = prompt_text(&briefed);
+    assert!(text.contains("A login dialog for a CAD tool"), "{text}");
+    assert!(text.contains("`cad`"), "{text}");
+    assert!(!text.contains("No Brief was given"), "{text}");
+
+    // An unknown prompt is a protocol error naming the real one.
+    let unknown = c.request("prompts/get", json!({"name": "nope"}));
+    assert!(
+        unknown["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("design_ui"),
+        "{unknown}"
+    );
+
+    // skills/list (SEP-2640): the egui-ui-designer skill with a one-file manifest.
+    let uri = "skill://egui-ui-designer/SKILL.md";
+    let skills = c.request("skills/list", json!({}));
+    let list = skills["result"]["skills"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{skills}");
+    let skill = &list[0];
+    assert_eq!(skill["uri"], uri);
+    assert_eq!(skill["frontmatter"]["name"], "egui-ui-designer");
+    assert!(
+        skill["frontmatter"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("egui"),
+        "{skill}"
+    );
+    let files = skill["resources"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{skill}");
+    assert_eq!(files[0]["uri"], uri);
+    assert_eq!(files[0]["size"], DESIGNER_SKILL.len());
+    assert!(files[0]["digest"].as_str().unwrap().starts_with("sha256:"));
+
+    // skills/get returns the same entry; an unknown URI is an error.
+    let got = c.request("skills/get", json!({"uri": uri}));
+    assert_eq!(got["result"]["skill"], *skill, "{got}");
+    let missing = c.request("skills/get", json!({"uri": "skill://other/SKILL.md"}));
+    assert!(missing["error"].is_object(), "{missing}");
+
+    // resources/list and resources/read serve the full SKILL.md, frontmatter included.
+    let resources = c.request("resources/list", json!({}));
+    assert_eq!(
+        resources["result"]["resources"][0]["uri"], uri,
+        "{resources}"
+    );
+    let read = c.request("resources/read", json!({"uri": uri}));
+    assert_eq!(
+        read["result"]["contents"][0]["text"].as_str(),
+        Some(DESIGNER_SKILL),
+        "{read}"
+    );
+
+    c.shutdown();
+}
