@@ -70,3 +70,17 @@ _Avoid_: default name, generated name
 **Lock**:
 The `lock_size` / `lock_position` props: they stop the Canvas from resizing or moving the widget. The inspector and MCP can still change it, and codegen ignores them.
 _Avoid_: pin, freeze
+
+### Designer
+
+**Designer skill**:
+The one SKILL.md (`egui-ui-designer`) that teaches an agent to design an egui UI with the MCP tools: Brief, build, render, critique, fix. It ships as a Claude Code skill, as the MCP prompt `design_ui` and as an MCP skill.
+_Avoid_: designer prompt, UI guide
+
+**Brief**:
+The short written statement of what to design (purpose, canvas size, dock panels, key widgets, look) that the Designer skill gathers from the user before building.
+_Avoid_: spec, requirements
+
+**Recipe**:
+A ready `add_widgets` tree in the Designer skill for a common screen (settings dialog, login form, dashboard, tool palette with inspector).
+_Avoid_: template (reserved for a future project template feature), snippet

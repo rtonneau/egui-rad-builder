@@ -79,7 +79,15 @@ The official egui demo showcases best practices for widget organization and UX p
 
 ---
 
-## Recent Changes (2026-12-03): layout fidelity and MCP
+## Recent Changes (2026-12-06): Designer skill and plugin
+
+- **Designer skill**: `plugin/skills/egui-ui-designer/SKILL.md` is the one source (ADR 0006). It contains the Brief, the build/render/critique/fix/validate workflow, egui layout idioms, a critique checklist and four Recipes (`json recipe` blocks; a `json recipe-project` block is the header for `import_project`). `tests/designer_recipes.rs` builds every Recipe through the server.
+- **MCP**: the server compiles in the SKILL.md (`include_str!`) and serves it as the `design_ui` prompt (`brief`, `project`) and as an SEP-2640 skill (`skills/list`, `skills/get`, `resources/read`).
+- **Claude Code plugin**: `plugin/` (plugin.json, `.mcp.json` running `egui-rad-builder-mcp` from PATH, the skill, and the `ui-designer` agent), listed by the root `.claude-plugin/marketplace.json`. The agent's `tools` use the plugin tool names `mcp__plugin_egui-ui-designer_egui-rad-builder__*`, so keep them in step with the server's tools. Check with `claude plugin validate ./plugin`.
+- **Test helper**: the stdio client of the integration tests is in `tests/mcp_client/mod.rs`.
+- **Open**: no MCP tool sets `canvas_size` or the dock panel flags (use an `import_project` header), and `render_png` draws the canvas design aids.
+
+## Changes (2026-12-03): layout fidelity and MCP
 
 - **Format v2** (`format_version` 2): a widget needs only `kind`; `id`, `pos`, `size`, `z`, `area` and `props` are filled from the kind's defaults (a partial `props` is merged over them). Files without `format_version` are version 1 and are migrated on open; a newer version is refused. `parent` links a widget to its container.
 - **Nesting**: containers hold children (`parent`), generated inside the container in list order. The GUI nests by dragging a widget onto a container, and the inspector has a parent picker and Move up / Move down.

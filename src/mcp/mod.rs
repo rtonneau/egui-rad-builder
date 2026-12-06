@@ -27,7 +27,15 @@ use crate::widget::{
 use egui::{Pos2, pos2};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
+use rmcp::model::{
+    GetPromptRequestParams, GetPromptResponse, GetPromptResult, GetSkillRequestParams,
+    GetSkillResult, Implementation, ListPromptsResult, ListResourcesResult, ListSkillsResult,
+    PaginatedRequestParams, Prompt, PromptArgument, PromptMessage, ReadResourceRequestParams,
+    ReadResourceResponse, ReadResourceResult, ResourceContents, Role, ServerCapabilities,
+    ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer};
 use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
@@ -56,7 +64,104 @@ const INSTRUCTIONS: &str = "Design egui user interfaces. Work on named in-memory
      chain. Give a widget a Typed name with `name` in add_widget, add_widgets or update_widget \
      (null or \"\" in update_widget goes back to an Auto name). Every argument that takes a \
      widget id (`id`, `ids`, `parent`, render_png `widget`) also takes its Name as a string. \
-     Errors are reported as tool errors.";
+     Errors are reported as tool errors. To design a whole screen, use the design_ui prompt \
+     (arguments `brief` and `project`, both optional) or the egui-ui-designer skill this \
+     server also serves: a designer's workflow (Brief, build, render_png, critique, fix, \
+     validate_project), egui layout idioms, a critique checklist and ready Recipes.";
+
+/// The Designer skill, the one SKILL.md shipped by the Claude Code plugin (ADR 0006). The
+/// server serves it as the `design_ui` prompt and as an SEP-2640 skill.
+const DESIGNER_SKILL: &str = include_str!("../../plugin/skills/egui-ui-designer/SKILL.md");
+
+/// Name of the Designer skill, as in its frontmatter and its URI.
+const DESIGNER_SKILL_NAME: &str = "egui-ui-designer";
+
+/// URI of the Designer skill's SKILL.md (SEP-2640: `skill://<name>/SKILL.md`).
+const DESIGNER_SKILL_URI: &str = "skill://egui-ui-designer/SKILL.md";
+
+/// Name of the prompt that starts a design session.
+const DESIGN_PROMPT: &str = "design_ui";
+
+/// The Designer skill, served as the `design_ui` prompt and through the skills extension.
+mod designer {
+    use super::{DESIGNER_SKILL, DESIGNER_SKILL_NAME, DESIGNER_SKILL_URI};
+    use rmcp::model::{Resource, Skill, SkillFrontmatter, SkillResource, SkillResources};
+
+    /// The SKILL.md split into its frontmatter block and its body.
+    fn split() -> (&'static str, &'static str) {
+        let rest = DESIGNER_SKILL
+            .strip_prefix("---")
+            .expect("SKILL.md starts with a --- frontmatter block");
+        let end = rest
+            .find("\n---")
+            .expect("SKILL.md frontmatter block is closed");
+        let body = rest[end + 4..].trim_start_matches(['\r', '\n']);
+        (&rest[..end], body)
+    }
+
+    /// The value of a single-line `key: value` field of the frontmatter.
+    pub fn field(key: &str) -> &'static str {
+        split()
+            .0
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
+            .map(str::trim)
+            .unwrap_or_else(|| panic!("SKILL.md frontmatter has no `{key}`"))
+    }
+
+    /// The SKILL.md body, without its frontmatter.
+    pub fn body() -> &'static str {
+        split().1
+    }
+
+    /// The skill's `description` from its frontmatter.
+    pub fn description() -> &'static str {
+        field("description")
+    }
+
+    /// The skills/list and skills/get entry: the frontmatter and a one-file manifest.
+    pub fn skill() -> Skill {
+        Skill::new(
+            DESIGNER_SKILL_URI,
+            SkillFrontmatter::new(DESIGNER_SKILL_NAME, description()),
+            SkillResources::Files(vec![SkillResource::from_bytes(
+                DESIGNER_SKILL_URI,
+                DESIGNER_SKILL.as_bytes(),
+            )]),
+        )
+    }
+
+    /// The resources/list entry of the SKILL.md.
+    pub fn resource() -> Resource {
+        Resource::new(DESIGNER_SKILL_URI, DESIGNER_SKILL_NAME)
+            .with_description(description())
+            .with_mime_type("text/markdown")
+            .with_size(DESIGNER_SKILL.len() as u64)
+    }
+
+    /// The text of the `design_ui` prompt: the skill body, then the session's arguments.
+    pub fn prompt_text(brief: Option<&str>, project: Option<&str>) -> String {
+        let mut text = body().trim_end().to_owned();
+        text.push_str("\n\n## This session\n\n");
+        if let Some(project) = project {
+            text.push_str(&format!(
+                "Continue the design in the project `{project}`: it is open if list_projects \
+                 shows it; otherwise it may be a file to load with open_project.\n\n"
+            ));
+        }
+        match brief {
+            Some(brief) => text.push_str(&format!(
+                "The Brief:\n\n{brief}\n\nBuild from this Brief. Ask the user only about the \
+                 points of section 1 it leaves open.\n"
+            )),
+            None => text.push_str(
+                "No Brief was given. Start by asking the user the Brief questions of section 1, \
+                 then build.\n",
+            ),
+        }
+        text
+    }
+}
 
 /// What describe_format says about widget Names (its `names` entry).
 const NAME_NOTES: &str = "Every widget has a Name, unique in the project, which is also the \
@@ -2087,15 +2192,129 @@ impl RadBuilderMcp {
     }
 }
 
+/// A non-empty string argument of a prompt request, trimmed.
+fn prompt_argument<'a>(request: &'a GetPromptRequestParams, name: &str) -> Option<&'a str> {
+    request
+        .arguments
+        .as_ref()?
+        .get(name)?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 #[tool_handler]
 impl ServerHandler for RadBuilderMcp {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new(
-                "egui-rad-builder-mcp",
-                env!("CARGO_PKG_VERSION"),
-            ))
-            .with_instructions(INSTRUCTIONS)
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .enable_resources()
+                .enable_skills()
+                .build(),
+        )
+        .with_server_info(Implementation::new(
+            "egui-rad-builder-mcp",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        let arguments = vec![
+            PromptArgument::new("brief")
+                .with_description(
+                    "What to design: purpose, canvas size, dock panels, key widgets, look. \
+                     Without it, the model asks the Brief questions first.",
+                )
+                .with_required(false),
+            PromptArgument::new("project")
+                .with_description("Name of an open project (or a project file) to continue.")
+                .with_required(false),
+        ];
+        Ok(ListPromptsResult::with_all_items(vec![Prompt::new(
+            DESIGN_PROMPT,
+            Some(
+                "Design an egui screen as a UI designer: Brief, build, render, critique, fix, \
+                 validate.",
+            ),
+            Some(arguments),
+        )]))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        if request.name != DESIGN_PROMPT {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "unknown prompt '{}'; the prompt is '{DESIGN_PROMPT}'",
+                    request.name
+                ),
+                None,
+            ));
+        }
+        let text = designer::prompt_text(
+            prompt_argument(&request, "brief"),
+            prompt_argument(&request, "project"),
+        );
+        Ok(
+            GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
+                .with_description(designer::description())
+                .into(),
+        )
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(vec![
+            designer::resource(),
+        ]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        if request.uri != DESIGNER_SKILL_URI {
+            return Err(ErrorData::resource_not_found(request.uri, None));
+        }
+        let contents = ResourceContents::text(DESIGNER_SKILL, DESIGNER_SKILL_URI)
+            .with_mime_type("text/markdown");
+        Ok(ReadResourceResult::new(vec![contents]).into())
+    }
+
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        Ok(ListSkillsResult::with_all_items(vec![designer::skill()]))
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        if request.uri != DESIGNER_SKILL_URI {
+            return Err(ErrorData::invalid_params(
+                format!("unknown skill {}", request.uri),
+                None,
+            ));
+        }
+        Ok(GetSkillResult::new(designer::skill()))
     }
 }
 
@@ -2745,6 +2964,25 @@ mod tests {
                 assert!(text.contains(word), "catalog: {word}");
             }
         }
+        for word in ["design_ui", "egui-ui-designer", "brief", "Recipes"] {
+            assert!(INSTRUCTIONS.contains(word), "instructions: {word}");
+        }
+    }
+
+    #[test]
+    fn the_designer_skill_parses_and_its_prompt_carries_the_arguments() {
+        assert_eq!(designer::field("name"), DESIGNER_SKILL_NAME);
+        assert!(designer::description().starts_with("Design an egui user interface"));
+        assert!(designer::body().starts_with("# egui UI designer"));
+        assert!(designer::skill().validate().is_ok());
+
+        let bare = designer::prompt_text(None, None);
+        assert!(bare.starts_with(designer::body().trim_end()));
+        assert!(bare.contains("No Brief was given"));
+        let briefed = designer::prompt_text(Some("A settings window"), Some("app"));
+        assert!(briefed.contains("A settings window"));
+        assert!(briefed.contains("`app`"));
+        assert!(!briefed.contains("No Brief was given"));
     }
 
     #[test]

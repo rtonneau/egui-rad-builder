@@ -1,0 +1,12 @@
+{
+  "name": "egui-rad-builder",
+  "owner": { "name": "Romain Tonneau" },
+  "description": "Claude Code plugins for egui-rad-builder.",
+  "plugins": [
+    {
+      "name": "egui-ui-designer",
+      "source": "./plugin",
+      "description": "Design egui interfaces with the egui-rad-builder MCP server: a designer skill, a ui-designer agent and the server registration."
+    }
+  ]
+}

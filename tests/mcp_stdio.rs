@@ -11,150 +11,10 @@
 use egui_rad_builder::app::CodeGenFormat;
 use egui_rad_builder::codegen::{CodegenOptions, generate};
 use egui_rad_builder::project::Project;
+mod mcp_client;
+
+use mcp_client::Client;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
-use std::time::Duration;
-
-/// How long to wait for one response before failing the test.
-const TIMEOUT: Duration = Duration::from_secs(30);
-
-/// A running server and the pipes to talk to it.
-struct Client {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    lines: Receiver<String>,
-    next_id: u64,
-}
-
-/// Outcome of a tool call: the `isError` flag and the text content.
-struct ToolOutput {
-    is_error: bool,
-    text: String,
-}
-
-impl ToolOutput {
-    /// Text of a successful call; panics with the server's message otherwise.
-    fn ok(&self) -> &str {
-        assert!(!self.is_error, "tool call failed: {}", self.text);
-        &self.text
-    }
-
-    /// Text parsed as JSON; the call must have succeeded.
-    fn json(&self) -> Value {
-        serde_json::from_str(self.ok()).expect("tool result is JSON")
-    }
-}
-
-impl Client {
-    fn start() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_egui-rad-builder-mcp"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn egui-rad-builder-mcp");
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take().expect("piped stdout");
-        let (tx, lines) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            child,
-            stdin,
-            lines,
-            next_id: 0,
-        }
-    }
-
-    fn send(&mut self, message: &Value) {
-        let stdin = self.stdin.as_mut().expect("stdin open");
-        writeln!(stdin, "{message}").expect("write request");
-        stdin.flush().expect("flush request");
-    }
-
-    /// Sends a request and returns the response with the matching id.
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        self.next_id += 1;
-        let id = self.next_id;
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        loop {
-            let line = self
-                .lines
-                .recv_timeout(TIMEOUT)
-                .unwrap_or_else(|e| panic!("no response to {method}: {e}"));
-            let message: Value = serde_json::from_str(&line)
-                .unwrap_or_else(|e| panic!("server wrote non-JSON to stdout ({e}): {line}"));
-            if message.get("id") == Some(&json!(id)) {
-                return message;
-            }
-        }
-    }
-
-    fn handshake(&mut self) -> Value {
-        let response = self.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": {"name": "mcp_stdio test", "version": "0"}
-            }),
-        );
-        self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-        response["result"].clone()
-    }
-
-    fn call(&mut self, tool: &str, arguments: Value) -> ToolOutput {
-        let response = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
-        let result = response
-            .get("result")
-            .unwrap_or_else(|| panic!("protocol error calling {tool}: {response}"));
-        let text = result["content"]
-            .as_array()
-            .and_then(|c| c.first())
-            .and_then(|c| c["text"].as_str())
-            .unwrap_or_default()
-            .to_owned();
-        ToolOutput {
-            is_error: result["isError"].as_bool().unwrap_or(false),
-            text,
-        }
-    }
-
-    /// Closes stdin and waits for the server to exit on its own.
-    fn shutdown(mut self) {
-        drop(self.stdin.take());
-        let deadline = std::time::Instant::now() + TIMEOUT;
-        loop {
-            match self.child.try_wait().expect("poll server") {
-                Some(status) => {
-                    assert!(status.success(), "server exited with {status}");
-                    return;
-                }
-                None if std::time::Instant::now() > deadline => {
-                    let _ = self.child.kill();
-                    panic!("server did not exit after stdin was closed");
-                }
-                None => thread::sleep(Duration::from_millis(20)),
-            }
-        }
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        // Reaps the process when a test fails before shutdown().
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
 
 fn xs(widgets: &Value) -> Vec<f64> {
     widgets["widgets"]
@@ -888,6 +748,127 @@ fn names_widgets_and_addresses_them_by_name_over_stdio() {
                 .contains("already used by widgets[0] (id 1, Group)"),
         "{}",
         refused.text
+    );
+
+    c.shutdown();
+}
+
+/// The Designer skill as the plugin ships it; the server must serve these very bytes.
+const DESIGNER_SKILL: &str = include_str!("../plugin/skills/egui-ui-designer/SKILL.md");
+
+/// Text of the first message of a `prompts/get` result.
+fn prompt_text(response: &Value) -> &str {
+    response["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("prompt has no text message: {response}"))
+}
+
+#[test]
+fn serves_the_designer_skill_as_a_prompt_and_a_skill_over_stdio() {
+    let mut c = Client::start();
+    let info = c.handshake();
+    let capabilities = &info["capabilities"];
+    assert!(capabilities["prompts"].is_object(), "{info}");
+    assert!(capabilities["resources"].is_object(), "{info}");
+    assert!(
+        capabilities["extensions"]["io.modelcontextprotocol/skills"].is_object(),
+        "{info}"
+    );
+    assert!(
+        info["instructions"].as_str().unwrap().contains("design_ui"),
+        "{info}"
+    );
+
+    // prompts/list: one prompt, design_ui, with two optional arguments.
+    let listed = c.request("prompts/list", json!({}));
+    let prompts = listed["result"]["prompts"].as_array().unwrap();
+    assert_eq!(prompts.len(), 1, "{listed}");
+    assert_eq!(prompts[0]["name"], "design_ui");
+    let arguments: Vec<(&str, bool)> = prompts[0]["arguments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["name"].as_str().unwrap(),
+                a["required"].as_bool().unwrap_or(false),
+            )
+        })
+        .collect();
+    assert_eq!(arguments, [("brief", false), ("project", false)]);
+
+    // Without a Brief, the prompt is the skill body and asks for the Brief first.
+    let bare = c.request("prompts/get", json!({"name": "design_ui"}));
+    let text = prompt_text(&bare);
+    assert_eq!(bare["result"]["messages"][0]["role"], "user");
+    assert!(text.starts_with("# egui UI designer"), "{text}");
+    assert!(
+        !text.contains("description:"),
+        "frontmatter left in: {text}"
+    );
+    assert!(text.contains("## 5. Recipes"));
+    assert!(text.contains("No Brief was given"), "{text}");
+
+    // With a Brief and a project, both are in the text and nothing asks for the Brief.
+    let briefed = c.request(
+        "prompts/get",
+        json!({"name": "design_ui", "arguments": {
+            "brief": "A login dialog for a CAD tool", "project": "cad"
+        }}),
+    );
+    let text = prompt_text(&briefed);
+    assert!(text.contains("A login dialog for a CAD tool"), "{text}");
+    assert!(text.contains("`cad`"), "{text}");
+    assert!(!text.contains("No Brief was given"), "{text}");
+
+    // An unknown prompt is a protocol error naming the real one.
+    let unknown = c.request("prompts/get", json!({"name": "nope"}));
+    assert!(
+        unknown["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("design_ui"),
+        "{unknown}"
+    );
+
+    // skills/list (SEP-2640): the egui-ui-designer skill with a one-file manifest.
+    let uri = "skill://egui-ui-designer/SKILL.md";
+    let skills = c.request("skills/list", json!({}));
+    let list = skills["result"]["skills"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{skills}");
+    let skill = &list[0];
+    assert_eq!(skill["uri"], uri);
+    assert_eq!(skill["frontmatter"]["name"], "egui-ui-designer");
+    assert!(
+        skill["frontmatter"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("egui"),
+        "{skill}"
+    );
+    let files = skill["resources"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{skill}");
+    assert_eq!(files[0]["uri"], uri);
+    assert_eq!(files[0]["size"], DESIGNER_SKILL.len());
+    assert!(files[0]["digest"].as_str().unwrap().starts_with("sha256:"));
+
+    // skills/get returns the same entry; an unknown URI is an error.
+    let got = c.request("skills/get", json!({"uri": uri}));
+    assert_eq!(got["result"]["skill"], *skill, "{got}");
+    let missing = c.request("skills/get", json!({"uri": "skill://other/SKILL.md"}));
+    assert!(missing["error"].is_object(), "{missing}");
+
+    // resources/list and resources/read serve the full SKILL.md, frontmatter included.
+    let resources = c.request("resources/list", json!({}));
+    assert_eq!(
+        resources["result"]["resources"][0]["uri"], uri,
+        "{resources}"
+    );
+    let read = c.request("resources/read", json!({"uri": uri}));
+    assert_eq!(
+        read["result"]["contents"][0]["text"].as_str(),
+        Some(DESIGNER_SKILL),
+        "{read}"
     );
 
     c.shutdown();
