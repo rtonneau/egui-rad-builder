@@ -108,9 +108,33 @@
         "ticket": "02-server-prompt-and-skill",
         "commit": "3621822"
       }
+    },
+    {
+      "at": "2026-12-06T22:15:45.720Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-designer-docs.md",
+        "03-implement/03-designer-docs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-designer-docs"
+      }
+    },
+    {
+      "at": "2026-12-06T22:17:43.895Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/03-designer-docs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-designer-docs",
+        "commit": "1596101"
+      }
     }
   ],
-  "current_phase": "ship",
+  "current_phase": "finish-pending",
   "git": {
     "branch": "feat/designer-skill-plugin",
     "base_branch": "main",
