@@ -1,0 +1,10 @@
+{
+  "name": "egui-ui-designer",
+  "version": "0.2.2",
+  "description": "A UI designer for egui: a skill and an agent that design egui interfaces with the egui-rad-builder MCP server, which the plugin registers.",
+  "author": { "name": "Romain Tonneau" },
+  "homepage": "https://github.com/timschmidt/egui-rad-builder",
+  "repository": "https://github.com/rtonneau/egui-rad-builder",
+  "license": "MIT",
+  "keywords": ["egui", "eframe", "gui", "ui-design", "mcp", "rust"]
+}
