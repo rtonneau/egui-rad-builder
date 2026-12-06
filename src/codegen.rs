@@ -95,9 +95,10 @@
 use crate::{
     app::CodeGenFormat,
     project::Project,
-    widget::{DockArea, Widget, WidgetKind, WidgetProps, escape},
+    widget::{DockArea, Widget, WidgetId, WidgetKind, WidgetProps, escape},
 };
 use egui::Vec2;
+use std::collections::HashMap;
 
 /// Options controlling generated output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -110,9 +111,14 @@ pub struct CodegenOptions {
 
 /// Generates Rust source for `project` using `options`.
 pub fn generate(project: &Project, options: &CodegenOptions) -> String {
+    let mut names = HashMap::new();
+    for (w, name) in project.widgets.iter().zip(project.names()) {
+        names.entry(w.id).or_insert(name);
+    }
     let generator = Generator {
         project,
         comments: options.comments,
+        names,
     };
     match options.format {
         CodeGenFormat::SingleFile => generator.generate_single_file(),
@@ -191,6 +197,16 @@ const PANELS: [(DockArea, &str, &str); 4] = [
 struct Generator<'a> {
     project: &'a Project,
     comments: bool,
+    /// The Name of each widget by id, resolved once ([`Project::names`]). It names the state
+    /// field of the widget.
+    names: HashMap<WidgetId, String>,
+}
+
+impl Generator<'_> {
+    /// The Name of `w`.
+    fn name(&self, w: &Widget) -> &str {
+        self.names.get(&w.id).map_or("", String::as_str)
+    }
 }
 
 /// Where the code of a widget goes inside its container.
@@ -446,39 +462,41 @@ struct StateField {
 
 /// The state field a widget needs, if any. This is the one per-kind table: the generated struct,
 /// its `Default` and every body that reads or writes state are built from these names.
-fn state_field(w: &Widget) -> Option<StateField> {
+///
+/// `name` is the Name of `w`: its field is that name, and a Window's is `<name>_open`.
+fn state_field(w: &Widget, name: &str) -> Option<StateField> {
     let p = &w.props;
-    let name = |prefix: &str| format!("{prefix}_{}", w.id);
+    let owned = name.to_owned();
     let field = |name: String, ty: &'static str, init: String| Some(StateField { name, ty, init });
     match w.kind {
-        WidgetKind::TextEdit => field(name("text"), "String", string_init(&p.text)),
-        WidgetKind::Password => field(name("pass"), "String", string_init(&p.text)),
-        WidgetKind::TextArea => field(name("textarea"), "String", string_init(&p.text)),
-        WidgetKind::Code => field(name("code"), "String", string_init(&p.text)),
-        WidgetKind::Checkbox => field(name("checked"), "bool", p.checked.to_string()),
-        WidgetKind::SelectableLabel => field(name("sel"), "bool", p.checked.to_string()),
-        WidgetKind::CollapsingHeader => field(name("open"), "bool", p.checked.to_string()),
-        WidgetKind::Window => field(format!("window_{}_open", w.id), "bool", "true".into()),
-        WidgetKind::Slider => field(name("value"), "f32", format!("{:.3}", p.value)),
+        WidgetKind::TextEdit => field(owned.clone(), "String", string_init(&p.text)),
+        WidgetKind::Password => field(owned.clone(), "String", string_init(&p.text)),
+        WidgetKind::TextArea => field(owned.clone(), "String", string_init(&p.text)),
+        WidgetKind::Code => field(owned.clone(), "String", string_init(&p.text)),
+        WidgetKind::Checkbox => field(owned.clone(), "bool", p.checked.to_string()),
+        WidgetKind::SelectableLabel => field(owned.clone(), "bool", p.checked.to_string()),
+        WidgetKind::CollapsingHeader => field(owned.clone(), "bool", p.checked.to_string()),
+        WidgetKind::Window => field(format!("{name}_open"), "bool", "true".into()),
+        WidgetKind::Slider => field(owned.clone(), "f32", format!("{:.3}", p.value)),
         WidgetKind::ProgressBar => field(
-            name("progress"),
+            owned.clone(),
             "f32",
             format!("{:.3}", p.value.clamp(0.0, 1.0)),
         ),
-        WidgetKind::AngleSelector => field(name("angle"), "f32", format!("{:.3}", p.value)),
-        WidgetKind::DragValue => field(name("drag"), "f32", format!("{:.3}", p.value)),
+        WidgetKind::AngleSelector => field(owned.clone(), "f32", format!("{:.3}", p.value)),
+        WidgetKind::DragValue => field(owned.clone(), "f32", format!("{:.3}", p.value)),
         WidgetKind::RadioGroup | WidgetKind::ComboBox | WidgetKind::MenuButton => field(
-            name("sel"),
+            owned.clone(),
             "usize",
             selected_index(p.selected, p.items.len()).to_string(),
         ),
         WidgetKind::TabBar => field(
-            name("tab"),
+            owned.clone(),
             "usize",
             selected_index(p.selected, p.items.len()).to_string(),
         ),
         WidgetKind::DatePicker => field(
-            name("date"),
+            owned.clone(),
             "chrono::NaiveDate",
             format!(
                 "chrono::NaiveDate::from_ymd_opt({}, {}, {}).unwrap()",
@@ -488,7 +506,7 @@ fn state_field(w: &Widget) -> Option<StateField> {
             ),
         ),
         WidgetKind::ColorPicker => field(
-            name("color"),
+            owned.clone(),
             "egui::Color32",
             format!(
                 "egui::Color32::from_rgba_unmultiplied({}, {}, {}, {})",
@@ -827,7 +845,7 @@ impl Generator<'_> {
             .project
             .widgets
             .iter()
-            .filter_map(state_field)
+            .filter_map(|w| state_field(w, self.name(w)))
             .collect();
         let flag = |on: bool| if on { "true" } else { "false" };
         let mut out = String::new();
@@ -1057,9 +1075,9 @@ impl Generator<'_> {
         };
         let size = size.map_or_else(String::new, |size| format!(".default_size({size})"));
         let open = format!(
-            "egui::Window::new(\"{}\"){position}{size}.open(&mut state.window_{}_open).show(ctx, |ui| {{",
+            "egui::Window::new(\"{}\"){position}{size}.open(&mut state.{}_open).show(ctx, |ui| {{",
             lit(&w.props.text),
-            w.id,
+            self.name(w),
         );
         let show = closure_inline_or_block(&open, &contents, "})");
         // The response of a window is never disabled (only its contents are), so its tooltip is
@@ -1083,6 +1101,7 @@ impl Generator<'_> {
     fn body(&self, w: &Widget, children: Option<&Children>, flow: bool) -> Body {
         let p = &w.props;
         let id = w.id;
+        let field = self.name(w);
         let text = lit(&p.text);
         let (width, height) = (w.size.x, w.size.y);
         // The width and height in the code: the numbers, or on a filled axis the room left.
@@ -1156,17 +1175,14 @@ impl Generator<'_> {
             }
             WidgetKind::Checkbox => Body::Widget(
                 WidgetBody::new(format!(
-                    "egui::Checkbox::new(&mut state.checked_{id}, {})",
+                    "egui::Checkbox::new(&mut state.{field}, {})",
                     styled("")
                 ))
-                .shorthand(format!(
-                    "ui.checkbox(&mut state.checked_{id}, {})",
-                    styled("")
-                )),
+                .shorthand(format!("ui.checkbox(&mut state.{field}, {})", styled(""))),
             ),
             WidgetKind::TextEdit => {
                 let edit = format!(
-                    "egui::TextEdit::singleline(&mut state.text_{id}){desired_width}{}",
+                    "egui::TextEdit::singleline(&mut state.{field}){desired_width}{}",
                     optional_call("hint_text", &p.hint)
                 );
                 Body::Widget(if flow {
@@ -1177,7 +1193,7 @@ impl Generator<'_> {
             }
             WidgetKind::Password => {
                 let edit = format!(
-                    "egui::TextEdit::singleline(&mut state.pass_{id}).password(true){desired_width}{}",
+                    "egui::TextEdit::singleline(&mut state.{field}).password(true){desired_width}{}",
                     optional_call("hint_text", &p.hint)
                 );
                 Body::Widget(if flow {
@@ -1188,7 +1204,7 @@ impl Generator<'_> {
             }
             WidgetKind::TextArea => {
                 let edit = format!(
-                    "egui::TextEdit::multiline(&mut state.textarea_{id}).desired_rows(5){desired_width}{}",
+                    "egui::TextEdit::multiline(&mut state.{field}).desired_rows(5){desired_width}{}",
                     optional_call("hint_text", &p.hint)
                 );
                 Body::Widget(if flow {
@@ -1198,7 +1214,7 @@ impl Generator<'_> {
                 })
             }
             WidgetKind::Slider => Body::Widget(sized(WidgetBody::new(format!(
-                "egui::Slider::new(&mut state.value_{id}, {:.3}..={:.3}){}{}{}.text(\"{text}\")",
+                "egui::Slider::new(&mut state.{field}, {:.3}..={:.3}){}{}{}.text(\"{text}\")",
                 p.min,
                 p.max,
                 if p.logarithmic {
@@ -1213,12 +1229,12 @@ impl Generator<'_> {
                 number_format(p),
             )))),
             WidgetKind::AngleSelector => Body::Widget(sized(WidgetBody::new(format!(
-                "egui::Slider::new(&mut state.angle_{id}, {:.3}..={:.3}).suffix(\"°\").text(\"{text}\")",
+                "egui::Slider::new(&mut state.{field}, {:.3}..={:.3}).suffix(\"°\").text(\"{text}\")",
                 p.min, p.max
             )))),
             WidgetKind::ProgressBar => {
                 let bar = format!(
-                    "egui::ProgressBar::new(state.progress_{id}){}{}.show_percentage()",
+                    "egui::ProgressBar::new(state.{field}){}{}.show_percentage()",
                     if flow && !has_default_width(w) {
                         format!(".desired_width({fw})")
                     } else {
@@ -1250,10 +1266,10 @@ impl Generator<'_> {
             }
             WidgetKind::SelectableLabel => Body::Widget(
                 WidgetBody::new(format!(
-                    "egui::Button::selectable(state.sel_{id}, {})",
+                    "egui::Button::selectable(state.{field}, {})",
                     styled("")
                 ))
-                .on_click(format!("state.sel_{id} = !state.sel_{id};")),
+                .on_click(format!("state.{field} = !state.{field};")),
             ),
             // An absolutely placed separator is a vertical line when its rect is taller than wide
             // (its stored size: Fill does not turn it); otherwise the layout decides, which is a
@@ -1283,7 +1299,7 @@ impl Generator<'_> {
             ))),
             WidgetKind::DragValue => {
                 let drag = format!(
-                    "egui::DragValue::new(&mut state.drag_{id}).range({:.3}..={:.3}){}{}",
+                    "egui::DragValue::new(&mut state.{field}).range({:.3}..={:.3}){}{}",
                     p.min,
                     p.max,
                     // egui's default speed is 1.0.
@@ -1307,7 +1323,7 @@ impl Generator<'_> {
                 r#"let items = {items};
 ui.push_id(("menu_button", {id}), |ui| {{
     ui.menu_button("{text}", |ui| {{
-        for (i, it) in items.iter().enumerate() {{ if ui.button(it).clicked() {{ state.sel_{id} = i; ui.close_kind(egui::UiKind::Menu); }} }}
+        for (i, it) in items.iter().enumerate() {{ if ui.button(it).clicked() {{ state.{field} = i; ui.close_kind(egui::UiKind::Menu); }} }}
     }}){button};
 }});"#,
                 items = items_vec(&p.items),
@@ -1317,7 +1333,7 @@ ui.push_id(("menu_button", {id}), |ui| {{
             WidgetKind::RadioGroup => {
                 let radios = format!(
                     r#"let items = {items};
-for (i, it) in items.iter().enumerate() {{ if ui.add(egui::RadioButton::new(state.sel_{id} == i, it)){tip}.clicked() {{ state.sel_{id} = i; }} }}"#,
+for (i, it) in items.iter().enumerate() {{ if ui.add(egui::RadioButton::new(state.{field} == i, it)){tip}.clicked() {{ state.{field} = i; }} }}"#,
                     items = items_vec(&p.items),
                 );
                 // Every radio button is a widget of its own: in a flow they must be one, or a
@@ -1331,9 +1347,9 @@ for (i, it) in items.iter().enumerate() {{ if ui.add(egui::RadioButton::new(stat
             WidgetKind::ComboBox => Body::Block(format!(
                 r#"let items = {items};
 egui::ComboBox::from_id_salt({id}){combo_width}
-    .selected_text(items.get(state.sel_{id}).cloned().unwrap_or_else(|| "".to_string()))
+    .selected_text(items.get(state.{field}).cloned().unwrap_or_else(|| "".to_string()))
     .show_ui(ui, |ui| {{
-        for (i, it) in items.iter().enumerate() {{ ui.selectable_value(&mut state.sel_{id}, i, it.clone()); }}
+        for (i, it) in items.iter().enumerate() {{ ui.selectable_value(&mut state.{field}, i, it.clone()); }}
     }}){button};"#,
                 items = items_vec(&p.items),
                 button = response_tooltip("response", &tip),
@@ -1345,7 +1361,7 @@ egui::ComboBox::from_id_salt({id}){combo_width}
             )),
             WidgetKind::CollapsingHeader => {
                 let open = format!(
-                    "egui::CollapsingHeader::new({title}).id_salt((\"collapsing_header\", {id})).default_open(state.open_{id}).show(ui, |ui| {{",
+                    "egui::CollapsingHeader::new({title}).id_salt((\"collapsing_header\", {id})).default_open(state.{field}).show(ui, |ui| {{",
                     title = styled(""),
                 );
                 let header = response_tooltip("header_response", &tip);
@@ -1366,14 +1382,14 @@ egui::ComboBox::from_id_salt({id}){combo_width}
                 }
             }
             WidgetKind::DatePicker => Body::Block(format!(
-                "ui.horizontal(|ui| {{ ui.label(\"{text}\"); ui.add(egui_extras::DatePickerButton::new(&mut state.date_{id}).id_salt(\"date_picker_{id}\")){tip}; }});"
+                "ui.horizontal(|ui| {{ ui.label(\"{text}\"); ui.add(egui_extras::DatePickerButton::new(&mut state.{field}).id_salt(\"date_picker_{id}\")){tip}; }});"
             )),
             WidgetKind::ColorPicker => Body::Block(format!(
-                "ui.horizontal(|ui| {{ ui.label(\"{text}\"); egui::color_picker::color_edit_button_srgba(ui, &mut state.color_{id}, egui::color_picker::Alpha::OnlyBlend){tip}; }});"
+                "ui.horizontal(|ui| {{ ui.label(\"{text}\"); egui::color_picker::color_edit_button_srgba(ui, &mut state.{field}, egui::color_picker::Alpha::OnlyBlend){tip}; }});"
             )),
             // The editor is the control; the scroll area around it has no response.
             WidgetKind::Code => Body::Block(format!(
-                "egui::ScrollArea::vertical().id_salt((\"code_scroll\", {id})){flow_max_height}.auto_shrink([false,false]).show(ui, |ui| {{ ui.add(egui::TextEdit::multiline(&mut state.code_{id}).code_editor(){code_width}.desired_rows(8)){tip}; }});",
+                "egui::ScrollArea::vertical().id_salt((\"code_scroll\", {id})){flow_max_height}.auto_shrink([false,false]).show(ui, |ui| {{ ui.add(egui::TextEdit::multiline(&mut state.{field}).code_editor(){code_width}.desired_rows(8)){tip}; }});",
                 code_width = if flow && has_default_width(w) {
                     String::new()
                 } else {
@@ -1561,7 +1577,7 @@ egui::ComboBox::from_id_salt({id}){combo_width}
                     .enumerate()
                     .map(|(i, tab)| {
                         format!(
-                            "ui.selectable_value(&mut state.tab_{id}, {i}, \"{}\"){tip}; ",
+                            "ui.selectable_value(&mut state.{field}, {i}, \"{}\"){tip}; ",
                             lit(tab)
                         )
                     })
@@ -3023,14 +3039,14 @@ mod tests {
         let expected = r#"egui::CollapsingHeader::new("Section").id_salt(("collapsing_header", 1)).default_open(state.open_1).show(ui, |ui| {
     ui.horizontal(|ui| {
         ui.label("X");
-        ui.add(egui::DragValue::new(&mut state.drag_4).range(0.000..=100.000).suffix(" mm"));
+        ui.add(egui::DragValue::new(&mut state.ch1_drag_4).range(0.000..=100.000).suffix(" mm"));
     });
     ui.separator();
     egui::Grid::new("grid_6").num_columns(2).striped(true).show(ui, |ui| {
         ui.label("Label");
         ui.add(egui::Button::new("Button"));
         ui.end_row();
-        ui.checkbox(&mut state.checked_9, "Checkbox");
+        ui.checkbox(&mut state.ch1_checked_9, "Checkbox");
         ui.end_row();
     });
 });"#;
@@ -3632,9 +3648,9 @@ mod tests {
             widget_at(5, CollapsingHeader, (30.0, 300.0), None),
         ]));
         for field in [
-            "tab_2: usize,",
-            "window_3_open: bool,",
-            "checked_4: bool,",
+            "g1_tab_2: usize,",
+            "g1_window_3_open: bool,",
+            "g1_w3_checked_4: bool,",
             "open_5: bool,",
         ] {
             assert_eq!(
@@ -3643,6 +3659,67 @@ mod tests {
                 "{field}\n{code}"
             );
         }
+    }
+
+    /// Every state field is named after the Name of its widget, and every body that reads or
+    /// writes it uses the same name.
+    #[test]
+    fn state_fields_are_named_after_the_widget_names() {
+        use WidgetKind::*;
+        let code = single_file(&project_of(vec![
+            widget_at(2, Window, (0.0, 0.0), None),
+            widget_at(5, Group, (10.0, 30.0), Some(2)),
+            widget_at(7, TextEdit, (20.0, 60.0), Some(5)),
+        ]));
+        assert!(
+            code.contains(
+                "    w2_g5_text_7: String,
+"
+            ),
+            "{code}"
+        );
+        assert!(code.contains("            w2_g5_text_7: "), "{code}");
+        assert!(code.contains("&mut state.w2_g5_text_7)"), "{code}");
+        assert!(
+            code.contains(
+                "    window_2_open: bool,
+"
+            ),
+            "{code}"
+        );
+        assert!(code.contains(".open(&mut state.window_2_open)"), "{code}");
+    }
+
+    #[test]
+    fn a_typed_name_is_the_state_field() {
+        use WidgetKind::*;
+        let mut user = widget_at(7, TextEdit, (20.0, 60.0), None);
+        user.name = Some("username".into());
+        let mut window = widget_at(2, Window, (0.0, 0.0), None);
+        window.name = Some("settings".into());
+        let slider = widget_at(4, Slider, (20.0, 100.0), Some(2));
+        let code = single_file(&project_of(vec![user, window, slider]));
+        assert!(
+            code.contains(
+                "    username: String,
+"
+            ),
+            "{code}"
+        );
+        assert!(code.contains("&mut state.username)"), "{code}");
+        assert!(
+            code.contains(
+                "    settings_open: bool,
+"
+            ),
+            "{code}"
+        );
+        assert!(code.contains(".open(&mut state.settings_open)"), "{code}");
+        // The Auto name of a child of a Typed window starts with that name.
+        assert!(code.contains("    settings_value_4: f32,"), "{code}");
+        assert!(!code.contains("text_7"), "{code}");
+        // The egui ids stay id-based.
+        assert!(!code.contains("\"username\""), "{code}");
     }
 
     /// Filled widgets of every placement: roots of the canvas (a Placeholder filling the width, a
