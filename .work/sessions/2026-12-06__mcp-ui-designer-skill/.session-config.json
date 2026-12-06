@@ -1,0 +1,72 @@
+{
+  "session_id": "2026-12-06__mcp-ui-designer-skill",
+  "feature_name": "mcp-ui-designer-skill",
+  "scratch_dir": ".scratch/tests/2026-12-06__mcp-ui-designer-skill",
+  "created_at": "2026-12-06T21:40:37.963Z",
+  "template_version": 2,
+  "history": [
+    {
+      "at": "2026-12-06T21:40:37.963Z",
+      "event": "session_started",
+      "phase": "grill",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-06T22:00:48.459Z",
+      "event": "auto_started",
+      "phase": "grill",
+      "detail": {
+        "target": "finish",
+        "steps": "write:grill → plan → write:plan → ship → finish"
+      }
+    },
+    {
+      "at": "2026-12-06T22:01:09.083Z",
+      "event": "grill_written",
+      "phase": "plan-not-started",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-06T22:01:09.260Z",
+      "event": "plan_started",
+      "phase": "plan",
+      "files": [
+        "02-plan/plan.md"
+      ]
+    },
+    {
+      "at": "2026-12-06T22:02:11.381Z",
+      "event": "branch_created",
+      "phase": "plan",
+      "detail": {
+        "branch": "feat/designer-skill-plugin",
+        "base": "main"
+      }
+    },
+    {
+      "at": "2026-12-06T22:02:11.401Z",
+      "event": "plan_written",
+      "phase": "ship",
+      "files": [
+        "02-plan/plan.md",
+        "02-plan/tickets/01-designer-skill-and-plugin.md",
+        "02-plan/tickets/02-server-prompt-and-skill.md",
+        "02-plan/tickets/03-designer-docs.md"
+      ],
+      "detail": {
+        "tickets": 3
+      }
+    }
+  ],
+  "current_phase": "ship",
+  "git": {
+    "branch": "feat/designer-skill-plugin",
+    "base_branch": "main",
+    "branch_created_at": "2026-12-06T22:02:11.381Z",
+    "pr_url": null
+  }
+}
