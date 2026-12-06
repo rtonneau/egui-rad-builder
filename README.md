@@ -206,6 +206,38 @@ The code returned by `generate_code` is identical to what the GUI's `Generate Co
 cargo test --test mcp_stdio
 ```
 
+### Prompt and skill
+
+The tools say what each edit does. The server also serves the Designer skill, `egui-ui-designer`, which tells an agent how to design a screen: the Brief to settle first, then build, `render_png`, critique, fix, and `validate_project`. It also covers egui layout idioms, a critique checklist, and ready Recipes for a settings dialog, a login form, a dashboard and a tool palette with an inspector. The server serves it two ways:
+
+- The `design_ui` prompt (`prompts/list`, `prompts/get`) takes two optional arguments: `brief` (what to design) and `project` (an open project or a project file to continue). It returns the skill text followed by the arguments. Without a `brief`, it tells the model to ask the Brief questions first. In Claude Code, a prompt of a server registered as `egui-rad-builder` is the slash command `/mcp__egui-rad-builder__design_ui`.
+- An MCP skill (SEP-2640): `skills/list` and `skills/get` give the `skill://egui-ui-designer/SKILL.md` entry, and `resources/read` of that URI returns the file.
+
+The text is [`plugin/skills/egui-ui-designer/SKILL.md`](plugin/skills/egui-ui-designer/SKILL.md), compiled into the binary. The integration test `tests/designer_recipes.rs` builds every Recipe in it through the server, and checks that `validate_project` reports no problems and no warnings.
+
+## Designer plugin for Claude Code
+
+The repository is also a Claude Code plugin marketplace. Its `egui-ui-designer` plugin ships three things:
+
+- The **`egui-ui-designer` skill**, the same SKILL.md the server serves. Claude loads it when you ask it to design or build an egui UI. It settles the Brief with you, then hands the build to the agent.
+- The **`ui-designer` agent** (model `inherit`; tools: the egui-rad-builder MCP tools, Read and Write). It builds the design from the Brief, renders, critiques and fixes it until it looks right, validates it, and reports a summary, the Typed names, its assumptions, and the project and PNG paths. Its renders stay out of the main conversation.
+- The **MCP server registration**: `egui-rad-builder`, which runs `egui-rad-builder-mcp` from your `PATH`.
+
+Install the server binary on your `PATH`, then add the marketplace and the plugin:
+
+```shell
+cargo install --path . --bin egui-rad-builder-mcp
+```
+
+```text
+/plugin marketplace add rtonneau/egui-rad-builder
+/plugin install egui-ui-designer@egui-rad-builder
+```
+
+Then ask for a screen, for example: "Design a settings window for my egui app, with theme, font size and notifications, and save it to `settings.json`." If you have already registered the server with `claude mcp add`, remove that registration (`claude mcp remove egui-rad-builder`), so that only the plugin's server runs; the agent uses the plugin server's tool names.
+
+Clients other than Claude Code get the same guidance through the `design_ui` prompt or the MCP skill, without the agent.
+
 ## Shortcuts
 
 | Shortcut | Action |
@@ -234,6 +266,7 @@ cargo test --test mcp_stdio
 - Widgets nest, but Columns and Tab Bar do not hold children yet; use a Grid or the other containers for nested content.
 - Generated code is useful boilerplate, but complex apps will still need hand editing for state, events, data binding, and business logic.
 - Some generated widgets are placeholders or simple approximations of richer egui behavior.
+- No MCP tool changes the canvas size or turns a dock panel on. Start the project with `import_project` and a project header instead, as the Designer skill shows. `render_png` also draws the design aids of the canvas (a frame around each widget, and the outline and caption of Layout kinds), which the generated app does not draw.
 - The main application implementation is still concentrated in `src/app.rs` and will likely be split as the project matures.
 
 ## Near-Term Ideas
