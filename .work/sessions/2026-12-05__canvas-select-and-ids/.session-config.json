@@ -134,6 +134,30 @@
         "ticket": "03-gui-names",
         "commit": "9ceda1a"
       }
+    },
+    {
+      "at": "2026-12-06T07:55:00.982Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/04-mcp-names.md",
+        "03-implement/04-mcp-names/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-mcp-names"
+      }
+    },
+    {
+      "at": "2026-12-06T08:14:56.299Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/04-mcp-names/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-mcp-names",
+        "commit": "9b47500"
+      }
     }
   ],
   "current_phase": "ship",
