@@ -1,0 +1,74 @@
+{
+  "session_id": "2026-12-05__canvas-select-and-ids",
+  "feature_name": "canvas-select-and-ids",
+  "scratch_dir": ".scratch/tests/2026-12-05__canvas-select-and-ids",
+  "created_at": "2026-12-05T22:38:13.194Z",
+  "template_version": 2,
+  "history": [
+    {
+      "at": "2026-12-05T22:38:13.194Z",
+      "event": "session_started",
+      "phase": "grill",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-06T07:28:42.155Z",
+      "event": "auto_started",
+      "phase": "grill",
+      "detail": {
+        "target": "finish",
+        "steps": "write:grill → plan → write:plan → ship → finish"
+      }
+    },
+    {
+      "at": "2026-12-06T07:29:06.457Z",
+      "event": "grill_written",
+      "phase": "plan-not-started",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-06T07:29:06.739Z",
+      "event": "plan_started",
+      "phase": "plan",
+      "files": [
+        "02-plan/plan.md"
+      ]
+    },
+    {
+      "at": "2026-12-06T07:29:53.355Z",
+      "event": "branch_created",
+      "phase": "plan",
+      "detail": {
+        "branch": "feat/click-select-and-names",
+        "base": "main"
+      }
+    },
+    {
+      "at": "2026-12-06T07:29:53.377Z",
+      "event": "plan_written",
+      "phase": "ship",
+      "files": [
+        "02-plan/plan.md",
+        "02-plan/tickets/01-name-model.md",
+        "02-plan/tickets/02-codegen-names.md",
+        "02-plan/tickets/03-gui-names.md",
+        "02-plan/tickets/04-mcp-names.md",
+        "02-plan/tickets/05-click-selects.md"
+      ],
+      "detail": {
+        "tickets": 5
+      }
+    }
+  ],
+  "current_phase": "ship",
+  "git": {
+    "branch": "feat/click-select-and-names",
+    "base_branch": "main",
+    "branch_created_at": "2026-12-06T07:29:53.355Z",
+    "pr_url": null
+  }
+}

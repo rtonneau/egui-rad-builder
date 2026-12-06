@@ -55,6 +55,18 @@ _Avoid_: marquee, rubber band, lasso
 The `fill_width` / `fill_height` props: the widget stretches from its own x (or y) to the far edge of its parent's content (the Canvas for a root), and the generated code uses the space left.
 _Avoid_: stretch, expand, full size
 
+**Name**:
+A widget's unique snake_case identifier in the project; it names the widget's generated state field and can address the widget in MCP tools. It is either a Typed name or an Auto name.
+_Avoid_: label (a Label is a widget kind), id (the numeric WidgetId), identifier
+
+**Typed name**:
+A Name the user (or an agent) set explicitly; it is stored in the project file and never changes on its own.
+_Avoid_: custom name, user name
+
+**Auto name**:
+The Name of a widget without a Typed name, derived on the fly from its parent chain and its kind and id (e.g. `w2_g5_text_7`); never stored.
+_Avoid_: default name, generated name
+
 **Lock**:
 The `lock_size` / `lock_position` props: they stop the Canvas from resizing or moving the widget. The inspector and MCP can still change it, and codegen ignores them.
 _Avoid_: pin, freeze
