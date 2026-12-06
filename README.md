@@ -15,7 +15,7 @@ Implemented:
 - Drag-and-drop widget palette with categorized widgets.
 - Central canvas plus optional top, bottom, left, and right panel areas.
 - Inspector for widget text, sizing, position, values, colors, item lists, URLs, tooltips, enabled state, and widget-specific options.
-- Widgets nest. Drag a widget by its strips onto a container to nest it (or out of one to un-nest it), and the inspector has a parent picker and Move up / Move down for the order among siblings.
+- Widgets nest. Drag a widget (by its body or its strips) onto a container to nest it (or out of one to un-nest it), and the inspector has a parent picker and Move up / Move down for the order among siblings.
 - Multi-select, copy/paste, duplicate, delete, select all, alignment, distribution, and match-size actions.
 - Configurable grid display and grid snapping.
 - Edit and preview modes. Preview mode hides selection handles and lets widgets behave more like the generated app.
@@ -62,7 +62,7 @@ cargo test
 
 1. Run the builder with `cargo run`.
 2. Drag widgets from the palette into the central canvas or enabled panel areas.
-3. Select a widget and edit its properties in the Inspector tab. Dragging a selected widget by its strips moves every selected widget placed by x/y by the same offset. A selected widget placed by x/y has 8 resize handles (corners and edge middles); the size snaps to the grid, Alt skips the snapping, and Shift resizes about the widget's centre. Drag on empty canvas, an empty panel area or a container's background to draw a selection box: it selects the widgets wholly inside it, every widget it touches with Alt held, and adds them to the selection with Shift held. A click on empty canvas clears the selection (not with Shift).
+3. Select a widget and edit its properties in the Inspector tab. In Edit mode a click on a widget selects it (`Shift` toggles it in the selection) instead of using it: a button is not pressed, a text field not focused. A click on a container's background selects the container, and a click on a widget inside it selects that widget. Hold `Ctrl` (`Cmd` on macOS) to click the widget itself. A widget is dragged by its body or by the strips around it; a container is dragged by its strips. Dragging a selected widget moves every selected widget placed by x/y by the same offset. A selected widget placed by x/y has 8 resize handles (corners and edge middles); the size snaps to the grid, Alt skips the snapping, and Shift resizes about the widget's centre. Drag on empty canvas, an empty panel area or a container's background to draw a selection box: it selects the widgets wholly inside it, every widget it touches with Alt held, and adds them to the selection with Shift held. A click on empty canvas clears the selection (not with Shift).
 4. The canvas is the window of the generated app; its edge is drawn and the area outside it dimmed. Resize it by dragging its right or bottom edge or its corner, or with View → Fit canvas to view; the Settings menu also sets canvas size, grid size, snap to grid, panel visibility, and code generation options.
 5. Use Preview mode or `F5` to interact with the designed UI without selection handles.
 6. Click `Generate Code` or press `Ctrl+G`.
@@ -219,6 +219,10 @@ cargo test --test mcp_stdio
 | `[` | Send selected widgets backward in z-order |
 | `]` | Bring selected widgets forward in z-order |
 | `F5` | Toggle Edit/Preview mode |
+| Click on a widget | Select it (Edit mode); on a container's background, select the container |
+| `Shift` + click on a widget | Add the widget to the selection, or remove it |
+| `Ctrl` + click on a widget (`Cmd` on macOS) | Use the widget itself in Edit mode: press a button, tick a checkbox, open a collapsing header, type in a text field |
+| Drag a widget | Move it (a container: by its strips); onto a container, nest it |
 | Drag on empty canvas | Box selection: the widgets wholly inside the box |
 | `Alt` + drag on empty canvas | Box selection: every widget the box touches |
 | `Shift` + drag on empty canvas | Add the widgets of the box to the selection |

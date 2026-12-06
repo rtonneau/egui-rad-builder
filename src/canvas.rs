@@ -35,7 +35,7 @@
 //! stretches with the window. The resize handles that would change a filled axis are hidden.
 //!
 //! In edit mode every widget has a selection outline, and the four edge strips around its rect
-//! select it. A selected widget placed absolutely, without `lock_size`, also has 8 resize handles
+//! select it (Shift toggles it in the selection). A selected widget placed absolutely, without `lock_size`, also has 8 resize handles
 //! (corners and edge middles; the new rect is `resize_rect`: Shift resizes about the centre,
 //! `keep_aspect` keeps the ratio, Alt skips the grid). A widget in a flow is selected by the strips
 //! around the rect egui gave it, and has no handle: its place is its order in the container.
@@ -49,17 +49,32 @@
 //! [`resolve_drop`](crate::canvas::resolve_drop), and [`paint_drop_target`](crate::canvas::paint_drop_target)
 //! draws it.
 //!
+//! In edit mode the body of a widget selects it as well: a sense over the rect it drew, registered
+//! after its content, wins the hit test over the widget itself, which is never activated (a Button
+//! is not pressed, a TextEdit not focused, a CollapsingHeader not opened). A click on it selects
+//! the widget as a click on a strip does, and a drag on it moves the widget as a drag of a strip
+//! does. A drag on a container's body draws a selection box instead, as one on an empty panel
+//! does: the body takes the drag itself, so that no widget under the container gets it. A
+//! container's body lies behind its children, which win over it: its place in the hit test is
+//! taken at the start of `Canvas::draw_children`, after the container's own parts (its header or
+//! title) and before the children, and its rect is set once the container is drawn (egui ranks the
+//! widgets of a layer by their first registration in the frame). A floating Window (a Window in a
+//! flow) is a layer of its own, where its body and title bar take clicks only, so that a drag
+//! still moves the window. With Ctrl held (Cmd on macOS, egui's `command`) no body is sensed, and
+//! a click reaches the widget.
+//!
 //! The Canvas edge is drawn, the central panel outside it is dimmed and its size is written in its
 //! bottom-right corner; a widget that leaves the Canvas is kept, with a warning outline. In edit
 //! mode the strips just outside its right and bottom edges and the handle at its corner resize it.
 //!
-//! In edit mode a drag that starts on no strip, handle or interactive widget of a panel (empty
-//! Canvas, an empty panel area, the background of a container) draws a selection box: the
+//! In edit mode a drag that starts on no strip, handle or widget body of a panel (empty Canvas,
+//! an empty panel area, the background of a container) draws a selection box: the
 //! selection becomes the widgets whose drawn rect lies wholly inside it
 //! ([`box_selection`](crate::canvas::box_selection)), or with Alt held every widget it touches,
-//! and with Shift held these are added to the selection present when the drag began. A click
-//! there without a drag clears the selection, unless Shift is held. The sense of the box is
-//! registered first in each panel, so that everything else wins over it.
+//! and with Shift held these are added to the selection present when the drag began. A click on
+//! empty Canvas or an empty panel area without a drag clears the selection, unless Shift is held
+//! (on a container's background it selects the container). The sense of the box is registered
+//! first in each panel, so that everything else wins over it.
 
 use crate::codegen::{grid_rows, has_default_height, has_default_size, has_default_width};
 use crate::ops;
@@ -593,6 +608,7 @@ pub fn show(
         project.panel_right_enabled,
     ];
     let mut canvas = Canvas::new(project, selected, *options);
+    canvas.body_senses = options.edit_mode && !ctx.input(|i| i.modifiers.command);
     let bounds_id = Id::new("rb_area_bounds");
     canvas.area_bounds = ctx
         .data(|d| d.get_temp::<[Option<Vec2>; 5]>(bounds_id))
@@ -784,6 +800,41 @@ struct Canvas<'a> {
     pending_handles: Vec<PendingHandles>,
     /// What the pointer did to the box selection sense of the panels in this frame.
     box_events: BoxEvents,
+    /// The rect of the box selection sense of the panel being drawn ([`Self::box_sense`]), which
+    /// bounds a box: none when the panel has none.
+    box_surface: Option<Rect>,
+    /// Whether the bodies of the widgets are sensed: in edit mode, without Ctrl (Cmd on macOS)
+    /// held, which lets a click reach the widget itself.
+    body_senses: bool,
+}
+
+/// What the pointer did in this frame to the senses a widget is grabbed by: its strips and its
+/// body.
+#[derive(Clone, Copy, Debug, Default)]
+struct Grab {
+    clicked: bool,
+    dragged: bool,
+    /// The pointer's movement over the senses that are dragged.
+    delta: Vec2,
+    started: bool,
+    stopped: bool,
+}
+
+impl Grab {
+    fn add(&mut self, resp: &egui::Response) {
+        self.clicked |= resp.clicked();
+        if resp.dragged() {
+            self.dragged = true;
+            self.delta += resp.drag_delta();
+        }
+        self.started |= resp.drag_started();
+        self.stopped |= resp.drag_stopped();
+    }
+}
+
+/// The id of the sense over the body of the widget `id` ([`Canvas::chrome`]).
+fn body_sense_id(id: WidgetId) -> Id {
+    Id::new(("rb_body", id))
 }
 
 /// What the pointer did to the box selection sense of the panels ([`Canvas::box_sense`]).
@@ -868,6 +919,8 @@ impl<'a> Canvas<'a> {
             drag: None,
             pending_handles: Vec::new(),
             box_events: BoxEvents::default(),
+            box_surface: None,
+            body_senses: false,
         }
     }
 
@@ -875,6 +928,7 @@ impl<'a> Canvas<'a> {
     /// apart), in edit mode. It comes before every other sense of the panel, which then wins the
     /// hit test, and it keeps off the resize lines of the dock panels around it.
     fn box_sense(&mut self, ui: &Ui, key: usize) {
+        self.box_surface = None;
         if !self.options.edit_mode {
             return;
         }
@@ -883,18 +937,25 @@ impl<'a> Canvas<'a> {
         if !rect.is_positive() {
             return;
         }
+        self.box_surface = Some(rect);
         let resp = ui.interact(
             rect,
             Id::new(("rb_box_select", key)),
             Sense::click_and_drag(),
         );
+        self.box_drag(&resp, rect);
+        self.box_events.clicked |= resp.clicked();
+    }
+
+    /// Records a drag of `resp`, a sense that draws a selection box bounded by `surface`: the box
+    /// sense of a panel, or the body of a container in it ([`Self::chrome`]).
+    fn box_drag(&mut self, resp: &egui::Response, surface: Rect) {
         let events = &mut self.box_events;
         if resp.drag_started() {
-            events.started = Some(rect);
+            events.started = Some(surface);
         }
         events.dragged |= resp.dragged();
         events.stopped |= resp.drag_stopped();
-        events.clicked |= resp.clicked();
     }
 
     /// Applies what the pointer did to the box selection in this frame, once every widget has its
@@ -1067,6 +1128,13 @@ impl<'a> Canvas<'a> {
     /// of the container, in z order, a filled child reaching the far edge of the content of
     /// `container` as drawn (its size is the drawn one, Fill included).
     fn draw_children(&mut self, ui: &mut Ui, index: usize, container: &Widget, origin: Pos2) {
+        // The body sense of the container lies behind its children and in front of its own parts
+        // drawn so far: its place in the layer is taken here, by a registration that senses
+        // nothing yet, and `chrome` (or `window_senses`) sets its rect and sense once the
+        // container is drawn. egui keeps a widget where it was first registered in the frame.
+        if self.body_senses {
+            ui.interact(Rect::NOTHING, body_sense_id(container.id), Sense::hover());
+        }
         let outer_disabled = self.inherited_disabled;
         self.inherited_disabled |= !container.props.enabled;
         let mut kids = self.kids[index].clone();
@@ -1113,18 +1181,27 @@ impl<'a> Canvas<'a> {
         // A container with children is not disabled as a whole (see `inherited_disabled`).
         let disabled =
             self.is_disabled(&w) && !(w.kind.is_container() && !self.kids[index].is_empty());
-        ui.push_id(("widget", w.id), |ui| {
-            let mut builder = UiBuilder::new().max_rect(rect);
-            if disabled {
-                builder = builder.disabled();
-            }
-            ui.scope_builder(builder, |ui| {
-                self.draw_body(ui, index, &mut w, false, rect);
-            });
-            disabled_tooltip(ui, &w, rect);
-        });
+        let content = ui
+            .push_id(("widget", w.id), |ui| {
+                let mut builder = UiBuilder::new().max_rect(rect);
+                if disabled {
+                    builder = builder.disabled();
+                }
+                ui.scope_builder(builder, |ui| self.draw_body(ui, index, &mut w, false, rect))
+                    .inner
+            })
+            .inner;
         self.store_props(index, &w);
-        self.chrome(ui, index, rect, true, backdrop);
+        // The body of a leaf is all it drew: content that overflows its rect would otherwise win
+        // the hit test over a sense that does not hold it.
+        let body = if w.kind.is_container() {
+            rect
+        } else {
+            rect.union(content)
+        };
+        self.chrome(ui, index, rect, true, backdrop, Some(body));
+        // After the body sense, which would hide it from the hover.
+        disabled_tooltip(ui, &w, rect);
     }
 
     /// Draws the widget at `index` as the next cell of the layout of `ui`. A filled axis takes
@@ -1146,9 +1223,12 @@ impl<'a> Canvas<'a> {
         } else {
             self.draw_body(ui, index, &mut w, true, Rect::NOTHING)
         };
-        disabled_tooltip(ui, &w, rect);
         self.store_props(index, &w);
-        self.chrome(ui, index, rect, false, backdrop);
+        // A floating Window senses its body on its own layer (`window_senses`).
+        let body = (w.kind != WidgetKind::Window).then_some(rect);
+        self.chrome(ui, index, rect, false, backdrop, body);
+        // After the body sense, which would hide it from the hover.
+        disabled_tooltip(ui, &w, rect);
     }
 
     /// Keeps the props the drawing of `w` changed (a toggled checkbox, a typed text).
@@ -1350,6 +1430,8 @@ impl<'a> Canvas<'a> {
         // drawn there, after their strips, not on the layer of the panel that the window covers.
         let outer_handles = std::mem::take(&mut self.pending_handles);
         let shown = window.show(&ctx, |ui| {
+            // The title bar lies above the content.
+            let content_top = ui.max_rect().top();
             if !has_children {
                 ui.label("(window contents)");
             } else if w.places_children_in_flow() {
@@ -1359,10 +1441,52 @@ impl<'a> Canvas<'a> {
                 self.draw_children(ui, index, w, origin);
             }
             self.resize_handles(ui);
+            content_top
         });
         // A collapsed window draws nothing in it: its handles are dropped.
         self.pending_handles = outer_handles;
-        shown.map_or(Rect::NOTHING, |window| window.response.rect)
+        let Some(shown) = shown else {
+            return Rect::NOTHING;
+        };
+        self.window_senses(&ctx, w.id, &shown.response, shown.inner);
+        shown.response.rect
+    }
+
+    /// The body sense of the floating Window `id`, shown as `window`, whose content starts at
+    /// `content_top` (none when it is collapsed): on the layer of the window, which covers the
+    /// panel. It takes clicks only, so that a drag on the window still moves it, and covers the
+    /// whole window; its children, drawn after the place `draw_children` took for it, win over it.
+    /// Nothing under the window can take a drag there: it is a layer above the panel. A second
+    /// sense over the title bar, which egui draws after the content, keeps a click there from
+    /// collapsing the window: it selects it too.
+    fn window_senses(
+        &mut self,
+        ctx: &egui::Context,
+        id: WidgetId,
+        window: &egui::Response,
+        content_top: Option<f32>,
+    ) {
+        if !self.body_senses {
+            return;
+        }
+        let rect = window.rect;
+        let layer = Ui::new(
+            ctx.clone(),
+            Id::new(("rb_window_senses", id)),
+            UiBuilder::new().layer_id(window.layer_id).max_rect(rect),
+        );
+        let title = Rect::from_min_max(
+            rect.min,
+            pos2(
+                rect.max.x,
+                content_top.unwrap_or(rect.max.y).max(rect.min.y),
+            ),
+        );
+        let body = layer.interact(rect, body_sense_id(id), Sense::click());
+        let title = layer.interact(title, Id::new(("rb_window_title", id)), Sense::click());
+        if body.clicked() || title.clicked() {
+            self.click_select(ctx, id);
+        }
     }
 
     /// A Layout kind: one egui call around its children, which are in its flow. A Layout kind
@@ -1403,9 +1527,11 @@ impl<'a> Canvas<'a> {
     }
 
     /// The selection chrome of the widget at `index`, drawn where its body was `rect`: the outline,
-    /// and in edit mode the strips around the rect that select it (and, when `absolute`, drag it).
-    /// The strips of a container lie outside those of its children. A selected widget placed by
-    /// x/y also gets resize handles, which [`Self::resize_handles`] registers after every strip.
+    /// and in edit mode the sense over `body` (the rect the body sense covers; none for a floating
+    /// Window, see [`Self::window_senses`]) and the strips around the rect, which select it and
+    /// drag it ([`Self::grabbed`]). The strips of a container lie outside those of its children.
+    /// A selected widget placed by x/y also gets resize handles, which [`Self::resize_handles`]
+    /// registers after every strip.
     fn chrome(
         &mut self,
         ui: &mut Ui,
@@ -1413,6 +1539,7 @@ impl<'a> Canvas<'a> {
         rect: Rect,
         absolute: bool,
         backdrop: Option<egui::layers::ShapeIdx>,
+        body: Option<Rect>,
     ) {
         let id = self.project.widgets[index].id;
         let kind = self.project.widgets[index].kind;
@@ -1478,87 +1605,118 @@ impl<'a> Canvas<'a> {
             pos2(grab.max.x, grab.min.y),
             pos2(expanded.max.x, grab.max.y),
         );
-        // Every widget is dragged by its strips: one placed by x/y moves with the drag (with the
-        // rest of the selection when it is selected), one in a flow stays and is dropped at the
-        // end. A widget placed by x/y with `lock_position` is only selected by them.
+        // Every widget is dragged by its strips and, unless it is a container, by its body: one
+        // placed by x/y moves with the drag (with the rest of the selection when it is selected),
+        // one in a flow stays and is dropped at the end. A widget placed by x/y with
+        // `lock_position` is only selected by them.
         let locked = absolute && self.project.widgets[index].props.lock_position;
+        let mut grabbed = Grab::default();
+        // The body sense lies over everything the body drew but a container's children, and wins
+        // the hit test over the widget, which a click does not reach (see the module docs). With
+        // Ctrl held it is not registered, except for a drag of it that is going on.
+        let body_id = body_sense_id(id);
+        if let Some(body) = body
+            && (self.body_senses || ui.ctx().is_being_dragged(body_id))
+        {
+            if !kind.is_container() {
+                grabbed.add(&ui.interact(body, body_id, Sense::click_and_drag()));
+            } else if let Some(surface) = self.box_surface {
+                // A drag on a container's background draws a selection box, as one on an empty
+                // panel does. The body takes the drag itself: left to the box sense of the panel,
+                // it would go to a widget that senses drags under the container.
+                let resp = ui.interact(body, body_id, Sense::click_and_drag());
+                grabbed.clicked |= resp.clicked();
+                self.box_drag(&resp, surface);
+            } else {
+                grabbed.add(&ui.interact(body, body_id, Sense::click()));
+            }
+        }
         let sense = Sense::click_and_drag();
-        let mut any_clicked = false;
-        let mut dragging = false;
-        let mut drag_delta = Vec2::ZERO;
-        let mut drag_started = false;
-        let mut drag_stopped = false;
         for (i, edge) in [top, right, bottom, left].into_iter().enumerate() {
             let resp = ui.interact(edge, Id::new(("rb_edge", id, i as u8)), sense);
             if resp.hovered() && !locked {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
-            if resp.clicked() {
-                any_clicked = true;
-            }
-            if locked {
-                continue;
-            }
-            if resp.dragged() {
-                dragging = true;
-                drag_delta += resp.drag_delta();
-                self.drag = Some(WidgetDrag {
-                    id,
-                    pointer: ui.ctx().pointer_interact_pos(),
-                    released: false,
-                    zone: expanded,
-                });
-            }
-            drag_started |= resp.drag_started();
-            drag_stopped |= resp.drag_stopped();
+            grabbed.add(&resp);
         }
-        let gesture_id = Id::new("rb_move_gesture");
-        if drag_started {
-            ui.ctx().data_mut(|d| d.remove::<GroupMove>(gesture_id));
-        }
-        if drag_stopped {
-            self.drag = Some(WidgetDrag {
-                id,
-                pointer: ui.ctx().pointer_interact_pos(),
-                released: true,
-                zone: expanded,
-            });
-        }
-        if any_clicked {
-            // Shift toggles the widget in the selection; otherwise it becomes the selection.
-            let shift_held = ui.ctx().input(|i| i.modifiers.shift);
-            if shift_held {
-                if let Some(at) = self.selected.iter().position(|&x| x == id) {
-                    self.selected.remove(at);
-                } else {
-                    self.selected.push(id);
-                }
-            } else {
-                self.selected.clear();
-                self.selected.push(id);
-            }
-        }
+        self.grabbed(ui.ctx(), index, absolute, expanded, grabbed);
         if !absolute {
             return;
         }
 
+        // The resize handles of a selected widget whose size is not locked are registered after
+        // every widget of the panel (`resize_handles`), so that no strip drawn later wins over them.
+        let w = &self.project.widgets[index];
+        if is_selected && !w.props.lock_size {
+            self.pending_handles.push(PendingHandles {
+                index,
+                around: grab,
+                outside: grab != rect,
+                bounds: self.bounds,
+                clip: ui.clip_rect(),
+            });
+        }
+    }
+
+    /// Applies what the pointer did to the senses the widget at `index` is grabbed by (`grab`: its
+    /// strips and its body). A click selects it ([`Self::click_select`]). Unless it is placed by
+    /// x/y with `lock_position`, a drag reports it in [`CanvasOutput::drag`] (`zone`: the area
+    /// its strips cover), and one placed by x/y follows the pointer, with the rest of the
+    /// selection when it is selected ([`GroupMove`]).
+    fn grabbed(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+        absolute: bool,
+        zone: Rect,
+        grab: Grab,
+    ) {
+        let id = self.project.widgets[index].id;
+        let locked = absolute && self.project.widgets[index].props.lock_position;
+        let gesture_id = Id::new("rb_move_gesture");
+        if !locked {
+            if grab.dragged {
+                self.drag = Some(WidgetDrag {
+                    id,
+                    pointer: ctx.pointer_interact_pos(),
+                    released: false,
+                    zone,
+                });
+            }
+            if grab.started {
+                ctx.data_mut(|d| d.remove::<GroupMove>(gesture_id));
+            }
+            if grab.stopped {
+                self.drag = Some(WidgetDrag {
+                    id,
+                    pointer: ctx.pointer_interact_pos(),
+                    released: true,
+                    zone,
+                });
+            }
+        }
+        if grab.clicked {
+            self.click_select(ctx, id);
+        }
+        if !absolute || locked {
+            return;
+        }
+
         // Alt skips the snapping for this drag.
-        let alt = ui.ctx().input(|i| i.modifiers.alt);
+        let alt = ctx.input(|i| i.modifiers.alt);
         let grid = (self.options.snap_to_grid && !alt).then_some(self.options.grid_size);
         // The pointer's distance from where it was pressed, which includes the first few points
         // egui swallows before it starts a drag.
-        let press_offset = ui
-            .ctx()
-            .input(|i| Some(i.pointer.interact_pos()? - i.pointer.press_origin()?));
-        if dragging {
-            let mut group = ui
-                .ctx()
+        let press_offset =
+            ctx.input(|i| Some(i.pointer.interact_pos()? - i.pointer.press_origin()?));
+        if grab.dragged {
+            let mut group = ctx
                 .data_mut(|d| d.get_temp::<GroupMove>(gesture_id))
                 .filter(|g| g.grabbed == id)
                 .unwrap_or_else(|| self.group_move(index));
             match press_offset {
                 Some(total) => group.gesture.total = total,
-                None => group.gesture.add(drag_delta),
+                None => group.gesture.add(grab.delta),
             }
             let offset = group.offset(grid);
             for &(member, start, _, _) in &group.members {
@@ -1574,10 +1732,10 @@ impl<'a> Canvas<'a> {
             if !group.alone() {
                 self.drag = None;
             }
-            ui.ctx().data_mut(|d| d.insert_temp(gesture_id, group));
+            ctx.data_mut(|d| d.insert_temp(gesture_id, group));
         }
-        if drag_stopped {
-            let group = ui.ctx().data_mut(|d| {
+        if grab.stopped {
+            let group = ctx.data_mut(|d| {
                 let group = d.get_temp::<GroupMove>(gesture_id);
                 d.remove::<GroupMove>(gesture_id);
                 group
@@ -1586,18 +1744,20 @@ impl<'a> Canvas<'a> {
                 self.drag = None;
             }
         }
+    }
 
-        // The resize handles of a selected widget whose size is not locked are registered after
-        // every widget of the panel (`resize_handles`), so that no strip drawn later wins over them.
-        let w = &self.project.widgets[index];
-        if is_selected && !w.props.lock_size {
-            self.pending_handles.push(PendingHandles {
-                index,
-                around: grab,
-                outside: grab != rect,
-                bounds: self.bounds,
-                clip: ui.clip_rect(),
-            });
+    /// Selects the widget `id` after a click on its strips or its body: Shift toggles it in the
+    /// selection; otherwise it becomes the selection.
+    fn click_select(&mut self, ctx: &egui::Context, id: WidgetId) {
+        if ctx.input(|i| i.modifiers.shift) {
+            if let Some(at) = self.selected.iter().position(|&x| x == id) {
+                self.selected.remove(at);
+            } else {
+                self.selected.push(id);
+            }
+        } else {
+            self.selected.clear();
+            self.selected.push(id);
         }
     }
 
@@ -4997,5 +5157,457 @@ mod tests {
             (gap - (343.0 - 150.0)).abs() <= 1.0,
             "the filled row ends {gap} points right of the fixed one"
         );
+    }
+
+    /// Ctrl held: egui's `command` (Cmd on macOS).
+    fn ctrl() -> egui::Modifiers {
+        egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        }
+    }
+
+    fn shift() -> egui::Modifiers {
+        egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        }
+    }
+
+    /// Leaves whose own reaction to a click shows: 1 a Checkbox at (100, 100), 160 × 28; 2 a
+    /// Button at (300, 100), 120 × 40; 3 a TextEdit at (100, 200), 160 × 24; 4 a Button with
+    /// `lock_position` at (300, 200), 120 × 40.
+    fn body_project() -> Project {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        b.add(Checkbox, "Check", (100.0, 100.0), (160.0, 28.0), None);
+        b.add(Button, "Go", (300.0, 100.0), (120.0, 40.0), None);
+        b.add(TextEdit, "typed", (100.0, 200.0), (160.0, 24.0), None);
+        let locked = b.add(Button, "Locked", (300.0, 200.0), (120.0, 40.0), None);
+        b.get(locked).props.lock_position = true;
+        b.project()
+    }
+
+    #[test]
+    fn a_click_on_the_body_of_a_widget_selects_it_and_does_not_reach_the_widget() {
+        let mut project = body_project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let centre = |id: u64| frame.rect(id).center();
+        let before = project.clone();
+        // The Checkbox is selected, not toggled; the TextEdit is selected, not focused.
+        let picked = click_at(&mut run, &mut project, &mut selected, centre(1));
+        assert_eq!(ids(&picked), vec![1]);
+        let picked = click_at(&mut run, &mut project, &mut selected, centre(3));
+        assert_eq!(ids(&picked), vec![3]);
+        assert!(!run.ctx.wants_keyboard_input(), "the TextEdit has no focus");
+        assert_eq!(project, before, "no widget reacted");
+        // Shift toggles the widget in the selection.
+        run.modifiers = shift();
+        run.drag(&mut project, &mut selected, centre(2), centre(2));
+        assert_eq!(ids(&selected), vec![3, 2]);
+        run.drag(&mut project, &mut selected, centre(3), centre(3));
+        assert_eq!(ids(&selected), vec![2]);
+        run.modifiers = Default::default();
+        // A widget with `lock_position` is selected by its body too.
+        let picked = click_at(&mut run, &mut project, &mut selected, centre(4));
+        assert_eq!(ids(&picked), vec![4]);
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    fn with_ctrl_held_a_click_on_the_body_reaches_the_widget() {
+        let mut project = body_project();
+        let mut selected = vec![WidgetId::new(2)];
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let (check, edit) = (frame.rect(1), frame.rect(3));
+        run.modifiers = ctrl();
+        // The Checkbox is toggled and the TextEdit takes the focus; the selection stays.
+        run.drag(&mut project, &mut selected, check.center(), check.center());
+        assert!(project.widgets[0].props.checked, "toggled");
+        run.drag(&mut project, &mut selected, edit.center(), edit.center());
+        assert!(run.ctx.wants_keyboard_input(), "the TextEdit has the focus");
+        assert_eq!(ids(&selected), vec![2]);
+        // The strips still select.
+        let strip = strip_point(check);
+        run.drag(&mut project, &mut selected, strip, strip);
+        assert_eq!(ids(&selected), vec![1]);
+        // Without Ctrl the body selects again, and the Checkbox keeps its state.
+        run.modifiers = Default::default();
+        let picked = click_at(&mut run, &mut project, &mut selected, edit.center());
+        assert_eq!(ids(&picked), vec![3]);
+        let picked = click_at(&mut run, &mut project, &mut selected, check.center());
+        assert_eq!(ids(&picked), vec![1]);
+        assert!(project.widgets[0].props.checked);
+    }
+
+    #[test]
+    fn a_drag_on_the_body_of_a_widget_moves_it_as_a_drag_of_its_strips_does() {
+        let mut project = body_project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        run.options.grid_size = 1.0;
+        let frame = run.settle(&mut project, &mut selected);
+        let at = frame.rect(2).center();
+        run.drag(&mut project, &mut selected, at, at + vec2(25.0, 15.0));
+        assert_eq!(project.widgets[1].pos, pos2(325.0, 115.0));
+        assert_eq!(selected, Vec::<WidgetId>::new(), "a drag is not a click");
+
+        // Snapped to the grid from the start plus the whole drag, Alt keeping the exact position.
+        let drag_by = |alt: bool| {
+            let mut project = body_project();
+            let mut selected = Vec::new();
+            let mut run = Run::new();
+            run.options.grid_size = 10.0;
+            let frame = run.settle(&mut project, &mut selected);
+            let at = frame.rect(2).center();
+            run.modifiers.alt = alt;
+            run.slow_drag(
+                &mut project,
+                &mut selected,
+                at,
+                at + vec2(24.0, 0.0),
+                vec2(1.0, 0.0),
+            );
+            project.widgets[1].pos
+        };
+        assert_eq!(drag_by(false), pos2(320.0, 100.0));
+        assert_eq!(drag_by(true), pos2(324.0, 100.0));
+    }
+
+    #[test]
+    fn a_drag_on_the_body_of_a_selected_widget_moves_the_selection() {
+        use WidgetKind::*;
+        let mut b = Builder::new(DockArea::Free);
+        let a = b.add(Button, "A", (100.0, 100.0), (80.0, 30.0), None);
+        let group = b.add(Group, "G", (300.0, 100.0), (200.0, 150.0), None);
+        let child = b.add(Button, "C", (320.0, 140.0), (80.0, 30.0), Some(group));
+        let locked = b.add(Button, "L", (100.0, 300.0), (80.0, 30.0), None);
+        b.get(locked).props.lock_position = true;
+        let unselected = b.add(Button, "U", (600.0, 100.0), (80.0, 30.0), None);
+        let mut project = b.project();
+        let mut selected: Vec<WidgetId> = [a, group, child, locked]
+            .into_iter()
+            .map(WidgetId::new)
+            .collect();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let from = frame.rect(a).center();
+        let to = from + vec2(21.0, 13.0);
+        let button = |pressed, at| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        // 21 × 13 on a grid of 8: A goes to (120, 112), the rest by the same offset. Several
+        // widgets move: it is no drop.
+        for events in [
+            vec![Event::PointerMoved(from)],
+            vec![button(true, from)],
+            vec![Event::PointerMoved(to)],
+            vec![button(false, to)],
+        ] {
+            let drag = run.frame(&mut project, &mut selected, events).output.drag;
+            assert_eq!(drag, None);
+        }
+        let pos = |id: u64| project.widget(WidgetId::new(id)).unwrap().pos;
+        assert_eq!(pos(a), pos2(120.0, 112.0));
+        assert_eq!(pos(group), pos2(320.0, 112.0));
+        assert_eq!(pos(child), pos2(340.0, 152.0), "moved once");
+        assert_eq!(pos(locked), pos2(100.0, 300.0), "locked");
+        assert_eq!(pos(unselected), pos2(600.0, 100.0), "not selected");
+        assert_eq!(selected.len(), 4, "the selection stays");
+    }
+
+    #[test]
+    fn a_body_drag_leaves_a_locked_widget_and_reports_the_drop_of_a_flow_child() {
+        let mut project = body_project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let before = project.clone();
+        let button = |pressed, at| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        // The Button 4 has `lock_position`: a drag of its body does nothing and drops nothing.
+        let at = frame.rect(4).center();
+        let to = at + vec2(40.0, 40.0);
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![button(true, at)],
+            vec![Event::PointerMoved(to)],
+            vec![button(false, to)],
+        ] {
+            let drag = run.frame(&mut project, &mut selected, events).output.drag;
+            assert_eq!(drag, None);
+        }
+        assert_eq!(project, before);
+
+        // A flow child dragged by its body stays where it is and is reported, then dropped on
+        // release, as by its strips; the press lies in the zone where the drop keeps its place.
+        let mut project = flow_project();
+        let h2 = WidgetId::new(frame_id(&project, "H2"));
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let rect = frame.output.drawn[&h2];
+        let before = project.clone();
+        let at = rect.center();
+        let to = at + vec2(0.0, 200.0);
+        let mut drags = Vec::new();
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![button(true, at)],
+            vec![Event::PointerMoved(to)],
+            vec![button(false, to)],
+        ] {
+            drags.push(run.frame(&mut project, &mut selected, events).output.drag);
+        }
+        let dragged = drags
+            .iter()
+            .flatten()
+            .find(|d| !d.released)
+            .expect("the drag is reported");
+        assert_eq!(dragged.id, h2);
+        assert!(dragged.zone.contains(at), "{:?}", dragged.zone);
+        assert!(
+            drags
+                .iter()
+                .flatten()
+                .any(|d| d.released && d.id == h2 && d.pointer == Some(to)),
+            "the drop is reported: {drags:?}"
+        );
+        assert_eq!(project, before, "the canvas does not move a flow child");
+    }
+
+    #[test]
+    fn a_click_on_the_background_of_a_container_selects_it_and_a_drag_there_draws_a_box() {
+        let mut project = box_project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let origin = run.settle(&mut project, &mut selected).origin();
+        let at = |x: f32, y: f32| origin + vec2(x, y);
+        // The Group 3 lies at (100, 300), 400 × 200; its child 4 at (150, 360), 100 × 30.
+        let picked = click_at(&mut run, &mut project, &mut selected, at(480.0, 340.0));
+        assert_eq!(ids(&picked), vec![3]);
+        let picked = click_at(&mut run, &mut project, &mut selected, at(200.0, 375.0));
+        assert_eq!(ids(&picked), vec![4], "a child wins over its container");
+        // A drag from the background is a box over the children, and moves nothing.
+        let before = project.clone();
+        run.drag(
+            &mut project,
+            &mut selected,
+            at(480.0, 340.0),
+            at(130.0, 410.0),
+        );
+        assert_eq!(ids(&selected), vec![4, 5]);
+        assert_eq!(project, before);
+        // Shift adds the container to the selection.
+        run.modifiers = shift();
+        run.drag(
+            &mut project,
+            &mut selected,
+            at(480.0, 340.0),
+            at(480.0, 340.0),
+        );
+        assert_eq!(ids(&selected), vec![4, 5, 3]);
+    }
+
+    #[test]
+    fn a_drag_on_the_background_of_a_container_over_another_widget_draws_a_box() {
+        use WidgetKind::*;
+        for kind in [Group, Window] {
+            // The container 1 at (50, 50), 400 × 300, lies above the widgets 2 and 3, which are
+            // not its children: z 5 against their 2 and 3.
+            let mut b = Builder::new(DockArea::Free);
+            let container = b.add(kind, "Top", (50.0, 50.0), (400.0, 300.0), None);
+            b.get(container).z = 5;
+            b.add(Label, "Under", (120.0, 120.0), (140.0, 24.0), None);
+            b.add(Button, "Below", (300.0, 250.0), (60.0, 30.0), None);
+            let mut project = b.project();
+            let mut selected = Vec::new();
+            let mut run = Run::new();
+            let origin = run.settle(&mut project, &mut selected).origin();
+            let at = |x: f32, y: f32| origin + vec2(x, y);
+            let picked = click_at(&mut run, &mut project, &mut selected, at(125.0, 130.0));
+            assert_eq!(ids(&picked), vec![1], "{kind:?}: the container is on top");
+            // A drag from there is a box, which takes the Button wholly inside it and moves
+            // nothing: not the Label it started over.
+            let before = project.clone();
+            run.drag(
+                &mut project,
+                &mut selected,
+                at(125.0, 130.0),
+                at(420.0, 330.0),
+            );
+            assert_eq!(ids(&selected), vec![3], "{kind:?}");
+            assert_eq!(project, before, "{kind:?}");
+            // With Alt the box takes every widget it meets.
+            run.modifiers = egui::Modifiers::ALT;
+            run.drag(
+                &mut project,
+                &mut selected,
+                at(125.0, 130.0),
+                at(420.0, 330.0),
+            );
+            assert_eq!(ids(&selected), vec![1, 2, 3], "{kind:?}");
+            assert_eq!(project, before, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_title_or_header_of_a_container_selects_it_and_its_children_win_over_it() {
+        // 1 Group "Grp" > [2 "AAA", 3 CollapsingHeader "Hdr" > 4 "BBB"]; 5 Window "Win" placed by
+        // x/y > [6 "CCC", 7 Group "Inn" > 8 "EEE"]; 9 ScrollBox > 10 "DDD".
+        let mut project = nested_project(DockArea::Free);
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let on = |text: &str| frame.at(text) + vec2(4.0, 4.0);
+        for (text, id) in [
+            ("Grp", 1),
+            ("AAA", 2),
+            ("Hdr", 3),
+            ("BBB", 4),
+            ("Win", 5),
+            ("CCC", 6),
+            ("Inn", 7),
+            ("EEE", 8),
+            ("DDD", 10),
+        ] {
+            let picked = click_at(&mut run, &mut project, &mut selected, on(text));
+            assert_eq!(ids(&picked), vec![id], "on {text}");
+        }
+        let scroll = frame.rect(9);
+        let picked = click_at(
+            &mut run,
+            &mut project,
+            &mut selected,
+            scroll.max - vec2(12.0, 12.0),
+        );
+        assert_eq!(ids(&picked), vec![9], "the background of the ScrollBox");
+        // The header was clicked but not closed: its child is still drawn. With Ctrl the click
+        // closes it.
+        let painted = |frame: &Frame| frame.texts.iter().any(|(text, _)| text == "BBB");
+        assert!(painted(&run.settle(&mut project, &mut selected)), "open");
+        run.modifiers = ctrl();
+        run.drag(&mut project, &mut selected, on("Hdr"), on("Hdr"));
+        run.modifiers = Default::default();
+        assert!(!painted(&run.settle(&mut project, &mut selected)), "closed");
+        assert_eq!(ids(&selected), vec![9], "Ctrl+click selects nothing");
+    }
+
+    #[test]
+    fn the_body_and_title_of_a_floating_window_select_it_and_its_children_win_over_it() {
+        use WidgetKind::*;
+        // A Window in a flow is a real, floating egui::Window: a layer of its own over the panel.
+        let mut b = Builder::new(DockArea::Free);
+        let column = b.add(Vertical, "column", (48.0, 48.0), (400.0, 300.0), None);
+        let window = b.add(Window, "Floating", (0.0, 0.0), (300.0, 200.0), Some(column));
+        let child = b.add(Button, "C", (64.0, 96.0), (120.0, 40.0), Some(window));
+        let mut project = b.project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let shown = frame.rect(window);
+        let button = frame.rect(child);
+        let title = frame.at("Floating") + vec2(4.0, 4.0);
+        let picked = click_at(&mut run, &mut project, &mut selected, title);
+        assert_eq!(ids(&picked), vec![window], "the title bar");
+        // Left of the child, away from its strips.
+        let background = pos2(button.min.x - 20.0, button.center().y);
+        assert!(shown.contains(background), "{background:?} in {shown:?}");
+        let picked = click_at(&mut run, &mut project, &mut selected, background);
+        assert_eq!(ids(&picked), vec![window], "the background");
+        let picked = click_at(
+            &mut run,
+            &mut project,
+            &mut selected,
+            frame.rect(child).center(),
+        );
+        assert_eq!(ids(&picked), vec![child]);
+        // The window was clicked, not collapsed.
+        assert_eq!(
+            rect_now(&mut run, &mut project, &mut selected, window),
+            shown
+        );
+
+        // Without children, what the window shows is its body too.
+        let mut project = flow_project();
+        let window = frame_id(&project, "Win");
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let picked = click_at(
+            &mut run,
+            &mut project,
+            &mut selected,
+            frame.at("(window contents)") + vec2(4.0, 4.0),
+        );
+        assert_eq!(ids(&picked), vec![window]);
+    }
+
+    #[test]
+    fn a_resize_handle_over_the_body_still_resizes_and_the_body_moves() {
+        let mut project = body_project();
+        let mut selected = vec![WidgetId::new(2)];
+        let mut run = Run::new();
+        run.options.grid_size = 1.0;
+        let frame = run.settle(&mut project, &mut selected);
+        let rect = frame.rect(2);
+        // Inside the rect, on the hit area of the bottom-right handle.
+        let at = ResizeHandle::BottomRight.center(rect) - vec2(4.0, 4.0);
+        assert!(rect.contains(at), "{at:?} in {rect:?}");
+        run.drag(&mut project, &mut selected, at, at + vec2(30.0, 10.0));
+        assert_eq!(project.widgets[1].size, vec2(150.0, 50.0));
+        assert_eq!(project.widgets[1].pos, pos2(300.0, 100.0));
+        // Away from the handles the body moves it.
+        let at = rect_now(&mut run, &mut project, &mut selected, 2).center();
+        run.drag(&mut project, &mut selected, at, at + vec2(10.0, 5.0));
+        assert_eq!(project.widgets[1].pos, pos2(310.0, 105.0));
+        assert_eq!(project.widgets[1].size, vec2(150.0, 50.0));
+    }
+
+    #[test]
+    fn preview_mode_lets_the_body_react_and_selects_nothing() {
+        let mut project = body_project();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        run.options.edit_mode = false;
+        let frame = run.settle(&mut project, &mut selected);
+        let check = frame.rect(1).center();
+        run.drag(&mut project, &mut selected, check, check);
+        assert!(project.widgets[0].props.checked, "toggled");
+        let at = frame.rect(2).center();
+        run.drag(&mut project, &mut selected, at, at + vec2(40.0, 20.0));
+        assert_eq!(project.widgets[1].pos, pos2(300.0, 100.0), "not moved");
+        assert!(selected.is_empty());
+    }
+
+    #[test]
+    fn a_disabled_widget_shows_its_tooltip_over_its_body_in_edit_mode() {
+        let mut project = body_project();
+        project.widgets[1].props.enabled = false;
+        project.widgets[1].props.disabled_tooltip = "Not now".to_owned();
+        let mut selected = Vec::new();
+        let mut run = Run::new();
+        let frame = run.settle(&mut project, &mut selected);
+        let at = frame.rect(2).center();
+        run.frame(&mut project, &mut selected, vec![Event::PointerMoved(at)]);
+        let mut shown = false;
+        for _ in 0..15 {
+            let frame = run.frame(&mut project, &mut selected, Vec::new());
+            shown |= frame.texts.iter().any(|(text, _)| text == "Not now");
+        }
+        assert!(shown, "the tooltip is shown");
+        // And the body still selects it.
+        let picked = click_at(&mut run, &mut project, &mut selected, at);
+        assert_eq!(ids(&picked), vec![2]);
     }
 }
