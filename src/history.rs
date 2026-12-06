@@ -165,6 +165,7 @@ mod tests {
             area: DockArea::Free,
             props: WidgetProps::default(),
             parent: None,
+            name: None,
         }
     }
 

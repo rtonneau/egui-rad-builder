@@ -1,0 +1,228 @@
+{
+  "session_id": "2026-12-05__canvas-select-and-ids",
+  "feature_name": "canvas-select-and-ids",
+  "scratch_dir": ".scratch/tests/2026-12-05__canvas-select-and-ids",
+  "created_at": "2026-12-05T22:38:13.194Z",
+  "template_version": 2,
+  "history": [
+    {
+      "at": "2026-12-05T22:38:13.194Z",
+      "event": "session_started",
+      "phase": "grill",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-06T07:28:42.155Z",
+      "event": "auto_started",
+      "phase": "grill",
+      "detail": {
+        "target": "finish",
+        "steps": "write:grill → plan → write:plan → ship → finish"
+      }
+    },
+    {
+      "at": "2026-12-06T07:29:06.457Z",
+      "event": "grill_written",
+      "phase": "plan-not-started",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-06T07:29:06.739Z",
+      "event": "plan_started",
+      "phase": "plan",
+      "files": [
+        "02-plan/plan.md"
+      ]
+    },
+    {
+      "at": "2026-12-06T07:29:53.355Z",
+      "event": "branch_created",
+      "phase": "plan",
+      "detail": {
+        "branch": "feat/click-select-and-names",
+        "base": "main"
+      }
+    },
+    {
+      "at": "2026-12-06T07:29:53.377Z",
+      "event": "plan_written",
+      "phase": "ship",
+      "files": [
+        "02-plan/plan.md",
+        "02-plan/tickets/01-name-model.md",
+        "02-plan/tickets/02-codegen-names.md",
+        "02-plan/tickets/03-gui-names.md",
+        "02-plan/tickets/04-mcp-names.md",
+        "02-plan/tickets/05-click-selects.md"
+      ],
+      "detail": {
+        "tickets": 5
+      }
+    },
+    {
+      "at": "2026-12-06T07:30:00.197Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/01-name-model.md",
+        "03-implement/01-name-model/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-name-model"
+      }
+    },
+    {
+      "at": "2026-12-06T07:46:09.704Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/01-name-model/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-name-model",
+        "commit": "25852fc"
+      }
+    },
+    {
+      "at": "2026-12-06T07:46:17.314Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-codegen-names.md",
+        "03-implement/02-codegen-names/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-codegen-names"
+      }
+    },
+    {
+      "at": "2026-12-06T07:52:13.431Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-codegen-names/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-codegen-names",
+        "commit": "1d48b0c"
+      }
+    },
+    {
+      "at": "2026-12-06T07:52:16.132Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-gui-names.md",
+        "03-implement/03-gui-names/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-gui-names"
+      }
+    },
+    {
+      "at": "2026-12-06T07:54:59.531Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/03-gui-names/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-gui-names",
+        "commit": "9ceda1a"
+      }
+    },
+    {
+      "at": "2026-12-06T07:55:00.982Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/04-mcp-names.md",
+        "03-implement/04-mcp-names/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-mcp-names"
+      }
+    },
+    {
+      "at": "2026-12-06T08:14:56.299Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/04-mcp-names/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-mcp-names",
+        "commit": "9b47500"
+      }
+    },
+    {
+      "at": "2026-12-06T08:14:58.085Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/05-click-selects.md",
+        "03-implement/05-click-selects/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-click-selects"
+      }
+    },
+    {
+      "at": "2026-12-06T08:52:37.465Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/05-click-selects/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-click-selects",
+        "commit": "fda97ec"
+      }
+    },
+    {
+      "at": "2026-12-06T08:52:53.263Z",
+      "event": "changelog_written",
+      "phase": "finish-pending",
+      "detail": {
+        "bump": "minor"
+      }
+    },
+    {
+      "at": "2026-12-06T08:53:00.631Z",
+      "event": "pr_opened",
+      "phase": "finish-pending",
+      "detail": {
+        "url": "https://github.com/rtonneau/egui-rad-builder/pull/4"
+      }
+    },
+    {
+      "at": "2026-12-06T08:52:53.818Z",
+      "event": "session_finished",
+      "phase": "finished",
+      "files": [
+        "INDEX.md"
+      ]
+    }
+  ],
+  "current_phase": "finished",
+  "git": {
+    "branch": "feat/click-select-and-names",
+    "base_branch": "main",
+    "branch_created_at": "2026-12-06T07:29:53.355Z",
+    "pr_url": "https://github.com/rtonneau/egui-rad-builder/pull/4"
+  },
+  "ship_mode": "delegate",
+  "changelog": {
+    "bump": "minor",
+    "floor": "minor",
+    "reason": null,
+    "bullets": 5,
+    "path": ".work/changelog/2026-12-05__canvas-select-and-ids.md",
+    "written_at": "2026-12-06T08:52:53.256Z"
+  },
+  "finished_at": "2026-12-06T08:52:53.818Z"
+}

@@ -3,18 +3,18 @@ use eframe::egui;
 
 struct GeneratedState {
     enable_top: bool, enable_bottom: bool, enable_left: bool, enable_right: bool,
-    open_3: bool,
+    g1_open_3: bool,
     window_5_open: bool,
-    checked_9: bool,
+    g8_checked_9: bool,
 }
 
 impl Default for GeneratedState {
     fn default() -> Self {
         Self {
             enable_top: false, enable_bottom: false, enable_left: false, enable_right: false,
-            open_3: true,
+            g1_open_3: true,
             window_5_open: true,
-            checked_9: false,
+            g8_checked_9: false,
         }
     }
 }
@@ -58,7 +58,7 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
                     });
                     ui.push_id(("widget", 3), |ui| {
                         ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(13.0,63.0), egui::vec2(250.0,110.0))), |ui| {
-                            egui::CollapsingHeader::new("Section").id_salt(("collapsing_header", 3)).default_open(state.open_3).show(ui, |ui| {
+                            egui::CollapsingHeader::new("Section").id_salt(("collapsing_header", 3)).default_open(state.g1_open_3).show(ui, |ui| {
                                 let origin = ui.min_rect().min;
                                 ui.push_id(("widget", 4), |ui| {
                                     ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(12.0,29.0), egui::vec2(160.0,32.0))), |ui| { ui.add_sized(egui::vec2(160.0,32.0), egui::Button::new("Button")); });
@@ -93,7 +93,7 @@ fn generated_ui(ctx: &egui::Context, state: &mut GeneratedState) {
                         let origin = ui.min_rect().min;
                         ui.strong("Group"); ui.separator();
                         ui.push_id(("widget", 9), |ui| {
-                            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(8.0,33.0), egui::vec2(160.0,28.0))), |ui| { ui.checkbox(&mut state.checked_9, "Checkbox"); });
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin + egui::vec2(8.0,33.0), egui::vec2(160.0,28.0))), |ui| { ui.checkbox(&mut state.g8_checked_9, "Checkbox"); });
                         });
                     });
                 });

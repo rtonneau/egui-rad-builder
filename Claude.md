@@ -176,6 +176,9 @@ Implemented tabbed panel interface for better workspace organization:
 | `[` | Send widget to back (z-order) |
 | `Ctrl+G` | Generate code |
 | `F5` | Toggle Preview/Edit mode |
+| Click on a widget | Select it in Edit mode (`Shift` toggles); a container's background selects the container |
+| `Ctrl+Click` (`Cmd` on macOS) | Pass the click to the widget itself in Edit mode |
+| Drag a widget's body | Move it like its strips (containers: strips only; their background box-selects) |
 
 ### UX Improvements
 - Widget clipboard for copy/paste operations

@@ -17,11 +17,13 @@
 use crate::app::CodeGenFormat;
 use crate::codegen::{CodegenOptions, generate};
 use crate::ops::{
-    Align, Axis, Editor, MatchSize, ParentError, flow_child_refusal, set_area, set_parent,
-    translate_descendants,
+    Align, Axis, Editor, MatchSize, ParentError, flow_child_refusal, rename_widget, set_area,
+    set_parent, spawn_widget, translate_descendants,
 };
 use crate::project::{FORMAT_VERSION, Project, ProjectError};
-use crate::widget::{DockArea, Widget, WidgetCategory, WidgetId, WidgetKind, WidgetProps};
+use crate::widget::{
+    DockArea, Widget, WidgetCategory, WidgetId, WidgetKind, WidgetProps, name_problem,
+};
 use egui::{Pos2, pos2};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -48,7 +50,33 @@ const INSTRUCTIONS: &str = "Design egui user interfaces. Work on named in-memory
      reorders a widget, and moving a container moves everything in it. The children of a \
      container with the `flow` prop true, and of every Layout kind, are placed one after \
      another in list order and their x/y mean nothing; Grid ends a row after `columns` \
-     children and `striped` shades every other row. Errors are reported as tool errors.";
+     children and `striped` shades every other row. Every widget has a unique Name, a \
+     snake_case identifier that also names its generated state field: get_project shows it as \
+     `name`, with `name_auto: true` when it is an Auto name derived from the kind, id and parent \
+     chain. Give a widget a Typed name with `name` in add_widget, add_widgets or update_widget \
+     (null or \"\" in update_widget goes back to an Auto name). Every argument that takes a \
+     widget id (`id`, `ids`, `parent`, render_png `widget`) also takes its Name as a string. \
+     Errors are reported as tool errors.";
+
+/// What describe_format says about widget Names (its `names` entry).
+const NAME_NOTES: &str = "Every widget has a Name, unique in the project, which is also the \
+    name of its generated state field (a Window's field is `<name>_open`). A Name is snake_case: \
+    lowercase ASCII letters, digits and `_`, not starting with a digit, not `_` alone and not a \
+    Rust keyword. A Typed name is one given in the widget's `name` (in a file, add_widget, \
+    add_widgets or update_widget); a widget without one has an Auto name, never stored: the \
+    kind's field base and the id (`text_7`, `checked_5`, `window_2`, `button_3`), preceded by \
+    the codes of its visible containers (`w` Window, `g` Group, `ch` CollapsingHeader, `sb` \
+    ScrollBox, with their id; Layout kinds add nothing) up to the nearest container with a \
+    Typed name, which adds that name (`settings_g5_text_7`). An Auto name that is already taken \
+    gets a `_2`, `_3`... suffix. Auto names follow moves and renames of containers; Typed names \
+    never change on their own. A Typed name that breaks the rules or that is already another \
+    widget's Name (Typed or Auto) is refused; duplicate Typed names in imported JSON are an \
+    error (they are not suffixed), and validate_project reports them. get_project writes each \
+    widget's Name in `name` and adds `name_auto: true` to an Auto name; the loader \
+    (import_project, open_project, the GUI) ignores a `name` marked `name_auto: true`, so a \
+    get_project text loads back with the same Typed and Auto names. Every tool argument that \
+    takes a widget id (`id`, `ids`, `parent`, render_png `widget`) also takes a Name string; a \
+    string of digits is read as an id.";
 
 /// What the catalog says about nesting, shared by list_kinds and describe_format.
 const NESTING_NOTES: &str = "Layout kinds (category Layout: Horizontal, Vertical, \
@@ -106,13 +134,180 @@ pub struct WidgetChanges {
     pub area: Option<String>,
     /// Properties to overwrite, by field name; the others are kept.
     pub props: Option<Map<String, Value>>,
-    /// New container: `Some(Some(id))` nests the widget in it, `Some(None)` makes it a root,
+    /// New container: `Some(Some(widget))` nests the widget in it, `Some(None)` makes it a root,
     /// `None` leaves it where it is.
-    pub parent: Option<Option<u64>>,
+    pub parent: Option<Option<WidgetRef>>,
     /// Position among the new siblings (the children of the container, or the roots of the
     /// area), counted without the widget itself. Without `parent` it reorders the widget in its
     /// current container.
     pub index: Option<usize>,
+    /// New Typed name: `Some(Some(name))` gives the widget that Typed name, `Some(None)` (or an
+    /// empty name) gives it an Auto name again, `None` leaves its name alone. See
+    /// [`rename_widget`].
+    pub name: Option<Option<String>>,
+}
+
+/// A widget, named by its id or by its Name (Typed or Auto, as get_project shows it).
+///
+/// A tool argument reads a JSON number as an id and a string as a Name. A Name never starts
+/// with a digit, so a string of digits is read as an id.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum WidgetRef {
+    /// The id of the widget.
+    Id(u64),
+    /// The Name of the widget, Typed or Auto, as get_project shows it in `name`.
+    Name(String),
+}
+
+impl From<u64> for WidgetRef {
+    fn from(id: u64) -> Self {
+        WidgetRef::Id(id)
+    }
+}
+
+impl From<&str> for WidgetRef {
+    fn from(name: &str) -> Self {
+        WidgetRef::Name(name.to_owned())
+    }
+}
+
+impl From<String> for WidgetRef {
+    fn from(name: String) -> Self {
+        WidgetRef::Name(name)
+    }
+}
+
+/// The ids of the widgets `refs` name in `project` (the project handle `handle`, for the
+/// messages), in order: the one function every tool argument that takes a widget goes through.
+///
+/// An id is taken as it is, so that the caller reports an unknown one as it always did. A Name
+/// (a string of digits is an id) must be the Name of exactly one widget; every unknown or
+/// shared Name is reported at once.
+fn resolve_refs(
+    project: &Project,
+    handle: &str,
+    refs: &[WidgetRef],
+) -> Result<Vec<WidgetId>, String> {
+    let mut names: Option<Vec<String>> = None;
+    let mut unknown: Vec<String> = Vec::new();
+    let mut shared: Vec<String> = Vec::new();
+    let mut ids = Vec::with_capacity(refs.len());
+    for r in refs {
+        let name = match r {
+            WidgetRef::Id(id) => {
+                ids.push(WidgetId::new(*id));
+                continue;
+            }
+            WidgetRef::Name(name) => name.trim(),
+        };
+        if let Ok(id) = name.parse::<u64>() {
+            ids.push(WidgetId::new(id));
+            continue;
+        }
+        let names = names.get_or_insert_with(|| project.names());
+        let owners: Vec<WidgetId> = names
+            .iter()
+            .zip(&project.widgets)
+            .filter(|(n, _)| n.as_str() == name)
+            .map(|(_, w)| w.id)
+            .collect();
+        match owners.as_slice() {
+            [id] => ids.push(*id),
+            [] => unknown.push(format!("`{name}`")),
+            many => shared.push(format!(
+                "the name `{name}` is shared by widgets {}; use an id",
+                many.iter()
+                    .map(WidgetId::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
+    }
+    let mut problems = Vec::new();
+    if !unknown.is_empty() {
+        problems.push(format!(
+            "no widget named {} in project '{}' (get_project shows each widget's name)",
+            unknown.join(", "),
+            handle.trim()
+        ));
+    }
+    problems.extend(shared);
+    if problems.is_empty() {
+        Ok(ids)
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
+/// Problems with the Typed names of `project`: a name that breaks the rules ([`name_problem`])
+/// and a name two widgets share, which names both. Auto names cannot clash: they take a suffix.
+fn name_problems(project: &Project) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    for (i, w) in project.widgets.iter().enumerate() {
+        let Some(name) = w.name.as_deref().filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let at = format!("widgets[{i}] (id {}, {:?})", w.id, w.kind);
+        if let Some(problem) = name_problem(name) {
+            problems.push(format!("{at}: invalid name: {problem}"));
+        }
+        match first.get(name) {
+            Some(&j) => {
+                let other = &project.widgets[j];
+                problems.push(format!(
+                    "{at}: the name `{name}` is already used by widgets[{j}] (id {}, {:?}); \
+                     names must be unique",
+                    other.id, other.kind
+                ));
+            }
+            None => {
+                first.insert(name, i);
+            }
+        }
+    }
+    problems
+}
+
+/// Adds the Name of `widget` to its JSON `value`, as get_project shows it: `name` is the
+/// resolved Name `name`, and an Auto name also gets `name_auto: true` (which the loader reads
+/// to drop it again).
+fn mark_name(value: &mut Value, widget: &Widget, name: &str) {
+    if let Value::Object(fields) = value {
+        fields.insert("name".to_owned(), Value::from(name));
+        if widget.name.as_deref().is_none_or(str::is_empty) {
+            fields.insert("name_auto".to_owned(), Value::Bool(true));
+        }
+    }
+}
+
+/// The JSON of the widgets `ids` of `project` (each id once, unknown ids skipped), each with its
+/// Name as get_project shows it (see [`mark_name`]).
+fn widgets_json(project: &Project, ids: &[WidgetId]) -> Result<Vec<Value>, String> {
+    let names = project.names();
+    let mut seen: Vec<WidgetId> = Vec::new();
+    let mut out = Vec::new();
+    for id in ids {
+        if seen.contains(id) {
+            continue;
+        }
+        seen.push(*id);
+        if let Some(at) = project.widgets.iter().position(|w| w.id == *id) {
+            let widget = &project.widgets[at];
+            let mut value = to_value(widget)?;
+            mark_name(&mut value, widget, &names[at]);
+            out.push(value);
+        }
+    }
+    Ok(out)
+}
+
+/// The JSON of the widget `id` with its Name (see [`widgets_json`]).
+fn widget_json(project: &Project, id: WidgetId) -> ToolResult {
+    widgets_json(project, &[id])?
+        .pop()
+        .ok_or_else(|| format!("internal error: widget {id} not found"))
 }
 
 /// One widget of [`Workspace::add_widgets`], with the widgets nested in it.
@@ -133,6 +328,10 @@ pub struct WidgetSpec {
     pub area: Option<String>,
     /// Properties to set, by field name; the others keep the kind's default. See list_kinds.
     pub props: Option<Map<String, Value>>,
+    /// Typed name: a snake_case identifier (lowercase ASCII letters, digits and `_`, not
+    /// starting with a digit, not a Rust keyword), unique in the project, that also names the
+    /// widget's generated state field. Absent or empty for an Auto name. See describe_format.
+    pub name: Option<String>,
     /// Widgets nested in this one, in order; only a container can have them.
     #[serde(default)]
     pub children: Vec<WidgetSpec>,
@@ -477,6 +676,14 @@ fn project_schema() -> Value {
                     "parent": {
                         "description": "Id of the container this widget is nested in, or null. The children of a container are generated inside it, in the order of the widgets list. A child keeps canvas coordinates; its x/y are not used when its container places its children in a flow (a layout kind, or a container with `flow` true).",
                         "type": ["integer", "null"], "minimum": 0
+                    },
+                    "name": {
+                        "description": "Typed name of the widget: a unique snake_case identifier (lowercase ASCII letters, digits and `_`, not starting with a digit, not `_` alone, not a Rust keyword) that also names its generated state field. Absent, null or empty for an Auto name, derived from the kind, id and parent chain and never stored. get_project writes every widget's Name here and marks an Auto name with name_auto. See `names`.",
+                        "type": ["string", "null"]
+                    },
+                    "name_auto": {
+                        "description": "Written by get_project next to an Auto name. When true, `name` is ignored on load and the widget keeps an Auto name, so get_project output loads back without turning Auto names into Typed ones. The GUI never writes it.",
+                        "type": "boolean"
                     }
                 }
             },
@@ -543,6 +750,7 @@ fn check_project(project: &Project) -> ProjectReport {
         ));
     }
     problems.extend(project.parent_problems().iter().map(|p| p.to_string()));
+    problems.extend(name_problems(project));
     let mut first_use: HashMap<WidgetId, usize> = HashMap::new();
     for (i, w) in project.widgets.iter().enumerate() {
         let at = format!("widgets[{i}] (id {}, {:?})", w.id, w.kind);
@@ -604,7 +812,9 @@ fn check_project(project: &Project) -> ProjectReport {
 }
 
 /// Appends the widgets of `specs`, each followed by what is nested in it, and returns their ids
-/// as a tree (`{"id", "kind", "children"}`). `link` is the container the entries are nested in
+/// as a tree (`{"id", "kind", "children"}`; [`add_tree_names`] adds the Names once the whole
+/// tree is in place). Each entry with a `name` gets it as its Typed name, in tree order; an
+/// invalid or taken one fails the call. `link` is the container the entries are nested in
 /// and its dock area. Errors name the entry, for example `widgets[2].children[0]`.
 fn build_specs(
     project: &mut Project,
@@ -666,7 +876,13 @@ fn build_specs(
             area,
             props,
             parent: link.map(|(p, _)| p),
+            name: None,
         });
+        // Named before its children exist, so their Auto names start from it; refused like a
+        // rename in the GUI (invalid, or already the Name of another widget).
+        if spec.name.is_some() {
+            rename_widget(project, id, spec.name.clone()).map_err(fail)?;
+        }
         let children = build_specs(
             project,
             next_id,
@@ -677,6 +893,29 @@ fn build_specs(
         nodes.push(json!({ "id": id.get(), "kind": format!("{kind:?}"), "children": children }));
     }
     Ok(nodes)
+}
+
+/// Adds to each node of a [`build_specs`] tree its widget's Name in `project` (`name`, with
+/// `name_auto: true` for an Auto name), down through `children`.
+fn add_tree_names(project: &Project, nodes: &mut [Value]) {
+    let names = project.names();
+    let index: HashMap<WidgetId, usize> = project
+        .widgets
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(i, w)| (w.id, i))
+        .collect();
+    let mut stack: Vec<&mut Value> = nodes.iter_mut().collect();
+    while let Some(node) = stack.pop() {
+        let id = WidgetId::new(node["id"].as_u64().unwrap_or_default());
+        if let Some(&at) = index.get(&id) {
+            mark_name(node, &project.widgets[at], &names[at]);
+        }
+        if let Some(Value::Array(children)) = node.get_mut("children") {
+            stack.extend(children.iter_mut());
+        }
+    }
 }
 
 impl Workspace {
@@ -791,7 +1030,9 @@ impl Workspace {
     }
 
     /// Creates project `name` from project JSON text, through the loader every project file
-    /// goes through (migration, defaults for left-out fields, id normalization).
+    /// goes through (migration, defaults for left-out fields, id normalization, a `name` marked
+    /// `name_auto` dropped). Typed names are checked as given: an invalid one, or one that two
+    /// widgets share, refuses the import (a duplicate is not suffixed as a copy would be).
     pub fn import_project(&mut self, name: &str, json_text: &str) -> ToolResult {
         let name = clean_name(name)?;
         if self.projects.contains_key(&name) {
@@ -801,6 +1042,10 @@ impl Workspace {
         }
         let project =
             Project::from_json(json_text).map_err(|e| format!("cannot import '{name}': {e}"))?;
+        let problems = name_problems(&project);
+        if !problems.is_empty() {
+            return Err(format!("cannot import '{name}': {}", problems.join("; ")));
+        }
         let name = self.insert(
             &name,
             Entry {
@@ -811,16 +1056,26 @@ impl Workspace {
         Ok(Self::summary(&name, &self.projects[&name]))
     }
 
-    /// Returns project `name` as the JSON text the GUI saves; with `compact`, without the
-    /// fields and props that equal the defaults the loader fills in.
+    /// Returns project `name` as the JSON text the GUI saves, with each widget's Name added:
+    /// `name` holds the resolved Name and an Auto name also gets `name_auto: true`, which the
+    /// loader reads to drop it again, so the text loads back to the same project. With
+    /// `compact`, without the fields and props that equal the defaults the loader fills in.
     pub fn get_project(&self, name: &str, compact: bool) -> Result<String, String> {
-        let editor = &self.entry(name)?.editor;
-        let text = if compact {
-            editor.project().to_compact_json()
+        let project = self.entry(name)?.editor.project();
+        let fail = |e: String| format!("cannot serialize project: {e}");
+        let mut value: Value = if compact {
+            let text = project.to_compact_json().map_err(|e| fail(e.to_string()))?;
+            serde_json::from_str(&text).map_err(|e| fail(e.to_string()))?
         } else {
-            editor.to_json()
+            to_value(project)?
         };
-        text.map_err(|e| format!("cannot serialize project: {e}"))
+        if let Some(Value::Array(list)) = value.get_mut("widgets") {
+            for ((raw, widget), name) in list.iter_mut().zip(&project.widgets).zip(project.names())
+            {
+                mark_name(raw, widget, &name);
+            }
+        }
+        serde_json::to_string_pretty(&value).map_err(|e| fail(e.to_string()))
     }
 
     /// Renders project `name` to a PNG, writing it to `path` when given. Returns the PNG bytes
@@ -887,12 +1142,14 @@ impl Workspace {
             .map(|a| json!({ "name": a.name(), "description": a.description() }))
             .collect();
         let mut sample = Editor::new();
-        sample.add_widget(WidgetKind::Button, pos2(20.0, 20.0), DockArea::Free);
+        let button = sample.add_widget(WidgetKind::Button, pos2(20.0, 20.0), DockArea::Free);
+        sample.rename(button, Some("ok_button".to_owned()))?;
         Ok(json!({
             "coordinates": "Canvas pixels; the origin is the top-left corner, x grows to the \\
                             right and y downwards.",
             "kinds": kind_entries()?,
             "nesting": NESTING_NOTES,
+            "names": NAME_NOTES,
             "categories": categories,
             "dock_areas": areas,
             "project_schema": project_schema(),
@@ -952,37 +1209,59 @@ impl Workspace {
         y: f32,
         area: Option<&str>,
     ) -> ToolResult {
+        self.add_named_widget(project, kind, x, y, area, None)
+    }
+
+    /// Adds a widget of `kind` with default size and properties at (`x`, `y`), with the Typed
+    /// name `name` (`None` or empty for an Auto name), as one undo step. An invalid or taken
+    /// name adds nothing. Returns the widget with its Name (see [`Workspace::get_project`]).
+    pub fn add_named_widget(
+        &mut self,
+        project: &str,
+        kind: &str,
+        x: f32,
+        y: f32,
+        area: Option<&str>,
+        name: Option<&str>,
+    ) -> ToolResult {
         let kind = parse_kind(kind)?;
         let area = area.map(parse_area).transpose()?.unwrap_or_default();
         let pos = pos2(finite("x", x)?, finite("y", y)?);
         let entry = self.entry_mut(project)?;
-        let id = entry.editor.add_widget(kind, pos, area);
-        let widget = entry
+        let id = entry
             .editor
-            .project()
-            .widget(id)
-            .ok_or("internal error: new widget not found")?;
-        to_value(widget)
+            .try_edit(|p, next_id| -> Result<WidgetId, String> {
+                let id = spawn_widget(p, next_id, kind, pos, area);
+                if let Some(name) = name {
+                    rename_widget(p, id, Some(name.to_owned()))?;
+                }
+                Ok(id)
+            })?;
+        widget_json(entry.editor.project(), id)
     }
 
     /// Adds a tree of widgets in one undo step, all or nothing.
     ///
     /// The entries of `specs` are nested in the container `parent` (or are roots) at position
     /// `index` among its children (the roots of their dock area), in order; `None` appends. Each
-    /// entry takes the kind's defaults for what it leaves out, and its `props` are checked like
-    /// those of [`Workspace::update_widget`]. Returns the new ids in the shape of `specs`.
+    /// entry takes the kind's defaults for what it leaves out, its `props` are checked like
+    /// those of [`Workspace::update_widget`], and its `name` like a rename. Returns the new ids,
+    /// with their Names, in the shape of `specs`.
     pub fn add_widgets(
         &mut self,
         project: &str,
-        parent: Option<u64>,
+        parent: Option<WidgetRef>,
         index: Option<usize>,
         specs: &[WidgetSpec],
     ) -> ToolResult {
         if specs.is_empty() {
             return Err("widgets must not be empty".to_owned());
         }
+        let parent = match parent {
+            Some(r) => Some(self.resolve(project, r)?),
+            None => None,
+        };
         let entry = self.entry_mut(project)?;
-        let parent = parent.map(WidgetId::new);
         let tree = entry
             .editor
             .try_edit(|p, next_id| -> Result<Vec<Value>, String> {
@@ -1003,7 +1282,7 @@ impl Workspace {
                     }
                 };
                 let link = parent.zip(parent_area);
-                let tree = build_specs(p, next_id, specs, link, "widgets")?;
+                let mut tree = build_specs(p, next_id, specs, link, "widgets")?;
                 if index.is_some() {
                     let mut placed: Vec<DockArea> = Vec::new();
                     for node in &tree {
@@ -1015,18 +1294,32 @@ impl Workspace {
                             .map_err(|e| e.to_string())?;
                     }
                 }
+                add_tree_names(p, &mut tree);
                 Ok(tree)
             })
             .map_err(|e| format!("{e}; nothing was added"))?;
         Ok(json!({ "widgets": tree }))
     }
 
-    /// Changes geometry and/or properties of one widget as a single undo step.
+    /// Changes geometry, properties, container and/or Name of one widget (named by id or Name)
+    /// as a single undo step.
     ///
-    /// Nothing changes if any requested change is invalid.
-    pub fn update_widget(&mut self, project: &str, id: u64, changes: &WidgetChanges) -> ToolResult {
+    /// Nothing changes if any requested change is invalid. The `parent` is looked up, by id or
+    /// Name, before anything changes; the new name is given last and checked against the Names
+    /// of the result.
+    pub fn update_widget(
+        &mut self,
+        project: &str,
+        id: impl Into<WidgetRef>,
+        changes: &WidgetChanges,
+    ) -> ToolResult {
+        let id = self.resolve(project, id.into())?;
+        let new_parent = match &changes.parent {
+            Some(Some(r)) => Some(Some(self.resolve(project, r.clone())?)),
+            Some(None) => Some(None),
+            None => None,
+        };
         let entry = self.entry_mut(project)?;
-        let id = WidgetId::new(id);
         // Everything is done on a copy, which replaces the project only when all of it worked.
         let mut trial = entry.editor.project().clone();
         let mut widget: Widget = trial
@@ -1065,10 +1358,9 @@ impl Workspace {
         if let Some(area) = area {
             set_area(&mut trial, id, area);
         }
-        match (changes.parent, changes.index) {
+        match (new_parent, changes.index) {
             (Some(new_parent), index) => {
-                set_parent(&mut trial, id, new_parent.map(WidgetId::new), index)
-                    .map_err(|e| e.to_string())?;
+                set_parent(&mut trial, id, new_parent, index).map_err(|e| e.to_string())?;
             }
             (None, Some(index)) => {
                 let current = trial.parent_of(id).map(|w| w.id);
@@ -1076,25 +1368,42 @@ impl Workspace {
             }
             (None, None) => {}
         }
+        if let Some(name) = &changes.name {
+            rename_widget(&mut trial, id, name.clone())?;
+        }
 
-        let result = to_value(
-            trial
-                .widget(id)
-                .ok_or("internal error: updated widget not found")?,
-        )?;
+        let result = widget_json(&trial, id)?;
         entry.editor.edit(|p: &mut Project| *p = trial);
         Ok(result)
     }
 
-    fn require_ids(&self, project: &str, ids: &[u64]) -> Result<Vec<WidgetId>, String> {
-        if ids.is_empty() {
+    /// The id of the widget `r` names in project `project` (see [`resolve_refs`]): a Name must
+    /// exist, an id is returned as it is.
+    fn resolve(&self, project: &str, r: WidgetRef) -> Result<WidgetId, String> {
+        let ids = resolve_refs(self.entry(project)?.editor.project(), project, &[r])?;
+        ids.first()
+            .copied()
+            .ok_or_else(|| "internal error: no widget resolved".to_owned())
+    }
+
+    /// The ids of the widgets `refs` (ids or Names) names in project `project`; every one must
+    /// exist.
+    fn require_ids<R: Clone + Into<WidgetRef>>(
+        &self,
+        project: &str,
+        refs: &[R],
+    ) -> Result<Vec<WidgetId>, String> {
+        if refs.is_empty() {
             return Err("ids must not be empty".to_owned());
         }
+        let refs: Vec<WidgetRef> = refs.iter().cloned().map(Into::into).collect();
         let entry = self.entry(project)?;
+        let ids = resolve_refs(entry.editor.project(), project, &refs)
+            .map_err(|e| format!("{e}; nothing was changed"))?;
         let missing: Vec<String> = ids
             .iter()
-            .filter(|&&i| entry.editor.project().widget(WidgetId::new(i)).is_none())
-            .map(u64::to_string)
+            .filter(|&&id| entry.editor.project().widget(id).is_none())
+            .map(WidgetId::to_string)
             .collect();
         if !missing.is_empty() {
             return Err(format!(
@@ -1103,33 +1412,44 @@ impl Workspace {
                 project.trim()
             ));
         }
-        Ok(ids.iter().map(|&i| WidgetId::new(i)).collect())
+        Ok(ids)
     }
 
-    /// Deletes widgets; all ids must exist or nothing is deleted.
-    pub fn delete_widgets(&mut self, project: &str, ids: &[u64]) -> ToolResult {
+    /// The id of the widget `r` (an id or a Name) in project `project`, for an argument such as
+    /// render_png's `widget`: a Name must exist, an id is returned as it is.
+    pub fn widget_id(&self, project: &str, r: impl Into<WidgetRef>) -> Result<WidgetId, String> {
+        self.resolve(project, r.into())
+    }
+
+    /// Deletes widgets (ids or Names); all must exist or nothing is deleted.
+    pub fn delete_widgets<R: Clone + Into<WidgetRef>>(
+        &mut self,
+        project: &str,
+        ids: &[R],
+    ) -> ToolResult {
         let ids = self.require_ids(project, ids)?;
         let removed = self.entry_mut(project)?.editor.delete(&ids);
         Ok(json!({ "removed": removed }))
     }
 
-    /// Duplicates widgets; all ids must exist or nothing is duplicated.
-    pub fn duplicate_widgets(&mut self, project: &str, ids: &[u64]) -> ToolResult {
+    /// Duplicates widgets (ids or Names); all must exist or nothing is duplicated. Returns the
+    /// copies with their Names (a copy of a Typed name gets a free `_2`, `_3`... suffix).
+    pub fn duplicate_widgets<R: Clone + Into<WidgetRef>>(
+        &mut self,
+        project: &str,
+        ids: &[R],
+    ) -> ToolResult {
         let ids = self.require_ids(project, ids)?;
         let editor = &mut self.entry_mut(project)?.editor;
         let new_ids = editor.duplicate(&ids);
-        let widgets: Vec<&Widget> = new_ids
-            .iter()
-            .filter_map(|id| editor.project().widget(*id))
-            .collect();
-        Ok(json!({ "widgets": to_value(&widgets)? }))
+        Ok(json!({ "widgets": widgets_json(editor.project(), &new_ids)? }))
     }
 
     /// Validates `ids` for a layout operation needing `min` different widgets.
-    fn layout_ids(
+    fn layout_ids<R: Clone + Into<WidgetRef>>(
         &self,
         project: &str,
-        ids: &[u64],
+        ids: &[R],
         min: usize,
         tool: &str,
     ) -> Result<Vec<WidgetId>, String> {
@@ -1150,23 +1470,20 @@ impl Workspace {
 
     /// Returns the widgets with `ids` (each once, in `ids` order) after a layout change.
     fn layout_result(&self, project: &str, ids: &[WidgetId]) -> ToolResult {
-        let editor = &self.entry(project)?.editor;
-        let mut seen: Vec<WidgetId> = Vec::new();
-        let mut widgets: Vec<&Widget> = Vec::new();
-        for id in ids {
-            if !seen.contains(id) {
-                seen.push(*id);
-                widgets.extend(editor.project().widget(*id));
-            }
-        }
-        Ok(json!({ "widgets": to_value(&widgets)? }))
+        let project = self.entry(project)?.editor.project();
+        Ok(json!({ "widgets": widgets_json(project, ids)? }))
     }
 
     /// Aligns widgets to an edge or center line as one undo step.
     ///
     /// `how` is one of `left`, `right`, `top`, `bottom`, `center_horizontal`,
     /// `center_vertical`. Needs at least two different widgets.
-    pub fn align_widgets(&mut self, project: &str, ids: &[u64], how: &str) -> ToolResult {
+    pub fn align_widgets<R: Clone + Into<WidgetRef>>(
+        &mut self,
+        project: &str,
+        ids: &[R],
+        how: &str,
+    ) -> ToolResult {
         let how = parse_align(how)?;
         let ids = self.layout_ids(project, ids, 2, "align_widgets")?;
         self.entry_mut(project)?.editor.align(&ids, how);
@@ -1175,7 +1492,12 @@ impl Workspace {
 
     /// Spreads widgets evenly between the outermost two along an axis, as one
     /// undo step. Needs at least three different widgets.
-    pub fn distribute_widgets(&mut self, project: &str, ids: &[u64], axis: &str) -> ToolResult {
+    pub fn distribute_widgets<R: Clone + Into<WidgetRef>>(
+        &mut self,
+        project: &str,
+        ids: &[R],
+        axis: &str,
+    ) -> ToolResult {
         let axis = parse_axis(axis)?;
         let ids = self.layout_ids(project, ids, 3, "distribute_widgets")?;
         self.entry_mut(project)?.editor.distribute(&ids, axis);
@@ -1184,7 +1506,12 @@ impl Workspace {
 
     /// Gives all widgets the width or height of the first id, as one undo
     /// step. Needs at least two different widgets.
-    pub fn match_widget_size(&mut self, project: &str, ids: &[u64], what: &str) -> ToolResult {
+    pub fn match_widget_size<R: Clone + Into<WidgetRef>>(
+        &mut self,
+        project: &str,
+        ids: &[R],
+        what: &str,
+    ) -> ToolResult {
         let what = parse_match(what)?;
         let ids = self.layout_ids(project, ids, 2, "match_widget_size")?;
         self.entry_mut(project)?.editor.match_size(&ids, what);
@@ -1272,6 +1599,10 @@ struct AddWidgetArgs {
     y: Option<f32>,
     /// Dock area: Free (default), Top, Bottom, Left, Right or Center.
     area: Option<String>,
+    /// Typed name: a snake_case identifier (lowercase ASCII letters, digits and `_`, not
+    /// starting with a digit, not a Rust keyword), unique in the project, that also names the
+    /// widget's generated state field. Absent or empty for an Auto name. See describe_format.
+    name: Option<String>,
 }
 
 /// Arguments of `import_project`.
@@ -1305,8 +1636,8 @@ struct RenderPngArgs {
     scale: Option<f32>,
     /// Outline every widget and label it with its id. Defaults to false.
     show_ids: Option<bool>,
-    /// Crop the image to this widget.
-    widget: Option<u64>,
+    /// Crop the image to this widget: its id, or its Name as a string.
+    widget: Option<WidgetRef>,
 }
 
 /// Arguments of `add_widgets`.
@@ -1314,8 +1645,9 @@ struct RenderPngArgs {
 struct AddWidgetsArgs {
     /// Name of the project.
     project: String,
-    /// Id of the container to nest the widgets in. Without it they are roots.
-    parent: Option<u64>,
+    /// The container to nest the widgets in: its id, or its Name as a string. Without it they
+    /// are roots.
+    parent: Option<WidgetRef>,
     /// Position of the first widget among the siblings (the children of `parent`, or the roots of
     /// the area), counted from 0. Without it the widgets come last.
     index: Option<usize>,
@@ -1337,8 +1669,9 @@ where
 struct UpdateWidgetArgs {
     /// Name of the project.
     project: String,
-    /// Id of the widget, as returned by add_widget or found in get_project.
-    id: u64,
+    /// The widget: its id (as returned by add_widget or found in get_project), or its Name as
+    /// a string.
+    id: WidgetRef,
     /// New left edge in canvas pixels.
     x: Option<f32>,
     /// New top edge in canvas pixels.
@@ -1354,16 +1687,23 @@ struct UpdateWidgetArgs {
     /// Properties to change, by field name, for example {"text": "OK"}. Fields
     /// not listed keep their value. See list_kinds for the field names.
     props: Option<Map<String, Value>>,
-    /// Container to nest the widget in (an id), or null to make it a root. The widget and
-    /// everything in it take the container's dock area. Fails for a cycle or a widget that is
-    /// not a container.
+    /// Container to nest the widget in (an id, or its Name as a string), or null to make it a
+    /// root. The widget and everything in it take the container's dock area. Fails for a cycle
+    /// or a widget that is not a container.
     #[serde(default, deserialize_with = "explicit_null")]
-    #[schemars(with = "Option<u64>")]
-    parent: Option<Option<u64>>,
+    #[schemars(with = "Option<WidgetRef>")]
+    parent: Option<Option<WidgetRef>>,
     /// Position among the new siblings (the children of the container, or the roots of the
     /// area), counted from 0 without the widget itself. Alone it reorders the widget in its
     /// current container; this is the order of flow children.
     index: Option<usize>,
+    /// New Typed name: a unique snake_case identifier (lowercase ASCII letters, digits and `_`,
+    /// not starting with a digit, not a Rust keyword) that also names the generated state
+    /// field. null or "" gives the widget an Auto name again. Refused when invalid or already
+    /// another widget's Name.
+    #[serde(default, deserialize_with = "explicit_null")]
+    #[schemars(with = "Option<String>")]
+    name: Option<Option<String>>,
 }
 
 /// Arguments of `delete_widgets` and `duplicate_widgets`.
@@ -1371,8 +1711,8 @@ struct UpdateWidgetArgs {
 struct WidgetIdsArgs {
     /// Name of the project.
     project: String,
-    /// Ids of the widgets. All must exist.
-    ids: Vec<u64>,
+    /// The widgets: ids, or Names as strings. All must exist.
+    ids: Vec<WidgetRef>,
 }
 
 /// Arguments of `align_widgets`.
@@ -1380,8 +1720,8 @@ struct WidgetIdsArgs {
 struct AlignArgs {
     /// Name of the project.
     project: String,
-    /// Ids of the widgets to align (at least 2 different ones, all must exist).
-    ids: Vec<u64>,
+    /// The widgets to align, by id or Name (at least 2 different ones, all must exist).
+    ids: Vec<WidgetRef>,
     /// left, right, top, bottom (align to that edge of the group), center_horizontal or
     /// center_vertical (center on the average center line).
     how: String,
@@ -1392,8 +1732,8 @@ struct AlignArgs {
 struct DistributeArgs {
     /// Name of the project.
     project: String,
-    /// Ids of the widgets to spread (at least 3 different ones, all must exist).
-    ids: Vec<u64>,
+    /// The widgets to spread, by id or Name (at least 3 different ones, all must exist).
+    ids: Vec<WidgetRef>,
     /// horizontal (left to right) or vertical (top to bottom).
     axis: String,
 }
@@ -1403,9 +1743,9 @@ struct DistributeArgs {
 struct MatchSizeArgs {
     /// Name of the project.
     project: String,
-    /// Ids of the widgets; the first one is the reference (at least 2 different ones,
+    /// The widgets, by id or Name; the first one is the reference (at least 2 different ones,
     /// all must exist).
-    ids: Vec<u64>,
+    ids: Vec<WidgetRef>,
     /// width or height: the dimension copied from the first widget to the others.
     dimension: String,
 }
@@ -1495,9 +1835,11 @@ impl RadBuilderMcp {
 
     #[tool(
         description = "Return the whole project as JSON: canvas size, panels and every \
-                       widget with its id, kind, position, size, z-order, area, parent and \
-                       properties. With compact true, leave out the fields and properties \
-                       equal to the defaults (the result loads back to the same project).",
+                       widget with its id, kind, position, size, z-order, area, parent, \
+                       properties and Name (`name`; an Auto name also has `name_auto: true`, \
+                       so the text loads back without turning it into a Typed name). With \
+                       compact true, leave out the fields and properties equal to the \
+                       defaults (the result loads back to the same project).",
         annotations(read_only_hint = true)
     )]
     fn get_project(&self, Parameters(a): Parameters<GetProjectArgs>) -> Result<String, String> {
@@ -1509,7 +1851,9 @@ impl RadBuilderMcp {
         description = "Create a project from project JSON text (as returned by get_project or \
                        written by hand, see describe_format), through the same loader as \
                        open_project: older formats are migrated, left-out fields take the \
-                       kind's defaults and duplicate ids are renumbered. Returns the project \
+                       kind's defaults and duplicate ids are renumbered. A `name` is the \
+                       widget's Typed name (ignored with `name_auto: true`); an invalid one, or \
+                       one two widgets share, refuses the import. Returns the project \
                        summary.",
         annotations(read_only_hint = false)
     )]
@@ -1544,25 +1888,28 @@ impl RadBuilderMcp {
     }
 
     #[tool(
-        description = "Add a widget of a kind with its default size and properties; use \
-                       update_widget to change them. Returns the new widget with its id.",
+        description = "Add a widget of a kind with its default size and properties, and \
+                       optionally a Typed name (`name`); use update_widget to change them. \
+                       Returns the new widget with its id and Name.",
         annotations(read_only_hint = false)
     )]
     fn add_widget(&self, Parameters(a): Parameters<AddWidgetArgs>) -> Result<String, String> {
-        to_text(self.ws().add_widget(
+        to_text(self.ws().add_named_widget(
             &a.project,
             &a.kind,
             a.x.unwrap_or(0.0),
             a.y.unwrap_or(0.0),
             a.area.as_deref(),
+            a.name.as_deref(),
         ))
     }
 
     #[tool(
         description = "Add a tree of widgets in one undoable step, all or nothing. Each entry \
-                       has a kind and optionally x, y, width, height, area, props and, for a \
-                       container, children. Optionally nest them in a container (parent) at a \
-                       position (index). Returns the new ids in the same tree shape.",
+                       has a kind and optionally x, y, width, height, area, props, a Typed \
+                       name and, for a container, children. Optionally nest them in a \
+                       container (parent: an id or a Name) at a position (index). Returns the \
+                       new ids and Names in the same tree shape.",
         annotations(read_only_hint = false)
     )]
     fn add_widgets(&self, Parameters(a): Parameters<AddWidgetsArgs>) -> Result<String, String> {
@@ -1574,9 +1921,10 @@ impl RadBuilderMcp {
 
     #[tool(
         description = "Change a widget's position, size, z-order, dock area, container \
-                       (parent, index) and/or \
-                       properties in one undoable step. Only the fields you pass change. \
-                       Returns the updated widget. Nothing changes if a value is invalid.",
+                       (parent, index), properties and/or Typed name (name; null or \"\" for \
+                       an Auto name) in one undoable step. The widget (id) and the container \
+                       (parent) are ids or Names. Only the fields you pass change. Returns the \
+                       updated widget. Nothing changes if a value is invalid.",
         annotations(read_only_hint = false, idempotent_hint = true)
     )]
     fn update_widget(&self, Parameters(a): Parameters<UpdateWidgetArgs>) -> Result<String, String> {
@@ -1590,12 +1938,13 @@ impl RadBuilderMcp {
             props: a.props,
             parent: a.parent,
             index: a.index,
+            name: a.name,
         };
         to_text(self.ws().update_widget(&a.project, a.id, &changes))
     }
 
     #[tool(
-        description = "Delete widgets by id. All ids must exist, or nothing is deleted.",
+        description = "Delete widgets by id or Name. All must exist, or nothing is deleted.",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     fn delete_widgets(&self, Parameters(a): Parameters<WidgetIdsArgs>) -> Result<String, String> {
@@ -1603,8 +1952,9 @@ impl RadBuilderMcp {
     }
 
     #[tool(
-        description = "Duplicate widgets by id; each copy is offset by 20 pixels and gets a \
-                       new id. All ids must exist. Returns the new widgets.",
+        description = "Duplicate widgets by id or Name; each copy is offset by 20 pixels and \
+                       gets a new id (a Typed name gets a free _2, _3... suffix). All must \
+                       exist. Returns the new widgets.",
         annotations(read_only_hint = false)
     )]
     fn duplicate_widgets(
@@ -1617,7 +1967,8 @@ impl RadBuilderMcp {
     #[tool(
         description = "Align widgets to the left, right, top or bottom edge of the group, or \
                        center them horizontally or vertically, in one undoable step. Needs \
-                       at least 2 different widget ids that all exist. Returns the widgets.",
+                       at least 2 different widgets (ids or Names) that all exist. Returns \
+                       the widgets.",
         annotations(read_only_hint = false, idempotent_hint = true)
     )]
     fn align_widgets(&self, Parameters(a): Parameters<AlignArgs>) -> Result<String, String> {
@@ -1626,8 +1977,8 @@ impl RadBuilderMcp {
 
     #[tool(
         description = "Spread widgets evenly along an axis between the outermost two, in one \
-                       undoable step. Needs at least 3 different widget ids that all exist. \
-                       Returns the widgets.",
+                       undoable step. Needs at least 3 different widgets (ids or Names) that \
+                       all exist. Returns the widgets.",
         annotations(read_only_hint = false, idempotent_hint = true)
     )]
     fn distribute_widgets(
@@ -1638,9 +1989,9 @@ impl RadBuilderMcp {
     }
 
     #[tool(
-        description = "Give widgets the width or height of the first id in the list, in one \
-                       undoable step. Needs at least 2 different widget ids that all exist. \
-                       Returns the widgets.",
+        description = "Give widgets the width or height of the first one in the list, in \
+                       one undoable step. Needs at least 2 different widgets (ids or Names) \
+                       that all exist. Returns the widgets.",
         annotations(read_only_hint = false, idempotent_hint = true)
     )]
     fn match_widget_size(
@@ -1673,14 +2024,18 @@ impl RadBuilderMcp {
         Parameters(a): Parameters<RenderPngArgs>,
     ) -> Result<rmcp::model::CallToolResult, String> {
         use base64::Engine as _;
+        let ws = self.ws();
+        let widget = match a.widget {
+            Some(r) => Some(ws.widget_id(&a.project, r)?),
+            None => None,
+        };
         let options = crate::render::RenderOptions {
             scale: a.scale.unwrap_or(1.0),
             show_ids: a.show_ids.unwrap_or(false),
-            widget: a.widget.map(WidgetId::new),
+            widget,
         };
-        let (png, text) = self
-            .ws()
-            .render_png(&a.project, &options, a.path.as_deref())?;
+        let (png, text) = ws.render_png(&a.project, &options, a.path.as_deref())?;
+        drop(ws);
         let data = base64::engine::general_purpose::STANDARD.encode(png);
         Ok(rmcp::model::CallToolResult::success(vec![
             rmcp::model::ContentBlock::image(data, "image/png"),
@@ -1708,8 +2063,9 @@ impl RadBuilderMcp {
 
     #[tool(
         description = "Describe the project format: every widget kind with category, \
-                       description and default size and properties, the dock areas, a JSON \
-                       schema of the project file and a small example project. Use it to \
+                       description and default size and properties, the dock areas, the \
+                       rules of widget Names, a JSON schema of the project file and a small \
+                       example project. Use it to \
                        write project JSON by hand, for example when turning existing egui \
                        code into a design.",
         annotations(read_only_hint = true)
@@ -1720,9 +2076,10 @@ impl RadBuilderMcp {
 
     #[tool(
         description = "Check project JSON text without opening it. Reports parse errors, \
-                       fields that do not match the format, duplicate widget ids, non-finite \
-                       or non-positive sizes and out-of-range properties as a list of \
-                       messages, plus warnings for ignored unknown fields.",
+                       fields that do not match the format, duplicate widget ids, invalid or \
+                       duplicate Typed names, non-finite or non-positive sizes and \
+                       out-of-range properties as a list of messages, plus warnings for \
+                       ignored unknown fields.",
         annotations(read_only_hint = true)
     )]
     fn validate_project(&self, Parameters(a): Parameters<ValidateArgs>) -> Result<String, String> {
@@ -1892,12 +2249,17 @@ mod tests {
         let group = ws.add_widget("p", "Group", 0.0, 0.0, Some("Left")).unwrap()["id"]
             .as_u64()
             .unwrap();
-        let first = ws.add_widgets("p", Some(group), None, &[spec(json!({"kind": "Label"}))]);
+        let first = ws.add_widgets(
+            "p",
+            Some(group.into()),
+            None,
+            &[spec(json!({"kind": "Label"}))],
+        );
         let first = ids_of(&first.unwrap())[0];
         let added = ws
             .add_widgets(
                 "p",
-                Some(group),
+                Some(group.into()),
                 Some(0),
                 &[
                     spec(json!({"kind": "Button"})),
@@ -1986,7 +2348,9 @@ mod tests {
             (None, vec![], "must not be empty"),
         ] {
             let specs: Vec<WidgetSpec> = specs.into_iter().map(spec).collect();
-            let err = ws.add_widgets("p", parent, None, &specs).unwrap_err();
+            let err = ws
+                .add_widgets("p", parent.map(WidgetRef::from), None, &specs)
+                .unwrap_err();
             assert!(err.contains(expect), "{err} does not contain {expect}");
             assert_eq!(ws.get_project("p", false).unwrap(), before, "{expect}");
             assert_eq!(ws.entry("p").unwrap().editor.can_undo(), undo_before);
@@ -2144,7 +2508,7 @@ mod tests {
 
         // Nest in another container, with the order.
         let changes = WidgetChanges {
-            parent: Some(Some(vertical)),
+            parent: Some(Some(vertical.into())),
             index: Some(0),
             ..Default::default()
         };
@@ -2197,7 +2561,7 @@ mod tests {
         // One undo step for the whole update.
         let before = ws.get_project("p", false).unwrap();
         let changes = WidgetChanges {
-            parent: Some(Some(group)),
+            parent: Some(Some(group.into())),
             x: Some(1.0),
             props: props(json!({"text": "moved"})),
             ..Default::default()
@@ -2215,7 +2579,7 @@ mod tests {
         ];
         for (id, parent, expect) in cases {
             let changes = WidgetChanges {
-                parent,
+                parent: parent.map(|p| p.map(WidgetRef::from)),
                 x: Some(77.0),
                 ..Default::default()
             };
@@ -2224,18 +2588,23 @@ mod tests {
             assert_eq!(ws.get_project("p", false).unwrap(), before);
         }
         let changes = WidgetChanges {
-            parent: Some(Some(label)),
+            parent: Some(Some(label.into())),
             ..Default::default()
         };
         assert!(ws.update_widget("p", vertical, &changes).is_err());
         // A cycle: nest the group in a container inside it.
         let inner = ws
-            .add_widgets("p", Some(group), None, &[spec(json!({"kind": "Group"}))])
+            .add_widgets(
+                "p",
+                Some(group.into()),
+                None,
+                &[spec(json!({"kind": "Group"}))],
+            )
             .unwrap();
         let inner = ids_of(&inner)[0];
         let before = ws.get_project("p", false).unwrap();
         let changes = WidgetChanges {
-            parent: Some(Some(inner)),
+            parent: Some(Some(inner.into())),
             ..Default::default()
         };
         let err = ws.update_widget("p", group, &changes).unwrap_err();
@@ -2253,7 +2622,17 @@ mod tests {
         with["parent"] = Value::Null;
         assert_eq!(args(with.clone()).parent, Some(None));
         with["parent"] = json!(7);
-        assert_eq!(args(with).parent, Some(Some(7)));
+        assert_eq!(args(with.clone()).parent, Some(Some(WidgetRef::Id(7))));
+        with["parent"] = json!("form");
+        assert_eq!(
+            args(with.clone()).parent,
+            Some(Some(WidgetRef::Name("form".to_owned())))
+        );
+        // The widget and its name are read the same way.
+        let named = args(json!({"project": "p", "id": "ok_button", "name": null}));
+        assert_eq!(named.id, WidgetRef::Name("ok_button".to_owned()));
+        assert_eq!(named.name, Some(None));
+        assert_eq!(args(base).name, None);
     }
 
     #[test]
@@ -2310,8 +2689,22 @@ mod tests {
         assert_eq!(widgets[2]["z"], -4);
         assert_eq!(widgets[4]["area"], "Top");
         assert!(widgets[5].get("area").is_some());
-        // Without compact the output is the one the GUI saves.
-        assert_eq!(full, project_of(&ws, "p").to_json().unwrap());
+        // Without compact the output is the one the GUI saves, plus each widget's Name (all of
+        // them Auto here, so marked).
+        let saved_project = project_of(&ws, "p");
+        let mut saved: Value = serde_json::from_str(&saved_project.to_json().unwrap()).unwrap();
+        for (w, name) in saved["widgets"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(saved_project.names())
+        {
+            w["name"] = json!(name);
+            w["name_auto"] = json!(true);
+        }
+        assert_eq!(serde_json::from_str::<Value>(&full).unwrap(), saved);
+        assert_eq!(widgets[5]["name"], "w5_label_6");
+        assert_eq!(widgets[5]["name_auto"], true);
 
         let mut other = Workspace::new();
         other.import_project("q", &compact).unwrap();
@@ -2613,7 +3006,7 @@ mod tests {
         let err = ws.duplicate_widgets("p", &[1, 77]).unwrap_err();
         assert!(err.contains("77") && err.contains("nothing was changed"));
         assert!(ws.delete_widgets("p", &[2, 77]).is_err());
-        assert!(ws.delete_widgets("p", &[]).is_err());
+        assert!(ws.delete_widgets("p", &[0u64; 0]).is_err());
         assert_eq!(ws.list_projects().unwrap()["projects"][0]["widgets"], 3);
 
         assert_eq!(ws.delete_widgets("p", &[1, 3]).unwrap()["removed"], 2);
@@ -2926,7 +3319,7 @@ mod tests {
                 .is_err()
         );
         assert!(ws.match_widget_size("p", &[b], "width").is_err());
-        assert!(ws.align_widgets("p", &[], "left").is_err());
+        assert!(ws.align_widgets("p", &[0u64; 0], "left").is_err());
         let err = ws.align_widgets("p", &[a, b, 99], "left").unwrap_err();
         assert!(err.contains("99") && err.contains("nothing was changed"));
         assert!(ws.match_widget_size("p", &[a, 98], "width").is_err());
@@ -3257,10 +3650,15 @@ mod tests {
             k
         };
         assert_eq!(keys(example), sorted(schema_keys(schema)));
+        // The example widget has a Typed name; `name_auto` is only written by get_project.
+        let mut example_widget_keys = keys(&example["widgets"][0]);
+        example_widget_keys.push("name_auto".to_owned());
         assert_eq!(
-            keys(&example["widgets"][0]),
+            sorted(example_widget_keys),
             sorted(schema_keys(&schema["$defs"]["Widget"]))
         );
+        assert_eq!(example["widgets"][0]["name"], "ok_button");
+        assert!(f["names"].as_str().unwrap().contains("name_auto"));
         assert_eq!(
             keys(&example["widgets"][0]["props"]),
             sorted(schema_keys(&schema["$defs"]["WidgetProps"]))
@@ -3631,5 +4029,403 @@ mod tests {
             println!("FIXTURE {name}: {} warnings; example: {example:?}", w.len());
         }
         assert!(inside > 0);
+    }
+
+    // --- Names -------------------------------------------------------------------------------
+
+    /// The Typed name of widget `id`, as stored.
+    fn typed(ws: &Workspace, id: u64) -> Option<String> {
+        project_of(ws, "p")
+            .widget(WidgetId::new(id))
+            .and_then(|w| w.name.clone())
+    }
+
+    /// A group named `form` holding a label named `title` and an unnamed text edit (ids 1-3),
+    /// plus a root button named `ok` (id 4).
+    fn named_ws() -> Workspace {
+        let mut ws = ws_with("p");
+        ws.add_widgets(
+            "p",
+            None,
+            None,
+            &[
+                spec(json!({"kind": "Group", "name": "form", "children": [
+                    {"kind": "Label", "name": "title"},
+                    {"kind": "TextEdit"}
+                ]})),
+                spec(json!({"kind": "Button", "name": "ok", "x": 300})),
+            ],
+        )
+        .unwrap();
+        ws
+    }
+
+    #[test]
+    fn add_widgets_sets_typed_names_and_returns_every_name() {
+        let mut ws = ws_with("p");
+        let tree = ws
+            .add_widgets(
+                "p",
+                None,
+                None,
+                &[spec(json!({"kind": "Group", "name": "form", "children": [
+                    {"kind": "Label", "name": "title"},
+                    {"kind": "TextEdit"},
+                    {"kind": "Checkbox", "name": ""}
+                ]}))],
+            )
+            .unwrap();
+        let group = &tree["widgets"][0];
+        assert_eq!(group["name"], "form");
+        assert!(group.get("name_auto").is_none());
+        let kids = group["children"].as_array().unwrap();
+        assert_eq!(kids[0]["name"], "title");
+        // The Auto names start from the Typed name of the container.
+        assert_eq!(kids[1]["name"], "form_text_3");
+        assert_eq!(kids[1]["name_auto"], true);
+        // An empty name is an Auto name.
+        assert_eq!(kids[2]["name"], "form_checked_4");
+        assert_eq!(typed(&ws, 1).as_deref(), Some("form"));
+        assert_eq!(typed(&ws, 3), None);
+        assert_eq!(typed(&ws, 4), None);
+
+        // add_widget takes a name too, and returns the widget with its Name.
+        let w = ws
+            .add_named_widget("p", "Button", 0.0, 0.0, None, Some("ok"))
+            .unwrap();
+        assert_eq!(w["name"], "ok");
+        assert!(w.get("name_auto").is_none());
+        let w = ws.add_widget("p", "Button", 0.0, 0.0, None).unwrap();
+        assert_eq!(w["name"], "button_6");
+        assert_eq!(w["name_auto"], true);
+    }
+
+    #[test]
+    fn invalid_or_taken_names_add_nothing() {
+        let mut ws = named_ws();
+        let before = ws.get_project("p", false).unwrap();
+        for (entry, expect) in [
+            (
+                json!({"kind": "Label", "name": "Title"}),
+                "widgets[0]: invalid name",
+            ),
+            (json!({"kind": "Label", "name": "fn"}), "Rust keyword"),
+            (
+                json!({"kind": "Label", "name": "9a"}),
+                "starts with a digit",
+            ),
+            (
+                json!({"kind": "Label", "name": "title"}),
+                "the name `title` is already used by widget 2",
+            ),
+            // Taken by an Auto name.
+            (
+                json!({"kind": "Label", "name": "form_text_3"}),
+                "already used by widget 3",
+            ),
+            // Two entries of the same batch.
+            (
+                json!({"kind": "Group", "children": [
+                    {"kind": "Label", "name": "same"}, {"kind": "Label", "name": "same"}
+                ]}),
+                "widgets[0].children[1]: the name `same` is already used",
+            ),
+        ] {
+            let err = ws.add_widgets("p", None, None, &[spec(entry)]).unwrap_err();
+            assert!(err.contains(expect), "{err} does not contain {expect}");
+            assert!(err.ends_with("nothing was added"), "{err}");
+            assert_eq!(ws.get_project("p", false).unwrap(), before);
+        }
+        let err = ws
+            .add_named_widget("p", "Label", 0.0, 0.0, None, Some("ok"))
+            .unwrap_err();
+        assert!(err.contains("already used by widget 4"), "{err}");
+        assert_eq!(ws.get_project("p", false).unwrap(), before);
+    }
+
+    #[test]
+    fn update_widget_renames_and_goes_back_to_auto() {
+        let mut ws = named_ws();
+        let rename = |name: Option<&str>| WidgetChanges {
+            name: Some(name.map(str::to_owned)),
+            ..Default::default()
+        };
+        // Addressed by Name, renamed in one undo step; the Auto names below follow.
+        let out = ws
+            .update_widget("p", "form", &rename(Some("login")))
+            .unwrap();
+        assert_eq!(out["name"], "login");
+        assert_eq!(typed(&ws, 1).as_deref(), Some("login"));
+        assert_eq!(
+            project_of(&ws, "p").name_of(WidgetId::new(3)).unwrap(),
+            "login_text_3"
+        );
+        ws.undo("p").unwrap();
+        assert_eq!(typed(&ws, 1).as_deref(), Some("form"));
+        // null (None) and "" go back to an Auto name.
+        let out = ws.update_widget("p", "ok", &rename(None)).unwrap();
+        assert_eq!(out["name"], "button_4");
+        assert_eq!(out["name_auto"], true);
+        assert_eq!(typed(&ws, 4), None);
+        ws.update_widget("p", 2, &rename(Some(""))).unwrap();
+        assert_eq!(typed(&ws, 2), None);
+        // Refused names change nothing, even with other changes in the same call.
+        let before = ws.get_project("p", false).unwrap();
+        for (name, expect) in [
+            ("Bad", "invalid name"),
+            ("form", "already used by widget 1"),
+            ("form_text_3", "already used by widget 3"),
+        ] {
+            let changes = WidgetChanges {
+                x: Some(50.0),
+                ..rename(Some(name))
+            };
+            let err = ws.update_widget("p", "button_4", &changes).unwrap_err();
+            assert!(err.contains(expect), "{err}");
+            assert_eq!(ws.get_project("p", false).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn every_widget_argument_takes_a_name() {
+        let mut ws = named_ws();
+        // parent by Name, in add_widgets and update_widget.
+        let added = ws
+            .add_widgets(
+                "p",
+                Some("form".into()),
+                None,
+                &[spec(json!({"kind": "Button"}))],
+            )
+            .unwrap();
+        let inner = ids_of(&added)[0];
+        assert_eq!(
+            project_of(&ws, "p")
+                .parent_of(WidgetId::new(inner))
+                .unwrap()
+                .id
+                .get(),
+            1
+        );
+        let changes = WidgetChanges {
+            parent: Some(Some("form".into())),
+            index: Some(0),
+            ..Default::default()
+        };
+        let moved = ws.update_widget("p", "ok", &changes).unwrap();
+        assert_eq!(moved["parent"], 1);
+        assert_eq!(
+            project_of(&ws, "p").children(WidgetId::new(1))[0].id.get(),
+            4
+        );
+        // An Auto name addresses a widget as well as a Typed one; a string of digits is an id.
+        let changes = WidgetChanges {
+            parent: Some(None),
+            ..Default::default()
+        };
+        ws.update_widget("p", "form_text_3", &changes).unwrap();
+        ws.update_widget("p", "4", &changes).unwrap();
+        assert!(project_of(&ws, "p").parent_of(WidgetId::new(4)).is_none());
+        // Lists of ids and Names, mixed.
+        let out = ws
+            .align_widgets("p", &[WidgetRef::from("ok"), 3.into()], "left")
+            .unwrap();
+        assert_eq!(out["widgets"][0]["name"], "ok");
+        ws.match_widget_size("p", &["ok", "text_3"], "width")
+            .unwrap();
+        let dup = ws.duplicate_widgets("p", &["ok"]).unwrap();
+        assert_eq!(dup["widgets"][0]["name"], "ok_2");
+        ws.distribute_widgets("p", &["ok", "ok_2", "text_3"], "horizontal")
+            .unwrap();
+        assert_eq!(ws.delete_widgets("p", &["ok_2"]).unwrap()["removed"], 1);
+        // The widget render_png crops to.
+        assert_eq!(ws.widget_id("p", "title").unwrap(), WidgetId::new(2));
+
+        // Unknown names: a clear error, and nothing changes.
+        let before = ws.get_project("p", false).unwrap();
+        let err = ws
+            .delete_widgets("p", &["nope", "title", "gone"])
+            .unwrap_err();
+        assert!(
+            err.contains("no widget named `nope`, `gone` in project 'p'")
+                && err.ends_with("nothing was changed"),
+            "{err}"
+        );
+        let err = ws
+            .update_widget("p", "nope", &WidgetChanges::default())
+            .unwrap_err();
+        assert!(err.contains("no widget named `nope`"), "{err}");
+        let parent = WidgetChanges {
+            parent: Some(Some("nope".into())),
+            ..Default::default()
+        };
+        let err = ws.update_widget("p", "title", &parent).unwrap_err();
+        assert!(err.contains("no widget named `nope`"), "{err}");
+        let err = ws
+            .add_widgets(
+                "p",
+                Some("nope".into()),
+                None,
+                &[spec(json!({"kind": "Label"}))],
+            )
+            .unwrap_err();
+        assert!(err.contains("no widget named `nope`"), "{err}");
+        assert!(ws.widget_id("p", "nope").is_err());
+        assert_eq!(ws.get_project("p", false).unwrap(), before);
+    }
+
+    #[test]
+    fn a_name_two_widgets_share_is_ambiguous() {
+        // Only a hand-edited project can hold the same Typed name twice.
+        let mut p = Project::default();
+        for id in [1, 2] {
+            let id = WidgetId::new(id);
+            p.widgets.push(Widget {
+                id,
+                kind: WidgetKind::Label,
+                pos: pos2(0.0, 0.0),
+                size: WidgetKind::Label.default_size(),
+                z: id.as_z(),
+                area: DockArea::Free,
+                props: WidgetKind::Label.default_props(),
+                parent: None,
+                name: Some("twin".to_owned()),
+            });
+        }
+        let err = resolve_refs(&p, "p", &["twin".into()]).unwrap_err();
+        assert!(err.contains("shared by widgets 1, 2; use an id"), "{err}");
+        assert_eq!(
+            resolve_refs(&p, "p", &[2.into(), " 1 ".into()]).unwrap(),
+            [WidgetId::new(2), WidgetId::new(1)]
+        );
+    }
+
+    #[test]
+    fn get_project_marks_auto_names_and_round_trips_through_import() {
+        let ws = named_ws();
+        for compact in [false, true] {
+            let text = ws.get_project("p", compact).unwrap();
+            let value: Value = serde_json::from_str(&text).unwrap();
+            let widgets = value["widgets"].as_array().unwrap();
+            let names: Vec<(&str, bool)> = widgets
+                .iter()
+                .map(|w| (w["name"].as_str().unwrap(), w.get("name_auto").is_some()))
+                .collect();
+            assert_eq!(
+                names,
+                [
+                    ("form", false),
+                    ("title", false),
+                    ("form_text_3", true),
+                    ("ok", false)
+                ],
+                "compact {compact}"
+            );
+            // Import keeps the Auto name Auto: renaming the group still renames its child.
+            let mut other = Workspace::new();
+            other.import_project("p", &text).unwrap();
+            assert_eq!(project_of(&other, "p"), project_of(&ws, "p"));
+            assert_eq!(typed(&other, 3), None);
+            other
+                .update_widget(
+                    "p",
+                    1,
+                    &WidgetChanges {
+                        name: Some(Some("login".to_owned())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                project_of(&other, "p").name_of(WidgetId::new(3)).unwrap(),
+                "login_text_3"
+            );
+            assert!(
+                other
+                    .get_project("p", compact)
+                    .unwrap()
+                    .contains("login_text_3")
+            );
+            // validate_project agrees: no warning about name_auto.
+            let report = validate(&text);
+            assert_eq!(report["valid"], true, "{report}");
+            assert!(
+                report["warnings"].as_array().unwrap().is_empty(),
+                "{report}"
+            );
+        }
+    }
+
+    /// Project JSON with the given Typed names on three labels (null for none).
+    fn named_labels(names: [Option<&str>; 3]) -> String {
+        let widgets: Vec<Value> = names
+            .iter()
+            .map(|n| json!({"kind": {"t": "Label"}, "name": n}))
+            .collect();
+        json!({
+            "format_version": 2, "widgets": widgets, "canvas_size": {"x": 400, "y": 300},
+            "panel_top_enabled": false, "panel_bottom_enabled": false,
+            "panel_left_enabled": false, "panel_right_enabled": false
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn import_refuses_invalid_and_duplicate_typed_names() {
+        let mut ws = Workspace::new();
+        let err = ws
+            .import_project("a", &named_labels([Some("x"), Some("Bad Name"), None]))
+            .unwrap_err();
+        assert!(
+            err.contains("cannot import 'a': widgets[1] (id 2, Label): invalid name"),
+            "{err}"
+        );
+        let err = ws
+            .import_project("a", &named_labels([Some("x"), None, Some("x")]))
+            .unwrap_err();
+        assert!(
+            err.contains(
+                "widgets[2] (id 3, Label): the name `x` is already used by widgets[0] (id 1, Label)"
+            ),
+            "{err}"
+        );
+        assert!(
+            ws.list_projects().unwrap()["projects"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        // An Auto name that a Typed name takes is suffixed, not refused.
+        ws.import_project("b", &named_labels([Some("label_2"), None, None]))
+            .unwrap();
+        assert_eq!(
+            project_of(&ws, "b").names(),
+            ["label_2", "label_2_2", "label_3"]
+        );
+    }
+
+    #[test]
+    fn validate_reports_invalid_and_duplicate_typed_names() {
+        let report = validate(&named_labels([Some("dup"), Some("type"), Some("dup")]));
+        assert_eq!(report["valid"], false);
+        let problems = problems(&report);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p == "widgets[1] (id 2, Label): invalid name: `type` is a Rust keyword"),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.starts_with(
+                "widgets[2] (id 3, Label): the name `dup` is already used by widgets[0] (id 1, Label)"
+            )),
+            "{problems:?}"
+        );
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        // A name marked name_auto is ignored, however it looks.
+        let mut value: Value =
+            serde_json::from_str(&named_labels([Some("Bad"), None, None])).unwrap();
+        value["widgets"][0]["name_auto"] = json!(true);
+        assert_eq!(validate(&value.to_string())["valid"], true);
     }
 }

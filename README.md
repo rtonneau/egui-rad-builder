@@ -15,7 +15,7 @@ Implemented:
 - Drag-and-drop widget palette with categorized widgets.
 - Central canvas plus optional top, bottom, left, and right panel areas.
 - Inspector for widget text, sizing, position, values, colors, item lists, URLs, tooltips, enabled state, and widget-specific options.
-- Widgets nest. Drag a widget by its strips onto a container to nest it (or out of one to un-nest it), and the inspector has a parent picker and Move up / Move down for the order among siblings.
+- Widgets nest. Drag a widget (by its body or its strips) onto a container to nest it (or out of one to un-nest it), and the inspector has a parent picker and Move up / Move down for the order among siblings.
 - Multi-select, copy/paste, duplicate, delete, select all, alignment, distribution, and match-size actions.
 - Configurable grid display and grid snapping.
 - Edit and preview modes. Preview mode hides selection handles and lets widgets behave more like the generated app.
@@ -62,7 +62,7 @@ cargo test
 
 1. Run the builder with `cargo run`.
 2. Drag widgets from the palette into the central canvas or enabled panel areas.
-3. Select a widget and edit its properties in the Inspector tab. Dragging a selected widget by its strips moves every selected widget placed by x/y by the same offset. A selected widget placed by x/y has 8 resize handles (corners and edge middles); the size snaps to the grid, Alt skips the snapping, and Shift resizes about the widget's centre. Drag on empty canvas, an empty panel area or a container's background to draw a selection box: it selects the widgets wholly inside it, every widget it touches with Alt held, and adds them to the selection with Shift held. A click on empty canvas clears the selection (not with Shift).
+3. Select a widget and edit its properties in the Inspector tab. In Edit mode a click on a widget selects it (`Shift` toggles it in the selection) instead of using it: a button is not pressed, a text field not focused. A click on a container's background selects the container, and a click on a widget inside it selects that widget. Hold `Ctrl` (`Cmd` on macOS) to click the widget itself. A widget is dragged by its body or by the strips around it; a container is dragged by its strips. Dragging a selected widget moves every selected widget placed by x/y by the same offset. A selected widget placed by x/y has 8 resize handles (corners and edge middles); the size snaps to the grid, Alt skips the snapping, and Shift resizes about the widget's centre. Drag on empty canvas, an empty panel area or a container's background to draw a selection box: it selects the widgets wholly inside it, every widget it touches with Alt held, and adds them to the selection with Shift held. A click on empty canvas clears the selection (not with Shift).
 4. The canvas is the window of the generated app; its edge is drawn and the area outside it dimmed. Resize it by dragging its right or bottom edge or its corner, or with View → Fit canvas to view; the Settings menu also sets canvas size, grid size, snap to grid, panel visibility, and code generation options.
 5. Use Preview mode or `F5` to interact with the designed UI without selection handles.
 6. Click `Generate Code` or press `Ctrl+G`.
@@ -88,6 +88,8 @@ A project is a JSON file (`.json` or `.rad`). The GUI saves it, the MCP server r
 - Top level: `widgets`, `canvas_size` (`x`, `y`), and the four booleans `panel_top_enabled`, `panel_bottom_enabled`, `panel_left_enabled`, `panel_right_enabled`.
 - A widget needs only `kind` (written `{"t": "Button"}`). Every other field is optional and is filled from the kind's defaults when the file is opened: `id` (the next free one), `pos` (0, 0), `size` (the kind's default size), `z` (the id), `area` (`Free`) and `props`. A partial `props` object is merged over the kind's default props. `list_kinds` shows the defaults.
 - `parent`: the id of the container the widget is nested in, or `null` for a root. A child lies in the dock area of its container. The children of a container are generated inside it in the order of the `widgets` list. Duplicate ids are renumbered when the file is opened.
+- `name`: the widget's Typed name, optional. Every widget has a Name, unique in the project, which is also the name of its generated state field (a Window's is `<name>_open`). A Name is snake_case: lowercase ASCII letters, digits and `_`, not starting with a digit, not `_` alone and not a Rust keyword. A widget without a Typed name has an Auto name, which is never written to the file: the kind's field base and the id (`text_7`, `checked_5`, `button_3`), preceded by the codes of its visible containers (`w` Window, `g` Group, `ch` Collapsing Header, `sb` Scroll Box, each with its id; Layout kinds add nothing) up to the nearest container with a Typed name, which adds that name (`settings_g5_text_7`). An Auto name already taken gets a `_2`, `_3`... suffix. A copy (paste, duplicate) of a widget with a Typed name gets the next free suffix.
+- `name_auto`: written only by the MCP `get_project`, next to the `name` of a widget with an Auto name. When it is `true` the loader ignores that `name`, so `get_project` output opens with the same Typed and Auto names.
 - Containers are Group, Collapsing Header, Window, Scroll Box, Columns, Tab Bar and the five Layout kinds.
 
 Layout kinds (`Horizontal`, `Vertical`, `HorizontalWrapped`, `RightToLeft`, `Grid`) draw nothing of their own; they place their children one after another in the matching egui layout. `Grid` ends a row after `columns` children (1 to 32) and `striped` shades every other row.
@@ -169,21 +171,23 @@ On Windows, write the path with forward slashes or doubled backslashes, for exam
 
 A project is created (or loaded) under a name of your choice, and that name is the handle every other tool takes in its `project` argument. Each project has its own undo/redo history. Coordinates are canvas pixels with the origin at the top-left corner. Failures (unknown project, bad argument, I/O error) come back as tool errors, and a failed edit changes nothing.
 
+Widgets are named by id or by Name (see `name` in [Project Format](#project-format-version-2)). Every argument that takes a widget, `id` and `parent` of `update_widget`, `parent` of `add_widgets`, `ids` of `delete_widgets`, `duplicate_widgets`, `align_widgets`, `distribute_widgets` and `match_widget_size`, and `widget` of `render_png`, takes a number (an id) or a string (a Name, Typed or Auto; a string of digits is read as an id). An unknown Name is a tool error. `add_widget`, `add_widgets` (per entry) and `update_widget` take `name` to give a Typed name; `update_widget` with `name` `null` or `""` goes back to an Auto name. A Typed name that breaks the rules, or that is already another widget's Name (Typed or Auto), is refused. Results that return widgets (`add_widget`, `add_widgets`, `update_widget`, `duplicate_widgets` and the layout tools) give each one's Name the way `get_project` does.
+
 | Tool | What it does |
 | --- | --- |
 | `new_project` | Create an empty project under a name. |
 | `open_project` | Load a project JSON file (saved by the GUI or `save_project`) under a name. |
 | `save_project` | Write a project to a JSON file; without `path`, overwrite the file it was opened from or last saved to. |
-| `get_project` | Return the whole project as JSON (the format the GUI saves). With `compact: true`, leave out every field and prop equal to the default; the result loads back to the same project. |
-| `import_project` | Create a project under a name from project JSON text, through the same loader as `open_project`: older formats are migrated, left-out fields take the kind's defaults, duplicate ids are renumbered. |
+| `get_project` | Return the whole project as JSON (the format the GUI saves), with each widget's Name in `name`; an Auto name also gets `name_auto: true`, so the text loads back without turning Auto names into Typed ones. With `compact: true`, leave out every field and prop equal to the default; the result loads back to the same project. |
+| `import_project` | Create a project under a name from project JSON text, through the same loader as `open_project`: older formats are migrated, left-out fields take the kind's defaults, duplicate ids are renumbered, a `name` marked `name_auto: true` is dropped. A Typed name that breaks the rules, or one two widgets share, refuses the import (with both widgets named); it is not suffixed as a copy would be. |
 | `list_projects` | List open projects with widget count, file path and undo/redo availability. |
 | `close_project` | Close a project and discard unsaved changes and its history. |
 | `list_kinds` | List the widget kinds with category, default size and default properties. |
-| `add_widget` | Add a widget of a kind at `x`, `y` in a dock area (`Free`, `Top`, `Bottom`, `Left`, `Right`, `Center`). Returns the widget with its id. |
-| `add_widgets` | Add a tree of widgets in one undo step, all or nothing. Each entry has a `kind` and optionally `x`, `y`, `width`, `height`, `area`, `props` and, for a container, `children`. Optional `parent` and `index` nest the entries in an existing container at a position. Returns the new ids in the same tree shape. |
-| `update_widget` | Change a widget's position, size, z-order, dock area, container (`parent`, `index`) and/or properties in one undo step. `parent` nests the widget in a container (an id) or makes it a root (`null`); `index` is its place among the new siblings. Moving a container moves everything in it. |
-| `delete_widgets` | Delete widgets by id; all ids must exist. |
-| `duplicate_widgets` | Duplicate widgets by id; copies are offset by 20 pixels and get new ids. |
+| `add_widget` | Add a widget of a kind at `x`, `y` in a dock area (`Free`, `Top`, `Bottom`, `Left`, `Right`, `Center`), optionally with a Typed `name`. Returns the widget with its id and Name. |
+| `add_widgets` | Add a tree of widgets in one undo step, all or nothing. Each entry has a `kind` and optionally `x`, `y`, `width`, `height`, `area`, `props`, `name` and, for a container, `children`. Optional `parent` (an id or a Name) and `index` nest the entries in an existing container at a position. Returns the new ids and Names in the same tree shape. |
+| `update_widget` | Change a widget's position, size, z-order, dock area, container (`parent`, `index`), properties and/or Typed name (`name`) in one undo step. `id` is the widget's id or Name. `parent` nests the widget in a container (an id or a Name) or makes it a root (`null`); `index` is its place among the new siblings. `name` `null` or `""` gives the widget an Auto name again. Moving a container moves everything in it. |
+| `delete_widgets` | Delete widgets by id or Name; all must exist. |
+| `duplicate_widgets` | Duplicate widgets by id or Name; copies are offset by 20 pixels and get new ids, and a copy of a Typed name gets the next free `_2`, `_3`... suffix. |
 | `align_widgets` | Align widgets to `left`, `right`, `top`, `bottom`, or center them (`center_horizontal`, `center_vertical`). Needs 2 or more widgets. |
 | `distribute_widgets` | Spread widgets evenly along `horizontal` or `vertical` between the outermost two. Needs 3 or more widgets. |
 | `match_widget_size` | Give widgets the `width` or `height` of the first id. Needs 2 or more widgets. |
@@ -191,12 +195,12 @@ A project is created (or loaded) under a name of your choice, and that name is t
 | `render_png` | Render the project as a PNG image, the way the generated app draws it (preview mode, with the enabled dock panels). Returns the image and a line with its size. `scale` sets pixels per point, `show_ids` outlines each widget and labels it with its id, `widget` crops to that widget, `path` also writes the PNG to a file. |
 | `undo` | Undo the last change of a project; an error when there is nothing to undo. |
 | `redo` | Redo the last undone change; an error when there is nothing to redo. |
-| `describe_format` | Describe the project format: widget catalog, dock areas, a JSON schema and an example project. Use it to write project JSON by hand. |
-| `validate_project` | Check project JSON text without opening it. `problems` lists parse errors, duplicate ids, bad sizes, bad parent links and out-of-range properties; `valid` is true when there are none. `warnings` lists ignored unknown fields, a Layout kind that has a tooltip (it has no widget of its own to show it), a widget that lies inside a container's rect without being its child, widgets that overlap, a widget outside the canvas or outside its parent's rect. |
+| `describe_format` | Describe the project format: widget catalog, dock areas, the rules of widget Names (`names`), a JSON schema and an example project. Use it to write project JSON by hand. |
+| `validate_project` | Check project JSON text without opening it. `problems` lists parse errors, duplicate ids, invalid Typed names, Typed names two widgets share, bad sizes, bad parent links and out-of-range properties; `valid` is true when there are none. `warnings` lists ignored unknown fields, a Layout kind that has a tooltip (it has no widget of its own to show it), a widget that lies inside a container's rect without being its child, widgets that overlap, a widget outside the canvas or outside its parent's rect. |
 
 A typical session: `new_project`, `add_widgets` with a tree (or a few `add_widget` calls), `update_widget` to set text or to nest a widget, `align_widgets` or `distribute_widgets` to tidy the layout, `render_png` to look at the result, `generate_code`, and `save_project` to keep the design.
 
-The code returned by `generate_code` is identical to what the GUI's `Generate Code` produces for the same project and options. The integration test `tests/mcp_stdio.rs` spawns the server and checks this, along with the create, add, align, generate and undo/redo flow, and it drives `add_widgets` with a nested tree, `import_project`, compact `get_project`, `validate_project` warnings and `render_png` (of a filled widget too):
+The code returned by `generate_code` is identical to what the GUI's `Generate Code` produces for the same project and options. The integration test `tests/mcp_stdio.rs` spawns the server and checks this, along with the create, add, align, generate and undo/redo flow, and it drives `add_widgets` with a nested tree, `import_project`, compact `get_project`, `validate_project` warnings and `render_png` (of a filled widget too), and Names: setting them, addressing widgets by Name, the `name_auto` round trip through `import_project` and the name problems `validate_project` reports:
 
 ```shell
 cargo test --test mcp_stdio
@@ -215,6 +219,10 @@ cargo test --test mcp_stdio
 | `[` | Send selected widgets backward in z-order |
 | `]` | Bring selected widgets forward in z-order |
 | `F5` | Toggle Edit/Preview mode |
+| Click on a widget | Select it (Edit mode); on a container's background, select the container |
+| `Shift` + click on a widget | Add the widget to the selection, or remove it |
+| `Ctrl` + click on a widget (`Cmd` on macOS) | Use the widget itself in Edit mode: press a button, tick a checkbox, open a collapsing header, type in a text field |
+| Drag a widget | Move it (a container: by its strips); onto a container, nest it |
 | Drag on empty canvas | Box selection: the widgets wholly inside the box |
 | `Alt` + drag on empty canvas | Box selection: every widget the box touches |
 | `Shift` + drag on empty canvas | Add the widgets of the box to the selection |

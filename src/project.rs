@@ -297,8 +297,9 @@ impl Project {
     /// props. A widget with a `parent` and no `area` takes the area of its parent (or of the
     /// nearest ancestor that gives one). The props added after version 1 (`flow`, `striped`, ...)
     /// are filled from the kind defaults like any other missing prop, so a version 1 container,
-    /// which has no children, gets `flow` true and generates the code it always did. Nothing is
-    /// written back to any file.
+    /// which has no children, gets `flow` true and generates the code it always did. A widget
+    /// with `name_auto: true` (what the MCP get_project writes next to an Auto name) keeps an
+    /// Auto name: its `name` is dropped. Nothing is written back to any file.
     pub fn from_value(mut value: Value) -> Result<Self, ProjectError> {
         let Some(root) = value.as_object_mut() else {
             // Not an object: let serde report the type mismatch.
@@ -430,6 +431,100 @@ impl Project {
     /// [`Project::children`].
     pub(crate) fn parent_indices(&self) -> Vec<Option<usize>> {
         self.nesting().parent
+    }
+
+    /// The Name of every widget, by index into [`Project::widgets`].
+    ///
+    /// A widget with a (non-empty) Typed name ([`Widget::name`]) has it as is. Any other widget has
+    /// an Auto name: [`WidgetKind::field_base`] and `_<id>` (`text_7`), preceded by its parent
+    /// chain joined with `_` (`w2_g5_text_7`). Walking up the valid parent links (see
+    /// [`Project::children`]), each visible container adds its [`WidgetKind::name_code`] and id
+    /// (`w2`, `g5`, `ch3`, `sb4`), a Layout kind adds nothing, and the walk stops at the nearest
+    /// ancestor with a Typed name, which adds that name (`settings_g5_text_7`).
+    ///
+    /// An Auto name already taken by a Typed name, or by the Auto name of a widget earlier in the
+    /// list, takes the first free `_2`, `_3`… suffix (one that is no other widget's Name). Typed
+    /// names are never changed here, so two widgets with the same Typed name (which only a hand
+    /// edited file can hold) keep it; [`crate::ops::rename_widget`] refuses to make one. The
+    /// result depends only on the project, in list order.
+    pub fn names(&self) -> Vec<String> {
+        let parents = self.parent_indices();
+        let typed = |i: usize| {
+            self.widgets[i]
+                .name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+        };
+        let raw: Vec<Option<String>> = (0..self.widgets.len())
+            .map(|i| {
+                typed(i)
+                    .is_none()
+                    .then(|| self.raw_auto_name(i, &parents, typed))
+            })
+            .collect();
+
+        // Taken: every Typed name, and each raw Auto name for the first widget that has it.
+        let mut taken: HashSet<String> = (0..self.widgets.len())
+            .filter_map(|i| typed(i).map(str::to_owned))
+            .collect();
+        let mut keeps_raw = vec![false; self.widgets.len()];
+        for (i, auto) in raw.iter().enumerate() {
+            if let Some(auto) = auto
+                && !taken.contains(auto)
+            {
+                taken.insert(auto.clone());
+                keeps_raw[i] = true;
+            }
+        }
+        raw.into_iter()
+            .enumerate()
+            .map(|(i, auto)| match auto {
+                None => typed(i).unwrap_or_default().to_owned(),
+                Some(auto) if keeps_raw[i] => auto,
+                Some(auto) => {
+                    let free = (2u64..)
+                        .map(|n| format!("{auto}_{n}"))
+                        .find(|candidate| !taken.contains(candidate))
+                        .unwrap_or(auto);
+                    taken.insert(free.clone());
+                    free
+                }
+            })
+            .collect()
+    }
+
+    /// The Name of the widget `id` (see [`Project::names`]), if it exists.
+    pub fn name_of(&self, id: WidgetId) -> Option<String> {
+        let at = self.widgets.iter().position(|w| w.id == id)?;
+        self.names().into_iter().nth(at)
+    }
+
+    /// The Auto name of the widget at index `i` before any collision suffix: its field base and
+    /// id, preceded by the codes of its visible containers up to the nearest one with a Typed
+    /// name (`typed`), whose name ends the walk.
+    fn raw_auto_name<'a>(
+        &'a self,
+        i: usize,
+        parents: &[Option<usize>],
+        typed: impl Fn(usize) -> Option<&'a str>,
+    ) -> String {
+        let w = &self.widgets[i];
+        let mut parts = vec![format!("{}_{}", w.kind.field_base(), w.id)];
+        let mut at = i;
+        // The nesting is a forest, so the walk ends at a root.
+        while let Some(p) = parents[at] {
+            if let Some(name) = typed(p) {
+                parts.push(name.to_owned());
+                break;
+            }
+            let container = &self.widgets[p];
+            if let Some(code) = container.kind.name_code() {
+                parts.push(format!("{code}{}", container.id));
+            }
+            at = p;
+        }
+        parts.reverse();
+        parts.join("_")
     }
 
     /// Whether the widget `id` exists and is a container (see [`WidgetKind::is_container`]).
@@ -756,8 +851,23 @@ fn build_widget(raw: Value, version: u64, next_id: &mut u64) -> Result<Widget, S
     if version < 2 {
         migrate_v1_props(kind, &mut w);
     }
+    drop_auto_name(&mut w)?;
     fill_widget(kind, &mut w, next_id)?;
     serde_json::from_value(Value::Object(w)).map_err(|e| e.to_string())
+}
+
+/// Reads `name_auto`, the marker the MCP get_project writes next to the `name` of a widget with
+/// an Auto name. `true` drops both, so the widget keeps an Auto name (Auto names are never
+/// stored); `false`, `null` or no marker keep `name` as the Typed name.
+fn drop_auto_name(widget: &mut Map<String, Value>) -> Result<(), String> {
+    match widget.remove("name_auto") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(()),
+        Some(Value::Bool(true)) => {
+            widget.remove("name");
+            Ok(())
+        }
+        Some(other) => Err(format!("name_auto: expected a boolean, got {other}")),
+    }
 }
 
 /// v1 to v2: give the props introduced in v2 the values that reproduce v0.2.2 output.
@@ -869,6 +979,7 @@ mod tests {
             area: Default::default(),
             props: WidgetKind::Button.default_props(),
             parent: None,
+            name: None,
         }
     }
 
@@ -962,6 +1073,7 @@ mod tests {
             area,
             props: kind.default_props(),
             parent: parent.map(WidgetId::new),
+            name: None,
         }
     }
 
@@ -1356,5 +1468,254 @@ mod tests {
             self.props.flow = flow;
             self
         }
+
+        fn named(mut self, name: &str) -> Self {
+            self.name = Some(name.to_owned());
+            self
+        }
+    }
+
+    /// The Name of every widget, as (id, name) pairs in list order.
+    fn names_of(p: &Project) -> Vec<(u64, String)> {
+        p.widgets
+            .iter()
+            .map(|w| w.id.get())
+            .zip(p.names())
+            .collect()
+    }
+
+    fn name(p: &Project, id: u64) -> String {
+        p.name_of(WidgetId::new(id)).unwrap()
+    }
+
+    #[test]
+    fn root_auto_names_are_the_field_base_and_id() {
+        use DockArea::Free;
+        let p = project_of(vec![
+            node(7, WidgetKind::TextEdit, Free, None),
+            node(5, WidgetKind::Checkbox, Free, None),
+            node(3, WidgetKind::ComboBox, Free, None),
+            node(2, WidgetKind::Window, Free, None),
+            node(4, WidgetKind::ImageTextButton, Free, None),
+            node(6, WidgetKind::Horizontal, Free, None),
+        ]);
+        let expected = [
+            (7, "text_7"),
+            (5, "checked_5"),
+            (3, "sel_3"),
+            (2, "window_2"),
+            (4, "image_text_button_4"),
+            (6, "horizontal_6"),
+        ];
+        let expected: Vec<(u64, String)> =
+            expected.iter().map(|(i, n)| (*i, n.to_string())).collect();
+        assert_eq!(names_of(&p), expected);
+        assert_eq!(p.name_of(WidgetId::new(99)), None);
+    }
+
+    #[test]
+    fn nested_auto_names_carry_the_parent_chain() {
+        use DockArea::Free;
+        // Window 2 > Group 5 > TextEdit 7; CollapsingHeader 3 > ScrollBox 4 > Label 8.
+        let mut p = project_of(vec![
+            node(2, WidgetKind::Window, Free, None),
+            node(5, WidgetKind::Group, Free, Some(2)),
+            node(7, WidgetKind::TextEdit, Free, Some(5)),
+            node(3, WidgetKind::CollapsingHeader, Free, None),
+            node(4, WidgetKind::ScrollBox, Free, Some(3)),
+            node(8, WidgetKind::Label, Free, Some(4)),
+        ]);
+        assert_eq!(name(&p, 5), "w2_group_5");
+        assert_eq!(name(&p, 7), "w2_g5_text_7");
+        assert_eq!(name(&p, 3), "open_3");
+        assert_eq!(name(&p, 4), "ch3_scroll_box_4");
+        assert_eq!(name(&p, 8), "ch3_sb4_label_8");
+
+        // A Typed name on the Window ends the chain there.
+        p.widgets[0].name = Some("settings".to_owned());
+        assert_eq!(name(&p, 2), "settings");
+        assert_eq!(name(&p, 5), "settings_group_5");
+        assert_eq!(name(&p, 7), "settings_g5_text_7");
+
+        // The nearest Typed ancestor wins: the Window above it is not named.
+        p.widgets[1].name = Some("form".to_owned());
+        assert_eq!(name(&p, 7), "form_text_7");
+
+        // Moving the TextEdit out of the Group recomputes its Auto name.
+        p.widgets[2].parent = None;
+        assert_eq!(name(&p, 7), "text_7");
+    }
+
+    #[test]
+    fn layout_kinds_are_skipped_in_the_chain() {
+        use DockArea::Free;
+        // Group 5 > Horizontal 6 > Grid 9 > TextEdit 7.
+        let p = project_of(vec![
+            node(5, WidgetKind::Group, Free, None),
+            node(6, WidgetKind::Horizontal, Free, Some(5)),
+            node(9, WidgetKind::Grid, Free, Some(6)),
+            node(7, WidgetKind::TextEdit, Free, Some(9)),
+        ]);
+        assert_eq!(name(&p, 6), "g5_horizontal_6");
+        assert_eq!(name(&p, 9), "g5_grid_9");
+        assert_eq!(name(&p, 7), "g5_text_7");
+
+        // A Layout kind with a Typed name ends the chain like any other.
+        let mut p = p;
+        p.widgets[1].name = Some("row".to_owned());
+        assert_eq!(name(&p, 7), "row_text_7");
+    }
+
+    #[test]
+    fn only_valid_parent_links_make_the_chain() {
+        use DockArea::{Free, Top};
+        let p = project_of(vec![
+            node(1, WidgetKind::Label, Free, None),
+            // Not a container, unknown, another area, a cycle: all roots.
+            node(2, WidgetKind::TextEdit, Free, Some(1)),
+            node(3, WidgetKind::TextEdit, Free, Some(99)),
+            node(4, WidgetKind::Group, Top, None),
+            node(5, WidgetKind::TextEdit, Free, Some(4)),
+            node(6, WidgetKind::Group, Free, Some(7)),
+            node(7, WidgetKind::Group, Free, Some(6)),
+        ]);
+        assert_eq!(name(&p, 2), "text_2");
+        assert_eq!(name(&p, 3), "text_3");
+        assert_eq!(name(&p, 5), "text_5");
+        assert_eq!(name(&p, 6), "group_6");
+        assert_eq!(name(&p, 7), "group_7");
+    }
+
+    #[test]
+    fn an_auto_name_that_is_taken_gets_the_next_free_suffix() {
+        use DockArea::Free;
+        let p = project_of(vec![
+            // TextEdit 7's Auto name is taken by a Typed name, and `text_7_2` too.
+            node(7, WidgetKind::TextEdit, Free, None),
+            node(1, WidgetKind::Label, Free, None).named("text_7"),
+            node(2, WidgetKind::Label, Free, None).named("text_7_2"),
+            // Two widgets with the same id (before normalization): the second takes `_2`.
+            node(4, WidgetKind::Label, Free, None),
+            node(4, WidgetKind::Label, Free, None),
+        ]);
+        assert_eq!(
+            p.names(),
+            vec!["text_7_3", "text_7", "text_7_2", "label_4", "label_4_2"]
+        );
+        // Every Name is unique.
+        let unique: HashSet<String> = p.names().into_iter().collect();
+        assert_eq!(unique.len(), p.widgets.len());
+    }
+
+    #[test]
+    fn an_auto_name_under_a_typed_ancestor_can_collide_too() {
+        use DockArea::Free;
+        // Group 1 named `a` holds Label 3 (`a_label_3`); another widget is typed `a_label_3`, so
+        // Label 3 takes the suffix, wherever the Typed name lies in the list.
+        let p = project_of(vec![
+            node(9, WidgetKind::Button, Free, None).named("a_label_3"),
+            node(1, WidgetKind::Group, Free, None).named("a"),
+            node(3, WidgetKind::Label, Free, Some(1)),
+        ]);
+        assert_eq!(p.names(), vec!["a_label_3", "a", "a_label_3_2"]);
+    }
+
+    #[test]
+    fn typed_names_are_kept_as_they_are() {
+        use DockArea::Free;
+        // A hand edited file may repeat a Typed name; the resolver does not change it. An empty
+        // Typed name counts as none.
+        let p = project_of(vec![
+            node(1, WidgetKind::Button, Free, None).named("ok"),
+            node(2, WidgetKind::Button, Free, None).named("ok"),
+            node(3, WidgetKind::Button, Free, None).named(""),
+        ]);
+        assert_eq!(p.names(), vec!["ok", "ok", "button_3"]);
+    }
+
+    #[test]
+    fn the_resolver_is_deterministic() {
+        let p = tree();
+        assert_eq!(p.names(), p.clone().names());
+        assert_eq!(p.names(), p.names());
+    }
+
+    #[test]
+    fn files_without_names_round_trip_without_a_name_key() {
+        let p = tree();
+        let json = p.to_json().unwrap();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        for w in value["widgets"].as_array().unwrap() {
+            assert!(w.get("name").is_none(), "{w}");
+        }
+        assert_eq!(value["format_version"], FORMAT_VERSION);
+        assert_eq!(Project::from_json(&json).unwrap(), p);
+        let compact: Value = serde_json::from_str(&p.to_compact_json().unwrap()).unwrap();
+        assert!(
+            compact["widgets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|w| w.get("name").is_none())
+        );
+    }
+
+    #[test]
+    fn typed_names_round_trip_and_old_files_load_without_names() {
+        let mut p = tree();
+        p.widgets[0].name = Some("settings".to_owned());
+        let json = p.to_json().unwrap();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["widgets"][0]["name"], "settings");
+        assert!(value["widgets"][1].get("name").is_none());
+        assert_eq!(Project::from_json(&json).unwrap(), p);
+        let compact = Project::from_json(&p.to_compact_json().unwrap()).unwrap();
+        assert_eq!(compact.widgets[0].name.as_deref(), Some("settings"));
+
+        // A version 1 file and a version 2 file without names load with no Typed names.
+        let v1 = load(
+            r#"{"widgets": [{"id": 1, "kind": {"t": "Button"}, "pos": [0.0, 0.0],
+                "size": [10.0, 10.0], "z": 1, "area": "Free",
+                "props": {"text": "Go"}}],
+            "canvas_size": [700.0, 600.0], "panel_top_enabled": false,
+            "panel_bottom_enabled": false, "panel_left_enabled": false,
+            "panel_right_enabled": false}"#,
+        );
+        assert_eq!(v1.format_version, FORMAT_VERSION);
+        assert_eq!(v1.widgets[0].name, None);
+        assert_eq!(v1.names(), vec!["button_1"]);
+        let v2 = load(
+            r#"{"format_version": 2, "widgets": [{"kind": {"t": "Checkbox"}, "name": null}],
+            "canvas_size": [700.0, 600.0], "panel_top_enabled": false,
+            "panel_bottom_enabled": false, "panel_left_enabled": false,
+            "panel_right_enabled": false}"#,
+        );
+        assert_eq!(v2.widgets[0].name, None);
+        assert_eq!(v2.names(), vec!["checked_1"]);
+    }
+
+    #[test]
+    fn name_auto_true_keeps_an_auto_name() {
+        let with = |marker: &str| {
+            format!(
+                r#"{{"widgets": [{{"kind": {{"t": "Checkbox"}}, "name": "agreed"{marker}}}],
+                "canvas_size": [700.0, 600.0], "panel_top_enabled": false,
+                "panel_bottom_enabled": false, "panel_left_enabled": false,
+                "panel_right_enabled": false}}"#
+            )
+        };
+        let auto = load(&with(r#", "name_auto": true"#));
+        assert_eq!(auto.widgets[0].name, None);
+        assert_eq!(auto.names(), vec!["checked_1"]);
+        for typed in ["", r#", "name_auto": false"#, r#", "name_auto": null"#] {
+            let p = load(&with(typed));
+            assert_eq!(p.widgets[0].name.as_deref(), Some("agreed"), "{typed}");
+        }
+        let err = Project::from_json(&with(r#", "name_auto": "yes""#)).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("widgets[0]: name_auto: expected a boolean"),
+            "{err}"
+        );
     }
 }

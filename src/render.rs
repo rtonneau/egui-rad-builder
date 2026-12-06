@@ -627,6 +627,7 @@ mod tests {
             area: DockArea::Free,
             props,
             parent: None,
+            name: None,
         });
         let rect = project.effective_rects(|area| project.canvas_room(area))[0];
         assert_eq!(rect.width(), project.canvas_size.x - 100.0);

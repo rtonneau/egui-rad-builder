@@ -313,7 +313,7 @@ fn the_nested_fixture_reaches_every_container_path() {
         ),
         (
             "a CollapsingHeader with children",
-            ".default_open(state.open_4).show(ui, |ui| {\n",
+            ".default_open(state.g1_open_4).show(ui, |ui| {\n",
         ),
         (
             "a ScrollBox that allocates the extent of its children",
@@ -329,7 +329,7 @@ fn the_nested_fixture_reaches_every_container_path() {
         ),
         (
             "a Window nested in a Group",
-            ".open(&mut state.window_33_open).show(ctx, |ui| {\n",
+            ".open(&mut state.g30_window_33_open).show(ctx, |ui| {\n",
         ),
         ("a ScrollBox in a Window", ".id_salt((\"scroll_box\", 23))"),
         (
@@ -412,7 +412,7 @@ fn the_flow_fixture_reaches_every_layout_and_flow_path() {
             ),
             (
                 "a DragValue with a unit in a row",
-                "ui.add(egui::DragValue::new(&mut state.drag_4).range(0.000..=100.000).suffix(\" mm\")).on_hover_text(\"Millimetres\");",
+                "ui.add(egui::DragValue::new(&mut state.ch1_drag_4).range(0.000..=100.000).suffix(\" mm\")).on_hover_text(\"Millimetres\");",
             ),
             (
                 "a Window in a flow",

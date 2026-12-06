@@ -97,6 +97,9 @@ pub struct RadBuilderApp {
     right_panel_tab: usize,
     /// Undo and redo history manager
     history: History,
+    /// The text of the Name field of the inspector while it is edited, with the widget it is for.
+    /// The name is applied when the edit is committed, not on every keystroke.
+    name_buffer: Option<(WidgetId, String)>,
 }
 
 impl Default for RadBuilderApp {
@@ -127,6 +130,7 @@ impl Default for RadBuilderApp {
             preview_mode: false,
             right_panel_tab: 0,
             history: History::default(),
+            name_buffer: None,
         }
     }
 }
@@ -225,6 +229,17 @@ impl RadBuilderApp {
         if let Err(error) = self.undoable_edit(|project| ops::set_parent(project, id, parent, None))
         {
             self.set_status(error.to_string());
+        }
+    }
+
+    /// Gives the widget `id` the Typed name `name`, or an Auto name again with an empty one, as one
+    /// undo step: the Name field of the inspector. A refusal is shown in the status bar and
+    /// leaves the old name.
+    fn rename_widget(&mut self, id: WidgetId, name: String) {
+        if let Err(message) =
+            self.undoable_edit(|project| ops::rename_widget(project, id, Some(name)))
+        {
+            self.set_status(message);
         }
     }
 
@@ -760,11 +775,52 @@ impl RadBuilderApp {
             .selected
             .first()
             .and_then(|&id| Hierarchy::of(&self.project, id));
+        // The Name field: the Typed name (empty for an Auto name) and the name shown as a hint.
+        let name_state = self.selected.first().and_then(|&id| {
+            let typed = self
+                .project
+                .widget(id)?
+                .name
+                .clone()
+                .filter(|name| !name.is_empty())
+                .unwrap_or_default();
+            Some((id, typed, self.project.name_of(id).unwrap_or_default()))
+        });
+        let mut name_buffer = self.name_buffer.take();
+        let mut rename = None;
         ui.push_id("inspector_ui", |ui| {
             ui.heading("Inspector");
             ui.separator();
             if let Some(w) = self.selected_mut() {
                 ui.label(format!("ID: {:?}", w.id));
+                if let Some((id, typed, shown)) = &name_state {
+                    let buffer = match &mut name_buffer {
+                        Some((buffer_id, text)) if buffer_id == id => text,
+                        other => &mut other.insert((*id, typed.clone())).1,
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label("Name");
+                        let hint = if typed.is_empty() {
+                            format!("{shown} (auto)")
+                        } else {
+                            shown.clone()
+                        };
+                        let response = ui.add(
+                            egui::TextEdit::singleline(buffer)
+                                .hint_text(hint)
+                                .id_salt(("inspector_name", *id)),
+                        );
+                        if response.lost_focus() {
+                            if *buffer != *typed {
+                                rename = Some((*id, buffer.clone()));
+                            }
+                            *buffer = typed.clone();
+                        } else if !response.has_focus() {
+                            // Follows the project: an undo, or a refused name.
+                            *buffer = typed.clone();
+                        }
+                    });
+                }
                 ui.add_space(6.0);
                 match w.kind {
                     WidgetKind::Label
@@ -1092,11 +1148,15 @@ impl RadBuilderApp {
                     if fit {
                         self.fit_to_parent(&[id]);
                     }
+                    if let Some((id, name)) = rename.take() {
+                        self.rename_widget(id, name);
+                    }
                 }
             } else {
                 ui.weak("No selection");
             }
         });
+        self.name_buffer = name_buffer;
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -1817,11 +1877,17 @@ struct Hierarchy {
 impl Hierarchy {
     fn of(project: &Project, id: WidgetId) -> Option<Self> {
         let (index, count) = ops::sibling_position(project, id)?;
+        let names = project.names();
         let label = |id: WidgetId| {
-            project.widget(id).map_or_else(
-                || id.to_string(),
-                |w| format!("{} {}", w.kind.display_name(), id),
-            )
+            let at = project.widgets.iter().position(|w| w.id == id);
+            match at {
+                Some(at) => format!(
+                    "{} ({})",
+                    names[at],
+                    project.widgets[at].kind.display_name()
+                ),
+                None => id.to_string(),
+            }
         };
         Some(Self {
             parent: project.parent_of(id).map(|p| p.id),
@@ -2110,6 +2176,7 @@ mod tests {
             area: DockArea::Free,
             props,
             parent: parent.map(WidgetId::new),
+            name: None,
         }
     }
 
@@ -2781,14 +2848,21 @@ mod tests {
 
         // The Group 1 holds the header 3 and, through it, the Button 4: it is offered neither
         // itself nor them, only the Window.
+        let label_of = |app: &RadBuilderApp, id: u64, kind: &str| {
+            format!(
+                "{} ({kind})",
+                app.project.name_of(WidgetId::new(id)).unwrap()
+            )
+        };
+        let header_label = label_of(&app, 3, "Collapsing Header");
         app.selected = vec![WidgetId::new(1)];
         click_text(&mut app, &ctx, &mut time, "None");
         let texts: Vec<String> = inspector_frame(&mut app, &ctx, time, Vec::new())
             .into_iter()
             .map(|(text, _)| text)
             .collect();
-        assert!(texts.contains(&"Window 6".to_owned()), "{texts:?}");
-        for hidden in ["Group 1", "Collapsing Header 3"] {
+        assert!(texts.contains(&"window_6 (Window)".to_owned()), "{texts:?}");
+        for hidden in ["group_1 (Group)", &header_label] {
             assert!(!texts.contains(&hidden.to_owned()), "{hidden}: {texts:?}");
         }
         assert_eq!(
@@ -2801,7 +2875,7 @@ mod tests {
         let before_label = app.project.clone();
         app.selected = vec![WidgetId::new(5)];
         click_text(&mut app, &ctx, &mut time, "None");
-        click_text(&mut app, &ctx, &mut time, "Collapsing Header 3");
+        click_text(&mut app, &ctx, &mut time, &header_label);
         assert_eq!(
             app.project.widget(WidgetId::new(5)).unwrap().parent,
             Some(WidgetId::new(3))
@@ -2821,13 +2895,113 @@ mod tests {
 
         // Choosing None makes a child a root, as one step again.
         app.selected = vec![WidgetId::new(2)];
-        click_text(&mut app, &ctx, &mut time, "Group 1");
+        click_text(&mut app, &ctx, &mut time, "group_1 (Group)");
         click_text(&mut app, &ctx, &mut time, "None");
         assert_eq!(app.project.widget(WidgetId::new(2)).unwrap().parent, None);
         app.undo();
         assert_eq!(app.project, before_label);
         assert!(!app.history.can_undo());
         let _ = before;
+    }
+
+    #[test]
+    fn renaming_a_widget_is_one_undo_step_and_a_refusal_keeps_the_name() {
+        let mut app = nested_app();
+        let before = app.project.clone();
+        app.rename_widget(WidgetId::new(1), "settings".into());
+        assert_eq!(
+            app.project.name_of(WidgetId::new(1)).as_deref(),
+            Some("settings")
+        );
+        assert_eq!(
+            app.project
+                .widget(WidgetId::new(1))
+                .unwrap()
+                .name
+                .as_deref(),
+            Some("settings")
+        );
+        app.undo();
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+        app.redo();
+        assert_eq!(
+            app.project
+                .widget(WidgetId::new(1))
+                .unwrap()
+                .name
+                .as_deref(),
+            Some("settings")
+        );
+
+        // A name another widget has is refused: the old name stays and the user is told.
+        app.status_message = None;
+        let named = app.project.clone();
+        app.rename_widget(WidgetId::new(5), "settings".into());
+        assert_eq!(app.project, named);
+        let (message, _) = app.status_message.clone().expect("the user is told why");
+        assert!(message.contains("already used"), "{message}");
+        app.status_message = None;
+        app.rename_widget(WidgetId::new(5), "not valid".into());
+        assert_eq!(app.project, named);
+        assert!(app.status_message.is_some());
+
+        // Clearing the name reverts to an Auto name.
+        app.rename_widget(WidgetId::new(1), String::new());
+        assert_eq!(app.project.widget(WidgetId::new(1)).unwrap().name, None);
+        app.undo();
+        assert_eq!(app.project, named);
+    }
+
+    #[test]
+    fn the_name_field_applies_on_commit_not_on_every_keystroke() {
+        let mut app = nested_app();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        app.selected = vec![WidgetId::new(5)];
+        let auto = app.project.name_of(WidgetId::new(5)).unwrap();
+        let texts = inspector_frame(&mut app, &ctx, time, Vec::new());
+        let hint = format!("{auto} (auto)");
+        assert!(texts.iter().any(|(t, _)| *t == hint), "{hint}: {texts:?}");
+
+        click_text(&mut app, &ctx, &mut time, &hint);
+        time += 0.1;
+        // Typing alone changes nothing yet, a partial name would be refused.
+        inspector_frame(&mut app, &ctx, time, vec![Event::Text("1st".into())]);
+        time += 0.1;
+        assert_eq!(app.project.widget(WidgetId::new(5)).unwrap().name, None);
+        assert!(app.status_message.is_none());
+        // Enter commits: the invalid name is refused, the old (Auto) name stays.
+        let enter = Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        inspector_frame(&mut app, &ctx, time, vec![enter.clone()]);
+        time += 0.1;
+        inspector_frame(&mut app, &ctx, time, Vec::new());
+        assert_eq!(app.project.widget(WidgetId::new(5)).unwrap().name, None);
+        assert!(app.status_message.is_some());
+    }
+
+    #[test]
+    fn the_parent_picker_lists_candidates_by_name_and_kind() {
+        let mut app = nested_app();
+        app.project
+            .widgets
+            .push(widget(6, WidgetKind::Window, pos2(400.0, 300.0), None));
+        app.rename_widget(WidgetId::new(6), "settings".into());
+        app.selected = vec![WidgetId::new(5)];
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        click_text(&mut app, &ctx, &mut time, "None");
+        let texts: Vec<String> = inspector_frame(&mut app, &ctx, time, Vec::new())
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert!(texts.contains(&"settings (Window)".to_owned()), "{texts:?}");
     }
 
     #[test]
