@@ -62,6 +62,30 @@
       "detail": {
         "tickets": 5
       }
+    },
+    {
+      "at": "2026-12-06T07:30:00.197Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/01-name-model.md",
+        "03-implement/01-name-model/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-name-model"
+      }
+    },
+    {
+      "at": "2026-12-06T07:46:09.704Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/01-name-model/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-name-model",
+        "commit": "25852fc"
+      }
     }
   ],
   "current_phase": "ship",
@@ -70,5 +94,6 @@
     "base_branch": "main",
     "branch_created_at": "2026-12-06T07:29:53.355Z",
     "pr_url": null
-  }
+  },
+  "ship_mode": "delegate"
 }
