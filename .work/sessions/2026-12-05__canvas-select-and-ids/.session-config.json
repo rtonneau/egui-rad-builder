@@ -158,9 +158,33 @@
         "ticket": "04-mcp-names",
         "commit": "9b47500"
       }
+    },
+    {
+      "at": "2026-12-06T08:14:58.085Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/05-click-selects.md",
+        "03-implement/05-click-selects/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-click-selects"
+      }
+    },
+    {
+      "at": "2026-12-06T08:52:37.465Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/05-click-selects/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-click-selects",
+        "commit": "fda97ec"
+      }
     }
   ],
-  "current_phase": "ship",
+  "current_phase": "finish-pending",
   "git": {
     "branch": "feat/click-select-and-names",
     "base_branch": "main",
