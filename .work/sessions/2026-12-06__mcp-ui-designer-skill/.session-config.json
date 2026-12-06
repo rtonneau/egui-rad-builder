@@ -84,6 +84,30 @@
         "ticket": "01-designer-skill-and-plugin",
         "commit": "c8a7061"
       }
+    },
+    {
+      "at": "2026-12-06T22:10:16.887Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-server-prompt-and-skill.md",
+        "03-implement/02-server-prompt-and-skill/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-server-prompt-and-skill"
+      }
+    },
+    {
+      "at": "2026-12-06T22:15:33.938Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-server-prompt-and-skill/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-server-prompt-and-skill",
+        "commit": "3621822"
+      }
     }
   ],
   "current_phase": "ship",
