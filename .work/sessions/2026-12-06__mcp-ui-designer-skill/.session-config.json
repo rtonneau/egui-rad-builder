@@ -60,6 +60,30 @@
       "detail": {
         "tickets": 3
       }
+    },
+    {
+      "at": "2026-12-06T22:02:22.145Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/01-designer-skill-and-plugin.md",
+        "03-implement/01-designer-skill-and-plugin/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-designer-skill-and-plugin"
+      }
+    },
+    {
+      "at": "2026-12-06T22:10:09.450Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/01-designer-skill-and-plugin/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-designer-skill-and-plugin",
+        "commit": "c8a7061"
+      }
     }
   ],
   "current_phase": "ship",
@@ -68,5 +92,6 @@
     "base_branch": "main",
     "branch_created_at": "2026-12-06T22:02:11.381Z",
     "pr_url": null
-  }
+  },
+  "ship_mode": "inline"
 }
